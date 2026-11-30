@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Minus, Plus, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Info, Minus, Plus, Trash2, X } from "lucide-react";
 import { FadersHorizontal, UserRectangle } from "@phosphor-icons/react";
 import type { Tool } from "../history/album-history";
 import { toolOfKey } from "../history/edit-state";
@@ -303,10 +303,17 @@ function RetouchSubjects() {
       ? missing[0]
       : `${missing.slice(0, -1).join(", ")} and ${missing[missing.length - 1]}`;
   return (
-    <p className="text-[12px] leading-5 text-neutral-400">
-      {names} edits won’t apply. No selected photo has{" "}
-      {missing.length === 1 ? `a ${missing[0].toLowerCase()} subject` : "those subjects"}.
-    </p>
+    // A quiet notice chip: sits apart from the checkbox content, no louder than it.
+    <div className="flex w-fit items-center gap-1.5 rounded-md bg-white/[0.04] px-2.5 py-1.5 text-[12px] leading-4 text-neutral-400">
+      <Info className="h-3.5 w-3.5 shrink-0 text-neutral-500" strokeWidth={1.75} />
+      <span>
+        {names} edits won’t apply. No selected photo has{" "}
+        {missing.length === 1
+          ? `${/^[aeiou]/i.test(missing[0]) ? "an" : "a"} ${missing[0].toLowerCase()} subject`
+          : "those subjects"}
+        .
+      </span>
+    </div>
   );
 }
 
@@ -617,7 +624,7 @@ export function SyncSettingsModal({
                     <button
                       type="button"
                       onClick={() => (single ? toggle(leaves) : toggleTool(r.label))}
-                      className="flex flex-1 items-center py-1.5 text-left text-[13px] font-semibold uppercase tracking-wide text-neutral-300 hover:text-white"
+                      className="flex flex-1 items-center py-1.5 text-left text-[13px] uppercase tracking-wide text-neutral-300 hover:text-white"
                     >
                       {r.label}
                       {!single && (
@@ -628,7 +635,7 @@ export function SyncSettingsModal({
                     </button>
                   </div>
                   {open && r.label === "Retouching" && (
-                    <div className="pl-[52px] pt-3">
+                    <div className="pl-[52px] pt-2">
                       <RetouchSubjects />
                     </div>
                   )}
@@ -687,7 +694,7 @@ export function SyncSettingsModal({
                         </span>
                       </div>
                       {s.key === "retouch" && (
-                        <div className="mb-5">
+                        <div className="-mt-1 mb-4">
                           <RetouchSubjects />
                         </div>
                       )}
