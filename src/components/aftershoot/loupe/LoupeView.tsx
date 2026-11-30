@@ -401,9 +401,30 @@ export function LoupeView({
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       const x = exitRef.current;
       if (!x.onExit || x.infoOpen || x.rail === "crop" || brushActiveRef.current) return;
-      if (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],.fixed.inset-0'))
+      if (
+        document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],.fixed.inset-0')
+      )
         return;
       x.onExit();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Enter in Crop commits the crop and goes back to the editing sliders.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (exitRef.current.rail !== "crop") return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName))) return;
+      if (
+        document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],.fixed.inset-0')
+      )
+        return;
+      e.preventDefault();
+      setActiveRail("edit");
+      setPanelOpen(true);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

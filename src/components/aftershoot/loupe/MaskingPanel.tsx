@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowsOutSimple, Eye, PaintBrush, PlusCircle } from "@phosphor-icons/react";
+import { Eye, EyeSlash, PaintBrush, PlusCircle, SelectionInverse } from "@phosphor-icons/react";
 import { Checkbox } from "../primitives";
 import { IconTooltip } from "../IconTooltip";
 import { SliderRow } from "./slider-primitives";
@@ -95,6 +95,8 @@ function MaskRow({
   active: boolean;
   onSelect: () => void;
 }) {
+  const [inverted, setInverted] = useState(false);
+  const [hidden, setHidden] = useState(false);
   return (
     <div
       role="button"
@@ -114,22 +116,32 @@ function MaskRow({
         )}
       </div>
       <span className="flex-1 text-[12px] text-white">{label}</span>
-      <IconTooltip label="Isolate mask">
+      <IconTooltip label={inverted ? "Un-invert mask" : "Invert mask"}>
         <button
           type="button"
-          onClick={(e) => e.stopPropagation()}
-          className="rounded p-0.5 text-neutral-500 hover:bg-white/5 hover:text-white"
+          aria-pressed={inverted}
+          onClick={(e) => {
+            e.stopPropagation();
+            setInverted((v) => !v);
+          }}
+          className={`rounded p-0.5 hover:bg-white/5 hover:text-white ${
+            inverted ? "bg-white/[0.08] text-white" : "text-neutral-500"
+          }`}
         >
-          <ArrowsOutSimple size={16} weight="light" />
+          <SelectionInverse size={16} weight="light" />
         </button>
       </IconTooltip>
-      <IconTooltip label="Toggle visibility">
+      <IconTooltip label={hidden ? "Show mask" : "Hide mask"}>
         <button
           type="button"
-          onClick={(e) => e.stopPropagation()}
+          aria-pressed={hidden}
+          onClick={(e) => {
+            e.stopPropagation();
+            setHidden((v) => !v);
+          }}
           className="rounded p-0.5 text-neutral-500 hover:bg-white/5 hover:text-white"
         >
-          <Eye size={16} weight="light" />
+          {hidden ? <EyeSlash size={16} weight="light" /> : <Eye size={16} weight="light" />}
         </button>
       </IconTooltip>
     </div>
