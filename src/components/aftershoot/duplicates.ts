@@ -16,8 +16,8 @@ function stackHash(image: number) {
   return (h ^ (h >>> 13)) >>> 0;
 }
 
-/** About 70% of album images have duplicates; the rest are single photos. */
-export const isStacked = (image: number) => (stackHash(image) >>> 8) % 10 < 7;
+/** About a third of album images have duplicates; the rest are single photos. */
+export const isStacked = (image: number) => (stackHash(image) >>> 8) % 20 < 7;
 
 /** Number of photos in an image's duplicate set (the image itself included). */
 export const duplicateCount = (image: number) =>

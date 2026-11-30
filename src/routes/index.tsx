@@ -39,10 +39,13 @@ import {
   RATING_KEY,
   SEED_END,
   ratingLabel,
+  sliderKey,
   type AlbumEntry,
   type UxMode,
 } from "@/components/aftershoot/history/album-history";
 import { syncEffects } from "@/components/aftershoot/history/edit-state";
+import { getEditPrefs } from "@/components/aftershoot/panels/edit-prefs";
+import { AI_PROFILE_NAMES } from "@/components/aftershoot/loupe/BrowsePanels";
 import { getSyncSettings, syncMatcher } from "@/components/aftershoot/modals/SyncSettingsModal";
 import { dupId, dupOf, imageOf } from "@/components/aftershoot/duplicates";
 import { UndoToast, type UndoFeedbackItem } from "@/components/aftershoot/history/UndoFeedback";
@@ -301,6 +304,9 @@ function Workspace({
 
   // ---- Album-level Undo/Redo (act-out prototype) ----
   const history = useAlbumHistory(!isNew);
+  // Latest history for callbacks that fire later (e.g. when an AI run finishes).
+  const historyRef = useRef(history);
+  historyRef.current = history;
   // Loupe's open tool survives switching to Grid/Survey and back.
   const [lastLoupeRail, setLastLoupeRail] = useState<LoupeRailKey | null>(null);
   const [railRequest, setRailRequest] = useState<{ key: LoupeRailKey; n: number } | null>(null);
@@ -450,8 +456,7 @@ function Workspace({
         next.add(selectedGridTile);
         return next;
       });
-    }
-    else if (e?.shiftKey) selectInGrid(i, "range");
+    } else if (e?.shiftKey) selectInGrid(i, "range");
     else changeImage(i);
   };
 
@@ -563,6 +568,29 @@ function Workspace({
     setActiveModal(null);
     setActionStatuses((s) => ({ ...s, [action]: "running" }));
     window.setTimeout(() => {
+      // AI Edit applies the AI Profile picked in Edit Preferences to every
+      // photo, so Loupe's Editing panel shows it (one Undo step).
+      if (action === "edit") {
+        const h = historyRef.current;
+        const profile = getEditPrefs().profile;
+        const idx = AI_PROFILE_NAMES.indexOf(profile);
+        const key = sliderKey("edit", "", "AI Profile");
+        if (idx >= 0)
+          h.record({
+            kind: "change",
+            op: "AI Profile",
+            value: profile,
+            view: "grid",
+            tool: "edit",
+            images: Array.from({ length: ALBUM_IMAGE_COUNT }, (_, i) => i),
+            effects: Array.from({ length: ALBUM_IMAGE_COUNT }, (_, i) => ({
+              image: i,
+              key,
+              prev: h.getValue(i, key),
+              next: idx,
+            })),
+          });
+      }
       setActionStatuses((s) => ({ ...s, [action]: "complete" }));
       setActiveResultsTab(action);
       // Jump to the matching tab + AI Culling/Editing/Retouching panel.
@@ -913,6 +941,7 @@ function GridView({
           cols={zoomToCols(zoom)}
           ratingFilter={ratingFilter}
           ratings={ratings}
+          showDuplicates={tab === "cull" && actionStatuses.cull === "complete"}
         />
         <BottomBar
           zoom={zoom}

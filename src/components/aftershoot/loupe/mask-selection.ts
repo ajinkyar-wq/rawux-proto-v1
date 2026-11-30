@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 // Which entry is active in the Masking panel's Masks list. The loupe canvas
-// reads it: the brush only paints while the Brush Mask entry is the active one.
+// reads it: the brush paints while the Brush Mask or Subject Mask entry is active.
 
 export type MaskEntryId = "brush" | "subject" | "background";
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, GalleryVerticalEnd } from "lucide-react";
 import { photoUrl } from "./cull-data";
 import { useAlbumHistoryContext } from "./history/album-history";
 import { CroppedPhoto } from "./loupe/CroppedPhoto";
@@ -181,39 +181,47 @@ function FilmstripRow({
           the strip; once they overflow it scrolls horizontally. */}
       <div className="mx-auto flex items-center gap-2 px-2">
         {withMenu && <StripMenu prefs={prefs} />}
-        {order.map((i, pos) => (
-          <div key={i} className="relative shrink-0">
-            <button
-              type="button"
-              aria-label={`Duplicate ${pos + 1} of ${tileCount}`}
-              aria-pressed={i === selectedIndex}
-              onClick={() => onSelect?.(i)}
-              ref={i === selectedIndex ? selectedRef : undefined}
-              style={{ height: tileHeight, width }}
-              className={`relative shrink-0 overflow-hidden rounded-[3px] bg-[#242424] ${
-                onSelect ? "cursor-pointer" : ""
-              } ${
-                i === selectedIndex
-                  ? "outline outline-[1.5px] outline-white"
-                  : "outline outline-1 -outline-offset-1 outline-[#303030] hover:outline-white/40"
-              }`}
-            >
-              <CroppedPhoto
-                src={photoUrl(image, 240)}
-                crop={crop}
-                look={look}
-                className="h-full w-full"
-              />
-            </button>
-            {showBars && (
-              <span
-                aria-hidden
-                className="absolute -bottom-[6px] left-1/2 h-[3px] w-5 -translate-x-1/2 rounded-full"
-                style={{ background: ratingColorHex(rate(dupId(image, i))) }}
-              />
-            )}
-          </div>
-        ))}
+        {/* Single photo: an empty state instead of a lone tile. */}
+        {tileCount < 2 && (
+          <span className="flex items-center gap-2 px-2 text-[12px] text-neutral-300">
+            <GalleryVerticalEnd className="h-3.5 w-3.5" strokeWidth={1.75} />
+            No Duplicates
+          </span>
+        )}
+        {tileCount > 1 &&
+          order.map((i, pos) => (
+            <div key={i} className="relative shrink-0">
+              <button
+                type="button"
+                aria-label={`Duplicate ${pos + 1} of ${tileCount}`}
+                aria-pressed={i === selectedIndex}
+                onClick={() => onSelect?.(i)}
+                ref={i === selectedIndex ? selectedRef : undefined}
+                style={{ height: tileHeight, width }}
+                className={`relative shrink-0 overflow-hidden rounded-[3px] bg-[#242424] ${
+                  onSelect ? "cursor-pointer" : ""
+                } ${
+                  i === selectedIndex
+                    ? "outline outline-[1.5px] outline-white"
+                    : "outline outline-1 -outline-offset-1 outline-[#303030] hover:outline-white/40"
+                }`}
+              >
+                <CroppedPhoto
+                  src={photoUrl(image, 240)}
+                  crop={crop}
+                  look={look}
+                  className="h-full w-full"
+                />
+              </button>
+              {showBars && (
+                <span
+                  aria-hidden
+                  className="absolute -bottom-[6px] left-1/2 h-[3px] w-5 -translate-x-1/2 rounded-full"
+                  style={{ background: ratingColorHex(rate(dupId(image, i))) }}
+                />
+              )}
+            </div>
+          ))}
       </div>
     </div>
   );

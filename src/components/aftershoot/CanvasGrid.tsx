@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef } from "react";
-import { Flag } from "lucide-react";
+import { Flag, GalleryVerticalEnd } from "lucide-react";
+import { duplicateCount, imageOf } from "./duplicates";
 import { CULL_IMAGES, photoUrl } from "./cull-data";
 import { RatingChip } from "./RatingChip";
 import { useAlbumHistoryContext } from "./history/album-history";
@@ -37,6 +38,7 @@ export function CanvasGrid({
   ratingFilter,
   ratings,
   scrollTarget,
+  showDuplicates = false,
 }: {
   selected: number;
   /** Multi-selection (⌘-click toggles, ⇧-click selects a range). */
@@ -50,6 +52,8 @@ export function CanvasGrid({
   ratings: Ratings;
   /** Scroll this tile into view (Undo/Redo landing in Grid). `n` re-triggers. */
   scrollTarget?: { id: number; n: number } | null;
+  /** Culling (after a cull): the duplicates marker on stacked photos. */
+  showDuplicates?: boolean;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -105,8 +109,18 @@ export function CanvasGrid({
                     : ""
                 }`}
               >
-                {/* Filename */}
-                <span className="truncate text-[11px] text-neutral-400">{img.name}</span>
+                {/* Filename, and (culling) the duplicates marker on the right. */}
+                <div className="flex min-h-[22px] items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-neutral-400">
+                    {img.name}
+                  </span>
+                  {showDuplicates && duplicateCount(imageOf(img.id)) > 1 && (
+                    <span className="flex shrink-0 items-center gap-1 rounded-md bg-[#141414] px-1.5 py-0.5 text-[12px] leading-4 text-white">
+                      <GalleryVerticalEnd className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      {duplicateCount(imageOf(img.id))}
+                    </span>
+                  )}
+                </div>
 
                 {/* Photo: the tile keeps its 3:2 size; the cropped photo is
                   fitted inside it (portrait crops narrow, wide crops short). */}

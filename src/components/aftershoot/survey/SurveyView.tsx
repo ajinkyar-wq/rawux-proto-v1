@@ -469,6 +469,7 @@ export function SurveyView({
           selectedIndex={selectedIndex}
           onSelect={(i, e) => (e?.shiftKey ? toggleMember(dupId(i, 0)) : loadSet(i))}
           cullComplete={cullComplete}
+          showDuplicates
           highlight={members.map(imageOf)}
         />
         <BottomBar

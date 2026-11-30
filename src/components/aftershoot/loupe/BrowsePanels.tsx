@@ -44,6 +44,7 @@ const AI_PROFILE_GROUPS: Group[] = [
       { name: "Brownies", fav: true },
       { name: "Casablanca" },
       { name: "Kreate Naturell" },
+      { name: "Graicard" },
     ],
   },
   {
@@ -55,6 +56,9 @@ const AI_PROFILE_GROUPS: Group[] = [
       { name: "Fujifilm Pro 400H Warm" },
       { name: "Ilford HP5" },
       { name: "Ilford HP5 Plus" },
+      { name: "Leo by Esteban Ruiz" },
+      { name: "Portra 400 by Maya Lin" },
+      { name: "Fuji 400H by Mark Cole" },
     ],
   },
   {
@@ -64,6 +68,7 @@ const AI_PROFILE_GROUPS: Group[] = [
       { name: "Ektar 100 Soft" },
       { name: "Lemon Zest" },
       { name: "Bold Punch" },
+      { name: "Crispy Cream" },
     ],
   },
 ];
@@ -336,6 +341,8 @@ function ThumbCard({
     <div
       role="button"
       tabIndex={0}
+      aria-pressed={selected}
+      data-applied={selected || undefined}
       onClick={onPick}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onPick()}
       className={`group relative aspect-[11/10] cursor-pointer overflow-hidden rounded ${
@@ -449,7 +456,24 @@ export function AIProfilesBrowser({
   value: string;
   onPick: (name: string) => void;
 }) {
-  const [tab, setTab] = useState<"Marketplace" | "Yours">("Marketplace");
+  // Shows where the applied profile lives (Yours for your own
+  // ones), including when you move to a photo with a different one, and
+  // scrolls its card into view, so you always see what's applied.
+  const inMarket = AI_PROFILE_GROUPS.some((g) => g.items.some((i) => i.name === value));
+  const inYours = CREATED_PROFILES.some((i) => i.name === value);
+  const [tab, setTab] = useState<"Marketplace" | "Yours">(
+    inMarket || !inYours ? "Marketplace" : "Yours",
+  );
+  useEffect(() => {
+    if (tab === "Marketplace" && !inMarket && inYours) setTab("Yours");
+    else if (tab === "Yours" && inMarket && !inYours) setTab("Marketplace");
+    // Only when the applied profile changes, not when you switch tabs yourself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    listRef.current?.querySelector("[data-applied]")?.scrollIntoView({ block: "center" });
+  }, [value, tab]);
   const { favs, toggle } = useFavorites(AI_PROFILE_GROUPS);
   // Yours: the hearted profiles (Favorite), then the user's own (Created).
   const all = [...AI_PROFILE_GROUPS.flatMap((g) => g.items), ...CREATED_PROFILES];
@@ -476,7 +500,7 @@ export function AIProfilesBrowser({
         </FilterButton>
         <FilterButton>Type</FilterButton>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
         <CardGroups groups={groups} value={value} onPick={onPick} favs={favs} onFav={toggle} />
       </div>
     </>

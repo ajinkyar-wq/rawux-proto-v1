@@ -42,3 +42,6 @@ export function useEditPrefs(): EditPrefs {
     () => prefs,
   );
 }
+
+/** The current choices, outside React (e.g. when an AI Edit run finishes). */
+export const getEditPrefs = (): EditPrefs => prefs;

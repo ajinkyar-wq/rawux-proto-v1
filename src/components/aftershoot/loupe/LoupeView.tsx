@@ -255,7 +255,8 @@ export function LoupeView({
   const [panelOpen, setPanelOpen] = useState(true);
 
   // The duplicates filmstrip is contextual to culling: it shows only while the
-  // AI Actions panel is open and a cull has run.
+  // AI Actions panel is open and a cull has run ("No Duplicates" when the
+  // photo has none).
   const showDuplicatesStrip =
     panelOpen && activeRail === "ai" && ai.actionStatuses.cull === "complete";
 
@@ -274,10 +275,12 @@ export function LoupeView({
   const brush = useBrush(photoId, activeRail === "patch");
   const clearBrush = brush.clear;
   const setBrushSize = brush.setSize;
-  // The brush paints in Object Removal, and in Masking while the Brush Mask
-  // entry is the active one in the Masks list.
+  // The brush paints in Object Removal, and in Masking while the Brush Mask or
+  // Subject Mask (to refine it) is the active entry in the Masks list.
   const activeMask = useActiveMask();
-  const brushActive = activeRail === "patch" || (activeRail === "mask" && activeMask === "brush");
+  const brushActive =
+    activeRail === "patch" ||
+    (activeRail === "mask" && (activeMask === "brush" || activeMask === "subject"));
   const brushActiveRef = useRef(brushActive);
   brushActiveRef.current = brushActive;
   // Strokes are per image and per tool.
@@ -479,7 +482,7 @@ export function LoupeView({
             <LoupeImage
               image={selectedIndex}
               onBrushWheel={
-                brushActive
+                brushActive && !brush.off
                   ? (dy) => {
                       const step = Math.sign(dy) * Math.max(1, Math.round(Math.abs(dy) / 8));
                       setBrushSize((v) => Math.max(1, Math.min(200, v - step)));
@@ -610,6 +613,7 @@ export function LoupeView({
           onSelect={onSelectFilm}
           selection={selection}
           cullComplete={ai.actionStatuses.cull === "complete"}
+          showDuplicates={tab === "cull"}
         />
         <BottomBar
           zoom={0}

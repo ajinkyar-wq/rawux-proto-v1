@@ -114,7 +114,7 @@ function SettingsPanel({
 // Visual-only floating brush toolbar for the Remove tool. State is local;
 // the brush itself is wired up later.
 export function BrushToolbar({ brush }: { brush: BrushState }) {
-  const { mode, setMode, size, clear, menu, setMenu } = brush;
+  const { mode, off, toggleMode, size, clear, menu, setMenu } = brush;
   const [showSize, setShowSize] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -177,7 +177,12 @@ export function BrushToolbar({ brush }: { brush: BrushState }) {
         <div className="flex flex-col gap-2 rounded border border-[#303030] bg-[#1c1c1c] p-1.5 shadow-xl">
           <div className="flex flex-col gap-0.5">
             <IconTooltip label="Brush Add" side="left">
-              <button type="button" onClick={() => setMode("add")} className={btn(mode === "add")}>
+              <button
+                type="button"
+                aria-pressed={!off && mode === "add"}
+                onClick={() => toggleMode("add")}
+                className={btn(!off && mode === "add")}
+              >
                 <span className="relative">
                   <PaintBrush size={16} />
                   <Plus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
@@ -187,8 +192,9 @@ export function BrushToolbar({ brush }: { brush: BrushState }) {
             <IconTooltip label="Brush Subtract" side="left">
               <button
                 type="button"
-                onClick={() => setMode("subtract")}
-                className={btn(mode === "subtract")}
+                aria-pressed={!off && mode === "subtract"}
+                onClick={() => toggleMode("subtract")}
+                className={btn(!off && mode === "subtract")}
               >
                 <Eraser size={16} />
               </button>

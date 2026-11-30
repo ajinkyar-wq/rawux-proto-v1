@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { duplicateCount, photoName } from "../duplicates";
-import { AI_PROFILE_NAMES, PRESET_NAMES } from "../loupe/BrowsePanels";
+import { PRESET_NAMES } from "../loupe/BrowsePanels";
 import type { ViewMode } from "../Toolbar";
 import type { LoupeRailKey } from "../loupe/loupe-rail-config";
 
@@ -194,7 +194,6 @@ const START_LOOK: [string, string, number, number][] = [
   ["Presence", "Saturation", 51, 3],
 ];
 const START_PRESETS = ["Cinematic C1", "Portra 400", "Fuji 400H Soft", "Ektar 100 Soft"];
-const START_PROFILES = ["True to Life"];
 
 // Small seeded PRNG so each image's past edits are stable across reloads.
 function rng(seed: number) {
@@ -278,15 +277,14 @@ function buildSeed(story = true) {
     });
   const light = (l: string) => sliderKey("edit", "Light", l);
 
-  // Every image's starting look (the AI edit it was delivered with): a preset,
-  // an AI Profile and slightly different slider positions per image. Stored as
-  // values, not steps — Reset clears them back to neutral (zero), not to this.
+  // Every image's starting look: a preset and slightly different slider
+  // positions per image. No AI Profile — one is only applied by running AI
+  // Edit. Stored as values, not steps — Reset clears them back to neutral
+  // (zero), not to this.
   for (let img = 0; img < ALBUM_IMAGE_COUNT; img++) {
     const r = rng(img + 7919);
     const pick = <T>(xs: readonly T[]) => xs[Math.floor(r() * xs.length)];
-    values[vkey(img, sliderKey("edit", "", "AI Profile"))] = AI_PROFILE_NAMES.indexOf(
-      pick(START_PROFILES),
-    );
+    r(); // was the AI Profile pick; kept so each image's preset / sliders stay the same
     values[vkey(img, sliderKey("edit", "", "Preset"))] = PRESET_NAMES.indexOf(pick(START_PRESETS));
     for (const [scope, label, centre, spread] of START_LOOK) {
       values[vkey(img, sliderKey("edit", scope, label))] = Math.round(

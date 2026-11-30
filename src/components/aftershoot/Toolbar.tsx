@@ -159,7 +159,12 @@ export function ViewBar({
 
       <div className="flex-1" />
 
-      <FilterControls ratingFilter={ratingFilter} onToggleRating={onToggleRating} />
+      <FilterControls
+        ratingFilter={ratingFilter}
+        onToggleRating={onToggleRating}
+        cullComplete={cullComplete}
+        editStatus={tab !== "cull"}
+      />
     </div>
   );
 }

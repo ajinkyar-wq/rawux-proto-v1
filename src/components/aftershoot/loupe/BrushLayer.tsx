@@ -25,6 +25,10 @@ const REMOVE_MS = 2000; // mock removal duration
 export type BrushState = {
   mode: BrushMode;
   setMode: (m: BrushMode) => void;
+  /** No tool picked (the active Add / Subtract was clicked again): no painting. */
+  off: boolean;
+  /** Toolbar click: picks that tool, or deselects it if it's already the active one. */
+  toggleMode: (m: BrushMode) => void;
   size: number;
   setSize: React.Dispatch<React.SetStateAction<number>>;
   /** Edge softness, 0–100. */
@@ -59,7 +63,12 @@ export type BrushState = {
 export function useBrush(photoId: string | number, removal = false): BrushState {
   const color = removal ? REMOVAL_COLOR : MASK_COLOR;
   const defaultOpacity = removal ? 35 : 30;
-  const [mode, setMode] = useState<BrushMode>("add");
+  const [mode, setModeRaw] = useState<BrushMode>("add");
+  const [off, setOff] = useState(false);
+  const setMode = useCallback((m: BrushMode) => {
+    setModeRaw(m);
+    setOff(false);
+  }, []);
   const [size, setSize] = useState(50);
   const [feather, setFeather] = useState(0);
   const [opacity, setOpacity] = useState(defaultOpacity);
@@ -156,6 +165,8 @@ export function useBrush(photoId: string | number, removal = false): BrushState 
   return {
     mode,
     setMode,
+    off,
+    toggleMode: (m: BrushMode) => (m === mode && !off ? setOff(true) : setMode(m)),
     size,
     setSize,
     feather,
@@ -425,7 +436,7 @@ export function BrushCanvas({ brush, removal = false }: { brush: BrushState; rem
     <div
       ref={rootRef}
       data-loupe-ui="brush"
-      className="absolute inset-0 z-10"
+      className={`absolute inset-0 z-10 ${brush.off ? "pointer-events-none" : ""}`}
       style={{
         cursor: space ? (panning ? "grabbing" : "grab") : busy ? "progress" : "none",
         touchAction: "none",

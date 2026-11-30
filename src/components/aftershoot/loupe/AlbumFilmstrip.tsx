@@ -6,6 +6,8 @@ import { cropAspect, cropOf } from "./crop-config";
 import { editLookOf } from "./edit-preview";
 import { CroppedPhoto } from "./CroppedPhoto";
 import { PhotoContextMenu } from "../PhotoContextMenu";
+import { GalleryVerticalEnd } from "lucide-react";
+import { duplicateCount } from "../duplicates";
 
 // Horizontal filmstrip of all images in the album, Lightroom style: every
 // thumbnail is the same height and as wide as its photo's (cropped) shape, so
@@ -40,6 +42,7 @@ export function AlbumFilmstrip({
   cullComplete = false,
   highlight,
   selection,
+  showDuplicates = false,
 }: {
   selectedIndex: number;
   onSelect: (i: number, e?: React.MouseEvent) => void;
@@ -49,6 +52,8 @@ export function AlbumFilmstrip({
   highlight?: number[];
   // Loupe: multi-selected images (⌘/⇧-click) get the same white outline.
   selection?: Set<number>;
+  /** Culling only: the duplicates marker on stacked photos. */
+  showDuplicates?: boolean;
 }) {
   const inSet = highlight ? new Set(highlight) : null;
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -183,6 +188,13 @@ export function AlbumFilmstrip({
                     look={editLookOf(history, i)}
                     className="h-full w-full"
                   />
+                  {/* Duplicates marker (culling only): the set's size, once cull has grouped them. */}
+                  {showDuplicates && cullComplete && duplicateCount(i) > 1 && width >= 44 && (
+                    <span className="pointer-events-none absolute right-1 top-1 flex items-center gap-0.5 rounded bg-[#1c1c1c]/85 px-1 py-px text-[10px] font-medium leading-[14px] text-white">
+                      <GalleryVerticalEnd className="h-2.5 w-2.5" strokeWidth={2} />
+                      {duplicateCount(i)}
+                    </span>
+                  )}
                 </div>
                 {/* Status pill below the image — the image's rating color once
                 cull has run, grey/unrated before that. */}
