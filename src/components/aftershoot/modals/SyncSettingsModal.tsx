@@ -14,7 +14,7 @@ import { toolOfKey } from "../history/edit-state";
 //   • Single list — both sections in one scroll, each with its own header + select-all
 //   • Separate tabs — one section at a time
 // Both share the preset dropdown (Lightroom Classic style): pick a preset to
-// fill the checkboxes, tweak, then save as new / update / rename / delete.
+// fill the checkboxes, tweak, then create a new one / delete.
 
 type Group = { name: string; children?: string[] };
 export type SyncTab = "edit" | "retouch";
@@ -415,7 +415,7 @@ export function SyncSettingsModal({
   const [selected, setSelected] = useState(() => new Set(initial.selected));
   const [presets, setPresets] = useState(initial.presets);
   const [presetId, setPresetId] = useState(initial.presetId);
-  const [layout, setLayout] = useState<Layout>("list");
+  const [layout, setLayout] = useState<Layout>("tools");
   const [tab, setTab] = useState<SyncTab>(initialTab);
   // "By tool" accordions: the rows currently expanded (all start collapsed).
   const [openTools, setOpenTools] = useState<Set<string>>(() => new Set());
@@ -427,11 +427,10 @@ export function SyncSettingsModal({
       return next;
     });
   // Inline name field for "Save as new" / "Rename".
-  const [naming, setNaming] = useState<null | { mode: "new" | "rename"; value: string }>(null);
+  const [naming, setNaming] = useState<null | { value: string }>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const preset = [...BUILT_IN_PRESETS, ...presets].find((p) => p.id === presetId) ?? null;
-  const isUser = !!preset && presets.some((p) => p.id === preset.id);
   const edited = !!preset && !sameAs(selected, preset.leaves);
 
   useEffect(() => {
@@ -477,20 +476,10 @@ export function SyncSettingsModal({
     if (!naming) return;
     const name = naming.value.trim();
     if (!name) return;
-    if (naming.mode === "new") {
-      const p = { id: `user-${Date.now()}`, name, leaves: [...selected] };
-      setPresets((ps) => [...ps, p]);
-      setPresetId(p.id);
-    } else if (preset) {
-      setPresets((ps) => ps.map((p) => (p.id === preset.id ? { ...p, name } : p)));
-    }
+    const p = { id: `user-${Date.now()}`, name, leaves: [...selected] };
+    setPresets((ps) => [...ps, p]);
+    setPresetId(p.id);
     setNaming(null);
-  };
-
-  const updatePreset = () => {
-    if (!preset) return;
-    setPresets((ps) => ps.map((p) => (p.id === preset.id ? { ...p, leaves: [...selected] } : p)));
-    setMenuOpen(false);
   };
 
   const deletePreset = (id: string) => {
@@ -770,10 +759,11 @@ export function SyncSettingsModal({
         {/* Footer: preset row (menu opens upward) + Save. */}
         <div className="mt-6 shrink-0 border-t border-white/10 pt-4">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="text-[13px] text-neutral-400">Preset</span>
+            <span className="text-[13px] text-neutral-400">Select</span>
             {naming ? (
+              // Create sits inside the field; Esc or clicking away empty cancels.
               <form
-                className="flex items-center gap-2"
+                className="relative w-[260px]"
                 onSubmit={(e) => {
                   e.preventDefault();
                   commitName();
@@ -783,22 +773,16 @@ export function SyncSettingsModal({
                   autoFocus
                   value={naming.value}
                   onChange={(e) => setNaming({ ...naming, value: e.target.value })}
+                  onBlur={() => !naming.value.trim() && setNaming(null)}
                   placeholder="Preset name"
-                  className="h-8 w-[260px] rounded-md border border-[#3b5bff] bg-black/30 px-2.5 text-[13px] text-white outline-none placeholder:text-neutral-500"
+                  className="h-8 w-full rounded-md border border-[#3b5bff] bg-black/30 pl-2.5 pr-[68px] text-[13px] text-white outline-none placeholder:text-neutral-500"
                 />
-                <button
-                  type="button"
-                  onClick={() => setNaming(null)}
-                  className="h-8 rounded-md px-3 text-[13px] text-neutral-300 hover:bg-white/5"
-                >
-                  Cancel
-                </button>
                 <button
                   type="submit"
                   disabled={!naming.value.trim()}
-                  className="h-8 rounded-md bg-[#3b5bff] px-3 text-[13px] font-medium text-white hover:bg-[#4a68ff] disabled:opacity-40"
+                  className="absolute right-1 top-1 h-6 rounded-md px-2.5 text-[13px] text-neutral-200 hover:bg-white/[0.06] hover:text-white disabled:bg-transparent disabled:text-neutral-600"
                 >
-                  {naming.mode === "new" ? "Create" : "Rename"}
+                  Create
                 </button>
               </form>
             ) : (
@@ -853,7 +837,7 @@ export function SyncSettingsModal({
                         role="menuitem"
                         onClick={() => {
                           setMenuOpen(false);
-                          setNaming({ mode: "new", value: "" });
+                          setNaming({ value: "" });
                         }}
                         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[#8fa2ff] hover:bg-white/[0.06]"
                       >
@@ -866,19 +850,10 @@ export function SyncSettingsModal({
                 {(edited || !preset) && (
                   <button
                     type="button"
-                    onClick={() => setNaming({ mode: "new", value: "" })}
+                    onClick={() => setNaming({ value: "" })}
                     className="h-8 rounded-md border border-white/15 bg-white/[0.04] px-3 text-[13px] text-neutral-200 hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
                   >
                     Save as preset
-                  </button>
-                )}
-                {edited && isUser && (
-                  <button
-                    type="button"
-                    onClick={updatePreset}
-                    className="h-8 rounded-md border border-white/15 bg-white/[0.04] px-3 text-[13px] text-neutral-200 hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
-                  >
-                    Update preset
                   </button>
                 )}
               </>
