@@ -477,7 +477,7 @@ export function LoupeView({
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {viewBar}
-        <PhotoContextMenu id={selectedIndex} surface="loupe">
+        <PhotoContextMenu id={photoId} surface="loupe">
           <div className="relative flex min-h-0 flex-1 flex-col">
             <LoupeImage
               image={selectedIndex}

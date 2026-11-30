@@ -43,6 +43,8 @@ export type PhotoMenuApi = {
   /** Right-click landed on a photo outside the selection: make it the selection. */
   prepare: (id: number) => void;
   rate: (ids: number[], stars: number) => void;
+  /** Current rating 0..5 (stars and colour are the same value; 0 = none). */
+  ratingOf: (id: number) => number;
   toggleFlag: (ids: number[]) => void;
   openLoupe: (id: number) => void;
   openSurvey: (id: number) => void;
@@ -70,9 +72,10 @@ const COLORS: { name: ColorName | "none"; hex: string; label: string }[] = [
 ];
 
 const STAR_VALUES = [0, 1, 2, 3, 4, 5] as const;
-// A star in the strip: grey #777 at rest, #e2e2e2 when highlighted (no fill).
+// A star in the strip: grey #777 at rest, #e2e2e2 on hover; the photo's
+// current rating is #e2e2e2 on the menu's highlight fill.
 const STRIP_ITEM =
-  "flex shrink-0 cursor-default select-none items-center justify-center rounded p-[3px] text-[#777] outline-none data-[highlighted]:text-[#e2e2e2]";
+  "flex shrink-0 cursor-default select-none items-center justify-center rounded p-[3px] text-[#777] outline-none data-[highlighted]:text-[#e2e2e2] data-[active]:bg-[rgba(226,226,226,0.1)] data-[active]:text-[#e2e2e2]";
 
 // Figma cell: 8px sides, 8px top/bottom, 4px radius, 6px gap, 12px medium text.
 const CELL =
@@ -168,6 +171,10 @@ export function PhotoContextMenu({
   const noun = `${ids.length} photos`;
   const cull = api.tab === "Culling";
   const allFlagged = ids.every((i) => api.flagged.has(i));
+  // The photo(s) the menu acts on: one rating shared by all → that star and
+  // colour show as active; mixed ratings → nothing is active.
+  const firstRating = api.ratingOf(ids[0]);
+  const activeRating = ids.every((i) => api.ratingOf(i) === firstRating) ? firstRating : null;
 
   return (
     <CM.Root>
@@ -232,6 +239,7 @@ export function PhotoContextMenu({
                   {n === 1 && <span className="mx-[3px] h-4 w-px shrink-0 bg-[#303030]" />}
                   <CM.Item
                     aria-label={n === 0 ? "No stars" : `${n} star${n > 1 ? "s" : ""}`}
+                    data-active={activeRating === n ? "" : undefined}
                     onSelect={() => api.rate(ids, n)}
                     className={STRIP_ITEM}
                   >
@@ -250,20 +258,22 @@ export function PhotoContextMenu({
           >
             {/* Figma node 14:2092: 20px tags, 1px apart, 12px dot; hover rings it. */}
             <div className="flex flex-row items-center gap-px px-2 py-[5px]">
-              {COLORS.map((c) => (
-                <CM.Item
-                  key={c.name}
-                  aria-label={c.label}
-                  onSelect={() =>
-                    api.rate(ids, c.name === "none" ? 0 : COLOR_NAME_TO_RATING[c.name])
-                  }
-                  className="group flex size-5 shrink-0 cursor-default items-center justify-center rounded-full outline-none"
-                >
-                  <span className="flex size-[18px] items-center justify-center rounded-full border border-transparent group-data-[highlighted]:border-[#e2e2e2]">
-                    <span className="size-3 rounded-full" style={{ background: c.hex }} />
-                  </span>
-                </CM.Item>
-              ))}
+              {COLORS.map((c) => {
+                const value = c.name === "none" ? 0 : COLOR_NAME_TO_RATING[c.name];
+                return (
+                  <CM.Item
+                    key={c.name}
+                    aria-label={c.label}
+                    data-active={activeRating === value ? "" : undefined}
+                    onSelect={() => api.rate(ids, value)}
+                    className="group flex size-5 shrink-0 cursor-default items-center justify-center rounded-full outline-none"
+                  >
+                    <span className="flex size-[18px] items-center justify-center rounded-full border border-transparent group-data-[highlighted]:border-[#777] group-data-[active]:!border-[#e2e2e2]">
+                      <span className="size-3 rounded-full" style={{ background: c.hex }} />
+                    </span>
+                  </CM.Item>
+                );
+              })}
             </div>
           </SubItem>
           <Item

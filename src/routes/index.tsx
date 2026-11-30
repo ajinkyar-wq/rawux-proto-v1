@@ -669,6 +669,7 @@ function Workspace({
       if (!gridSelection.has(id)) selectInGrid(id, "single");
     },
     rate: rateImages,
+    ratingOf,
     toggleFlag: (ids) =>
       setFlagged((prev) => {
         const next = new Set(prev);
