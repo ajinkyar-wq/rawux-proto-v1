@@ -3,6 +3,7 @@ import { Warning } from "@phosphor-icons/react";
 import { Brush, Lasso, SquareDashed } from "lucide-react";
 import { Checkbox } from "../primitives";
 import { IconTooltip } from "../IconTooltip";
+import { useHistoryToggle, useHistoryValues } from "../history/album-history";
 
 // Static mock of scan results — real detection is wired up later.
 const MOCK_RESULTS = [
@@ -19,18 +20,28 @@ const PATCH_TOOLS: { id: PatchTool; label: string; icon: typeof Brush }[] = [
   { id: "lasso", label: "Lasso", icon: Lasso },
 ];
 
-export function PatchPanel() {
-  const [scanned, setScanned] = useState(false);
-  const [tool, setTool] = useState<PatchTool>("brush");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+const NO_OBJECTS = Object.fromEntries(MOCK_RESULTS.map((r) => [r.label, 0])) as Record<
+  string,
+  number
+>;
 
+export function PatchPanel() {
+  // Scan state and picked objects are stored per image in the album history
+  // (keys `patch:…`), so they're undoable and the footer's Reset / Sync see
+  // them. The manual-patch tool choice is just a UI mode, so it stays local.
+  const [scanned, setScanned] = useHistoryToggle("Scanned", false);
+  const picks = useHistoryValues("Objects", NO_OBJECTS, (v) =>
+    String(Object.values(v).filter(Boolean).length),
+  );
+  const [tool, setTool] = useState<PatchTool>("brush");
+  const selected = new Set(Object.keys(picks.value).filter((k) => picks.value[k]));
+
+  const setPicks = (next: Record<string, number>) => {
+    picks.onChange(next);
+    picks.onCommit();
+  };
   const toggle = (label: string) =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(label)) next.delete(label);
-      else next.add(label);
-      return next;
-    });
+    setPicks({ ...picks.value, [label]: picks.value[label] ? 0 : 1 });
 
   const selectedCount = MOCK_RESULTS.filter((r) => selected.has(r.label)).reduce(
     (sum, r) => sum + r.count,
@@ -105,7 +116,7 @@ export function PatchPanel() {
                 type="button"
                 onClick={() => {
                   setScanned(false);
-                  setSelected(new Set());
+                  if (selected.size) setPicks(NO_OBJECTS);
                 }}
                 className="text-[11px] text-[#777] hover:text-[#ababab]"
               >

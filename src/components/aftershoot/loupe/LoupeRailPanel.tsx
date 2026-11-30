@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Settings as SettingsIcon } from "lucide-react";
-import { CaretDown } from "@phosphor-icons/react";
+import { CaretUp } from "@phosphor-icons/react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useCullStore } from "@/features/import/store/useCullStore";
 import type { ActionStatuses } from "../action-status";
@@ -180,7 +180,8 @@ function LoupeRailPanelBody({
 /* ---------------- Shared footer: Bottom CTA (Figma 4011:28100) ----------------
  * [Sync | ⚙] [Reset | ⌄]. Sync is a full-pill label button joined (1px gap) to
  * a 32px round gear that opens Sync and Copy Settings; Reset is joined the same
- * way to a chevron with the narrower "Reset <this tab>" option.
+ * way to a chevron that opens upward with "Reset All"; the main button resets
+ * only this tab ("Reset Edits", "Reset Crop", ...).
  *
  * Both act on the image's whole edit state (every editing + retouching value):
  *   Sync  — copies the current image's settings (filtered by Sync and Copy
@@ -191,6 +192,16 @@ function LoupeRailPanelBody({
 
 const RETOUCH_RAILS: LoupeRailKey[] = ["retouch", "background", "patch"];
 
+// Reset names the tool it clears, so it's clear what gets undone.
+const RESET_LABEL: Partial<Record<Tool, string>> = {
+  edit: "Reset Edits",
+  crop: "Reset Crop",
+  mask: "Reset Masking",
+  retouch: "Reset Retouch",
+  background: "Reset Background",
+  patch: "Reset Object Removal", // cuts off with "…"; full name in the tooltip
+};
+
 function EditingPanelFooter({
   tool,
   image,
@@ -200,6 +211,8 @@ function EditingPanelFooter({
   image: number;
   selection: Set<number>;
 }) {
+  const resetGroupRef = useRef<HTMLDivElement>(null);
+  const [resetWidth, setResetWidth] = useState(0);
   const history = useAlbumHistoryContext();
   const settings = useSyncSettings();
   const showToast = useCullStore((st) => st.showToast);
@@ -268,16 +281,22 @@ function EditingPanelFooter({
           </button>
         </IconTooltip>
       </div>
-      <div className="flex min-w-px flex-1 items-center gap-px">
+      {/* Reset (this tool) joined to a chevron that opens upward with
+          "Reset All", drawn as the same pill as the buttons. */}
+      <div ref={resetGroupRef} className="flex min-w-px flex-1 items-center gap-px">
         <button
           type="button"
-          disabled={resetAll.length === 0}
-          onClick={() => runReset(resetAll, "All edits")}
-          className={`${PILL} rounded-l-full`}
+          disabled={resetTab.length === 0}
+          onClick={() => runReset(resetTab, TOOL_LABEL[tool])}
+          className={`${PILL} min-w-0 whitespace-nowrap rounded-l-full`}
         >
-          Reset
+          <span className="truncate" title={RESET_LABEL[tool] ?? `Reset ${TOOL_LABEL[tool]}`}>
+            {RESET_LABEL[tool] ?? `Reset ${TOOL_LABEL[tool]}`}
+          </span>
         </button>
-        <DropdownMenu.Root>
+        <DropdownMenu.Root
+          onOpenChange={(o) => o && setResetWidth(resetGroupRef.current?.offsetWidth ?? 0)}
+        >
           <IconTooltip label="Reset options">
             <DropdownMenu.Trigger asChild>
               <button
@@ -285,7 +304,7 @@ function EditingPanelFooter({
                 aria-label="Reset options"
                 className={`${SIDE} rounded-r-full data-[state=open]:bg-[#3a3a3a]`}
               >
-                <CaretDown size={16} weight="light" />
+                <CaretUp size={16} weight="light" />
               </button>
             </DropdownMenu.Trigger>
           </IconTooltip>
@@ -295,21 +314,16 @@ function EditingPanelFooter({
               align="end"
               sideOffset={6}
               collisionPadding={8}
-              className={MENU_PANEL}
+              // As wide as the whole Reset group (pill + chevron), right-aligned to it.
+              style={{ width: resetWidth || undefined }}
+              className="z-[200] outline-none"
             >
               <DropdownMenu.Item
                 disabled={resetAll.length === 0}
                 onSelect={() => runReset(resetAll, "All edits")}
-                className={MENU_CELL}
+                className={`${PILL} w-full cursor-default rounded-full shadow-lg shadow-black/40 outline-none data-[highlighted]:bg-[#3a3a3a] data-[disabled]:pointer-events-none data-[disabled]:text-[#5a5a5a]`}
               >
                 Reset All
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                disabled={resetTab.length === 0}
-                onSelect={() => runReset(resetTab, TOOL_LABEL[tool])}
-                className={MENU_CELL}
-              >
-                Reset {TOOL_LABEL[tool]}
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
@@ -318,6 +332,7 @@ function EditingPanelFooter({
       {modal && (
         <SyncSettingsModal
           initial={settings}
+          initialTab={RETOUCH_RAILS.includes(tool as LoupeRailKey) ? "retouch" : "edit"}
           onClose={closeModal}
           sync={modal === "sync" ? { from: imageName(image), count: targets.length } : undefined}
           onSave={(s) => {
@@ -329,12 +344,6 @@ function EditingPanelFooter({
     </div>
   );
 }
-
-// Figma dropdown spec (same cells as the photo context menu).
-const MENU_PANEL =
-  "z-[200] flex min-w-[160px] flex-col gap-0.5 rounded-lg border border-[#474747] bg-[#242424] p-1 shadow-2xl";
-const MENU_CELL =
-  "flex cursor-default select-none items-center rounded px-2 py-2 text-[12px] font-medium leading-4 text-[#ababab] outline-none data-[highlighted]:bg-[rgba(226,226,226,0.1)] data-[highlighted]:text-[#e2e2e2] data-[disabled]:pointer-events-none data-[disabled]:text-[#5a5a5a]";
 
 // The 32px round add-on joined to a pill (gear / chevron).
 const SIDE =
