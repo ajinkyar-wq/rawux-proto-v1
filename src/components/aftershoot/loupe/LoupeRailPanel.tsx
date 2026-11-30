@@ -192,16 +192,6 @@ function LoupeRailPanelBody({
 
 const RETOUCH_RAILS: LoupeRailKey[] = ["retouch", "background", "patch"];
 
-// Reset names the tool it clears, so it's clear what gets undone.
-const RESET_LABEL: Partial<Record<Tool, string>> = {
-  edit: "Reset Edits",
-  crop: "Reset Crop",
-  mask: "Reset Masking",
-  retouch: "Reset Retouch",
-  background: "Reset Background",
-  patch: "Reset Object Removal", // cuts off with "…"; full name in the tooltip
-};
-
 function EditingPanelFooter({
   tool,
   image,
@@ -290,9 +280,7 @@ function EditingPanelFooter({
           onClick={() => runReset(resetTab, TOOL_LABEL[tool])}
           className={`${PILL} min-w-0 whitespace-nowrap rounded-l-full`}
         >
-          <span className="truncate" title={RESET_LABEL[tool] ?? `Reset ${TOOL_LABEL[tool]}`}>
-            {RESET_LABEL[tool] ?? `Reset ${TOOL_LABEL[tool]}`}
-          </span>
+          <span className="truncate">Reset</span>
         </button>
         <DropdownMenu.Root
           onOpenChange={(o) => o && setResetWidth(resetGroupRef.current?.offsetWidth ?? 0)}

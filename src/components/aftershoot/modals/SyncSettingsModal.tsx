@@ -347,6 +347,16 @@ export type SyncSettings = {
   presets: SyncPreset[]; // user presets
   presetId: string | null;
 };
+/** The By tool sections (with sliders) that hold any of these settings. */
+function changedTools(leaves: string[]): Set<string> {
+  const changed = new Set(leaves);
+  return new Set(
+    TOOL_ROWS.filter(
+      (r) => toolLeaves(r).length > 1 && toolLeaves(r).some((l) => changed.has(l)),
+    ).map((r) => r.label),
+  );
+}
+
 // Everything is on by default: Sync carries the whole image.
 export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
   selected: new Set(ALL_LEAVES),
@@ -412,13 +422,15 @@ export function SyncSettingsModal({
   /** Opened by Sync: the primary button syncs the current image to `count` others. */
   sync?: { from: string; count: number };
 }) {
-  const [selected, setSelected] = useState(() => new Set(initial.selected));
+  // Opens on the "Modified" preset: just what was changed on this photo, with
+  // those By tool sections expanded.
+  const [selected, setSelected] = useState(() => new Set(MODIFIED_LEAVES));
   const [presets, setPresets] = useState(initial.presets);
-  const [presetId, setPresetId] = useState(initial.presetId);
+  const [presetId, setPresetId] = useState<string | null>("modified");
   const [layout, setLayout] = useState<Layout>("tools");
   const [tab, setTab] = useState<SyncTab>(initialTab);
   // "By tool" accordions: the rows currently expanded (all start collapsed).
-  const [openTools, setOpenTools] = useState<Set<string>>(() => new Set());
+  const [openTools, setOpenTools] = useState<Set<string>>(() => changedTools(MODIFIED_LEAVES));
   const toggleTool = (label: string) =>
     setOpenTools((prev) => {
       const next = new Set(prev);
@@ -460,16 +472,7 @@ export function SyncSettingsModal({
     setMenuOpen(false);
     // "Modified": expand the By tool sections that hold the changed settings
     // (and collapse the rest) so you see exactly what's being carried.
-    if (p.id === "modified") {
-      const changed = new Set(p.leaves);
-      setOpenTools(
-        new Set(
-          TOOL_ROWS.filter(
-            (r) => toolLeaves(r).length > 1 && toolLeaves(r).some((l) => changed.has(l)),
-          ).map((r) => r.label),
-        ),
-      );
-    }
+    if (p.id === "modified") setOpenTools(changedTools(p.leaves));
   };
 
   const commitName = () => {
