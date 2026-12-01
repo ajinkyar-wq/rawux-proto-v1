@@ -2,6 +2,7 @@ import type { ActionStatuses } from "../action-status";
 import type { AIAction } from "./ImagePanel";
 import { CullFilterSidebar } from "./CullFilterSidebar";
 import { DuplicatesPanel } from "./DuplicatesPanel";
+import { usePhotoFilter } from "../photo-filters";
 import { EditInfoPanel } from "./EditInfoPanel";
 import { KeyFacesGrid } from "./KeyFacesGrid";
 import { RetouchInfoPanel } from "./RetouchInfoPanel";
@@ -35,6 +36,7 @@ export function ResultsTabs({
   // the in-panel Duplicates list is hidden there.
   showDuplicates?: boolean;
 }) {
+  const { stacked } = usePhotoFilter();
   // Each tab appears only once its AI action has completed.
   const visibleTabs = TAB_ORDER.filter((t) => actionStatuses[t] === "complete");
 
@@ -72,12 +74,12 @@ export function ResultsTabs({
         <div className="flex min-h-0 flex-1 flex-col gap-2">
           {actionStatuses.cull === "complete" && (
             <>
-              {cullFiltersVisible && (
-                <CullFilterSidebar ratingFilter={ratingFilter} onToggleRating={onToggleRating} />
-              )}
+              {cullFiltersVisible && <CullFilterSidebar />}
               <div className="min-h-0 flex-1 overflow-y-auto">
                 <KeyFacesGrid selectedGridTile={selectedGridTile} />
-                {showDuplicates && <DuplicatesPanel selectedGridTile={selectedGridTile} />}
+                {showDuplicates && stacked && (
+                  <DuplicatesPanel selectedGridTile={selectedGridTile} />
+                )}
               </div>
             </>
           )}

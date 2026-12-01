@@ -332,37 +332,34 @@ const MODIFIED_LEAVES = [
   ...groupLeaves(["Face Wrinkles", "Dodge & Burn", "Face Enhance"]),
 ];
 
+const DEFAULT_LEAVES = ALL_LEAVES.filter((l) => !OFF_BY_DEFAULT.includes(l));
+
 const BUILT_IN_PRESETS: SyncPreset[] = [
   { id: "all", name: "All", leaves: ALL_LEAVES },
   { id: "modified", name: "Modified", leaves: MODIFIED_LEAVES },
-  { id: "default", name: "Default", leaves: ALL_LEAVES.filter((l) => !OFF_BY_DEFAULT.includes(l)) },
+  { id: "default", name: "Default", leaves: DEFAULT_LEAVES },
   { id: "none", name: "None", leaves: [] },
 ];
 
 export type SyncSettings = {
   selected: Set<string>;
-  // No checkbox for it in the modal any more; kept so Sync can still skip the
-  // confirm step if it's ever turned back on.
+  /** Sync runs straight away; the modal's "Show this every time you sync" unticked. */
   alwaysUse: boolean;
+  /** ⌘C opens this modal first ("Show this every time you copy"); off = copy straight away. */
+  askOnCopy: boolean;
   presets: SyncPreset[]; // user presets
   presetId: string | null;
+  /** The "Default" preset's settings, rewritten by "Update defaults". */
+  defaultLeaves: string[];
 };
-/** The By tool sections (with sliders) that hold any of these settings. */
-function changedTools(leaves: string[]): Set<string> {
-  const changed = new Set(leaves);
-  return new Set(
-    TOOL_ROWS.filter(
-      (r) => toolLeaves(r).length > 1 && toolLeaves(r).some((l) => changed.has(l)),
-    ).map((r) => r.label),
-  );
-}
-
 // Everything is on by default: Sync carries the whole image.
 export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
   selected: new Set(ALL_LEAVES),
   alwaysUse: false,
+  askOnCopy: true,
   presets: [],
   presetId: "all",
+  defaultLeaves: DEFAULT_LEAVES,
 };
 
 /* ---------------- Settings store (shared by Sync and Paste) ---------------- */
@@ -382,6 +379,28 @@ export function useSyncSettings(): SyncSettings {
     },
     () => current,
     () => DEFAULT_SYNC_SETTINGS,
+  );
+}
+
+/* ---------------- Copied edits (⌘C / Copy Edit Settings → Paste) ---------------- */
+
+/** The photo whose edits were copied, and which settings Paste carries from it. */
+export type CopiedEdits = { image: number; settings: SyncSettings };
+let copied: CopiedEdits | null = null;
+const copyListeners = new Set<() => void>();
+export function setCopiedEdits(c: CopiedEdits | null) {
+  copied = c;
+  copyListeners.forEach((l) => l());
+}
+export const getCopiedEdits = () => copied;
+export function useCopiedEdits(): CopiedEdits | null {
+  return useSyncExternalStore(
+    (l) => {
+      copyListeners.add(l);
+      return () => copyListeners.delete(l);
+    },
+    () => copied,
+    () => null,
   );
 }
 
@@ -412,6 +431,7 @@ export function SyncSettingsModal({
   onClose,
   onSave,
   sync,
+  copy,
 }: {
   initial: SyncSettings;
   // Tabs layout opens on the tab matching the rail the gear was clicked from.
@@ -421,16 +441,18 @@ export function SyncSettingsModal({
   onSave: (s: SyncSettings) => void;
   /** Opened by Sync: the primary button syncs the current image to `count` others. */
   sync?: { from: string; count: number };
+  /** Opened by Copy (⌘C): the primary button copies the current image's settings. */
+  copy?: { from: string };
 }) {
-  // Opens on the "Modified" preset: just what was changed on this photo, with
-  // those By tool sections expanded.
+  // Opens on the "Modified" preset: just what was changed on this photo. The
+  // By tool sections start collapsed.
   const [selected, setSelected] = useState(() => new Set(MODIFIED_LEAVES));
   const [presets, setPresets] = useState(initial.presets);
   const [presetId, setPresetId] = useState<string | null>("modified");
   const [layout, setLayout] = useState<Layout>("tools");
   const [tab, setTab] = useState<SyncTab>(initialTab);
   // "By tool" accordions: the rows currently expanded (all start collapsed).
-  const [openTools, setOpenTools] = useState<Set<string>>(() => changedTools(MODIFIED_LEAVES));
+  const [openTools, setOpenTools] = useState<Set<string>>(() => new Set());
   const toggleTool = (label: string) =>
     setOpenTools((prev) => {
       const next = new Set(prev);
@@ -441,8 +463,14 @@ export function SyncSettingsModal({
   // Inline name field for "Save as new" / "Rename".
   const [naming, setNaming] = useState<null | { value: string }>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [askOnCopy, setAskOnCopy] = useState(initial.askOnCopy);
+  const [askOnSync, setAskOnSync] = useState(!initial.alwaysUse);
+  const [defaultLeaves, setDefaultLeaves] = useState(initial.defaultLeaves);
+  const builtIns = BUILT_IN_PRESETS.map((p) =>
+    p.id === "default" ? { ...p, leaves: defaultLeaves } : p,
+  );
 
-  const preset = [...BUILT_IN_PRESETS, ...presets].find((p) => p.id === presetId) ?? null;
+  const preset = [...builtIns, ...presets].find((p) => p.id === presetId) ?? null;
   const edited = !!preset && !sameAs(selected, preset.leaves);
 
   useEffect(() => {
@@ -470,9 +498,6 @@ export function SyncSettingsModal({
     setPresetId(p.id);
     setSelected(new Set(p.leaves));
     setMenuOpen(false);
-    // "Modified": expand the By tool sections that hold the changed settings
-    // (and collapse the rest) so you see exactly what's being carried.
-    if (p.id === "modified") setOpenTools(changedTools(p.leaves));
   };
 
   const commitName = () => {
@@ -572,6 +597,11 @@ export function SyncSettingsModal({
                 {sync.count === 1 ? "1 photo" : `${sync.count} photos`}.
               </p>
             )}
+            {copy && (
+              <p className="mt-1.5 text-[13px] text-neutral-400">
+                Select the settings to copy from {copy.from}.
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -619,6 +649,11 @@ export function SyncSettingsModal({
                       className="flex flex-1 items-center py-1.5 text-left text-[13px] uppercase tracking-wide text-neutral-300 hover:text-white"
                     >
                       {r.label}
+                      {r.label === "Retouching" && (
+                        <span className="ml-3 normal-case tracking-normal">
+                          <RetouchSubjects />
+                        </span>
+                      )}
                       {!single && (
                         <span className="ml-auto text-[12px] font-normal normal-case tracking-normal tabular-nums text-neutral-500">
                           {leaves.filter((l) => selected.has(l)).length} of {leaves.length}
@@ -626,11 +661,6 @@ export function SyncSettingsModal({
                       )}
                     </button>
                   </div>
-                  {open && r.label === "Retouching" && (
-                    <div className="pl-[52px] pt-2">
-                      <RetouchSubjects />
-                    </div>
-                  )}
                   {!single &&
                     open &&
                     (groups.length === 1 && groups[0].children ? (
@@ -681,15 +711,11 @@ export function SyncSettingsModal({
                         />
                         <Icon className="size-4 text-neutral-400" />
                         <span className="text-[14px] font-semibold text-white">{s.label}</span>
+                        {s.key === "retouch" && <RetouchSubjects />}
                         <span className="ml-auto flex items-center gap-3 text-[12px] tabular-nums text-neutral-500">
                           {on} of {LEAVES[s.key].length}
                         </span>
                       </div>
-                      {s.key === "retouch" && (
-                        <div className="-mt-1 mb-4">
-                          <RetouchSubjects />
-                        </div>
-                      )}
                       <div className="grid grid-cols-2 gap-x-6">
                         {LIST_COLUMNS[s.key].map((col, ci) => (
                           <div key={ci} className="flex flex-col gap-4">
@@ -747,19 +773,15 @@ export function SyncSettingsModal({
                 state={stateOf(LEAVES[tab], selected)}
                 onToggle={() => toggle(LEAVES[tab])}
               />
+              {tab === "retouch" && <RetouchSubjects />}
             </div>
-            {tab === "retouch" && (
-              <div className="mt-4">
-                <RetouchSubjects />
-              </div>
-            )}
             <div role="tabpanel" className="mt-5 min-h-[320px] overflow-y-auto">
               {sectionGrid(tab)}
             </div>
           </>
         )}
 
-        {/* Footer: preset row (menu opens upward) + Save. */}
+        {/* Footer: presets left (menu opens upward); show-again checkbox + primary button right. */}
         <div className="mt-6 shrink-0 border-t border-white/10 pt-4">
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-[13px] text-neutral-400">Select</span>
@@ -805,9 +827,9 @@ export function SyncSettingsModal({
                   {menuOpen && (
                     <div
                       role="menu"
-                      className="absolute bottom-9 left-0 z-10 w-[300px] rounded-lg border border-white/15 bg-[#262626] py-1 text-[13px] shadow-2xl"
+                      className="absolute bottom-9 left-0 z-10 w-full rounded-lg border border-white/15 bg-[#262626] p-1 text-[12px] shadow-2xl"
                     >
-                      {BUILT_IN_PRESETS.map((p) => (
+                      {builtIns.map((p) => (
                         <MenuItem
                           key={p.id}
                           checked={p.id === presetId}
@@ -816,7 +838,7 @@ export function SyncSettingsModal({
                           {p.name}
                         </MenuItem>
                       ))}
-                      {presets.length > 0 && <div className="my-1 h-px bg-white/10" />}
+                      {presets.length > 0 && <div className="-mx-1 my-1 h-px bg-white/10" />}
                       {presets.map((p) => (
                         // Trash icon appears on hover; clicking it deletes
                         // without picking the preset.
@@ -834,7 +856,7 @@ export function SyncSettingsModal({
                           </button>
                         </div>
                       ))}
-                      <div className="my-1 h-px bg-white/10" />
+                      <div className="-mx-1 my-1 h-px bg-white/10" />
                       <button
                         type="button"
                         role="menuitem"
@@ -842,7 +864,7 @@ export function SyncSettingsModal({
                           setMenuOpen(false);
                           setNaming({ value: "" });
                         }}
-                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[#8fa2ff] hover:bg-white/[0.06]"
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[#8fa2ff] hover:bg-white/[0.06]"
                       >
                         <Plus className="h-3.5 w-3.5" strokeWidth={2} />
                         Create preset
@@ -851,27 +873,66 @@ export function SyncSettingsModal({
                   )}
                 </div>
                 {(edited || !preset) && (
+                  // Rewrites the Default preset with what's ticked now.
                   <button
                     type="button"
-                    onClick={() => setNaming({ value: "" })}
+                    onClick={() => {
+                      // Saved straight away, even if the modal is then closed.
+                      const leaves = [...selected];
+                      setDefaultLeaves(leaves);
+                      setPresetId("default");
+                      setSyncSettings({ ...getSyncSettings(), defaultLeaves: leaves });
+                    }}
                     className="h-8 rounded-md border border-white/15 bg-white/[0.04] px-3 text-[13px] text-neutral-200 hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
                   >
-                    Save as preset
+                    Update defaults
                   </button>
                 )}
               </>
             )}
-            <button
-              type="button"
-              disabled={!!sync && selected.size === 0}
-              onClick={() => {
-                onSave({ selected, alwaysUse: initial.alwaysUse, presets, presetId });
-                onClose();
-              }}
-              className="ml-auto h-9 rounded-md bg-[#3b5bff] px-5 text-[13px] font-medium text-white hover:bg-[#4a68ff] disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {sync ? "Sync" : "Save"}
-            </button>
+            {/* Right: show-again checkbox + primary button. */}
+            <div className="ml-auto flex items-center gap-4">
+              {/* Sync asks about Sync; Copy and the gear ask about Copy. */}
+              {(() => {
+                const on = sync ? askOnSync : askOnCopy;
+                return (
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={on}
+                    onClick={() => (sync ? setAskOnSync((v) => !v) : setAskOnCopy((v) => !v))}
+                    className="flex items-center gap-1.5 text-[13px] text-neutral-400 hover:text-neutral-200"
+                  >
+                    <span
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] ${
+                        on ? "bg-[#3b5bff]" : "border border-white/20 bg-white/[0.04]"
+                      }`}
+                    >
+                      {on && <Check className="h-3 w-3 text-white" strokeWidth={2.5} />}
+                    </span>
+                    {sync ? "Show every time when syncing" : "Show every time when copying"}
+                  </button>
+                );
+              })()}
+              <button
+                type="button"
+                disabled={(!!sync || !!copy) && selected.size === 0}
+                onClick={() => {
+                  onSave({
+                    selected,
+                    alwaysUse: !askOnSync,
+                    askOnCopy,
+                    presets,
+                    presetId,
+                    defaultLeaves,
+                  });
+                  onClose();
+                }}
+                className={`h-9 rounded-md bg-[#3b5bff] px-5 text-[13px] font-medium text-white hover:bg-[#4a68ff] disabled:cursor-not-allowed disabled:opacity-40`}
+              >
+                {sync ? "Sync" : copy ? "Copy" : "Save"}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -899,7 +960,7 @@ function MenuItem({
       role="menuitem"
       disabled={disabled}
       onClick={onClick}
-      className={`flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-white/[0.06] disabled:pointer-events-none disabled:opacity-40 ${
+      className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-white/[0.06] disabled:pointer-events-none disabled:opacity-40 ${
         danger ? "text-red-400" : "text-neutral-200"
       }`}
     >

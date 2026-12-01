@@ -46,8 +46,17 @@ import {
 import { syncEffects } from "@/components/aftershoot/history/edit-state";
 import { getEditPrefs } from "@/components/aftershoot/panels/edit-prefs";
 import { AI_PROFILE_NAMES } from "@/components/aftershoot/loupe/BrowsePanels";
-import { getSyncSettings, syncMatcher } from "@/components/aftershoot/modals/SyncSettingsModal";
+import {
+  getCopiedEdits,
+  getSyncSettings,
+  setCopiedEdits,
+  setSyncSettings,
+  SyncSettingsModal,
+  syncMatcher,
+  useCopiedEdits,
+} from "@/components/aftershoot/modals/SyncSettingsModal";
 import { dupId, dupOf, imageOf } from "@/components/aftershoot/duplicates";
+import { CULL_IMAGES } from "@/components/aftershoot/cull-data";
 import { UndoToast, type UndoFeedbackItem } from "@/components/aftershoot/history/UndoFeedback";
 import { tabOfLoupeRail, type LoupeRailKey } from "@/components/aftershoot/loupe/loupe-rail-config";
 import { HomeScreen } from "@/features/import/components/Home/HomeScreen";
@@ -67,7 +76,16 @@ import { buildSliderRegistry } from "@/components/aftershoot/shortcuts/sliderReg
 import { useKeyBindings } from "@/components/aftershoot/shortcuts/useKeyBindings";
 import { SpeedEditContext, useSpeedEdit } from "@/components/aftershoot/shortcuts/useSpeedEdit";
 import { SettingsDialog } from "@/components/aftershoot/shortcuts/SettingsDialog";
-import { setOpenFaceHandler, setPendingFace } from "@/components/aftershoot/faces";
+import { setOpenFaceHandler, setPendingFace, useSubjects } from "@/components/aftershoot/faces";
+import {
+  makeFilterApi,
+  nextShown,
+  nextShownPhoto,
+  PhotoFilterContext,
+  toggleIn,
+  updateFilters,
+  useFilters,
+} from "@/components/aftershoot/photo-filters";
 import { FaceDetectionRunner } from "@/components/aftershoot/FaceDetectionRunner";
 import { requestShortcutSection } from "@/components/aftershoot/shortcuts/shortcutMap";
 import { readShortcutMode } from "@/components/aftershoot/shortcuts/useShortcutMode";
@@ -284,17 +302,14 @@ function Workspace({
   );
   // Bottom-bar zoom 0-100 driving the canvas grid column count.
   const [zoom, setZoom] = useState(55);
-  // Active rating filter (1..5). Empty = show all. Driven by BOTH the
-  // FilterBar's star buttons and its color swatches (color ↔ rating), and used
-  // to filter which tiles the CanvasGrid shows.
-  const [ratingFilter, setRatingFilter] = useState<Set<number>>(new Set());
+  // The filter bar's filters (one set per tab, see photo-filters). The side
+  // panel's Cull Filters tick the same star ratings as the bar's Ratings.
+  const filterScope = appTab === "cull" ? "cull" : "edit";
+  const filters = useFilters(filterScope);
+  const ratingFilter = filters.ratings;
   const toggleRatingFilter = (rating: number) =>
-    setRatingFilter((prev) => {
-      const next = new Set(prev);
-      if (next.has(rating)) next.delete(rating);
-      else next.add(rating);
-      return next;
-    });
+    updateFilters(filterScope, { ratings: toggleIn(filters.ratings, rating) });
+  const subjects = useSubjects();
 
   // Shared rating state: grid tiles and the loupe bottom-bar chip read/write
   // the same overrides, so a rating set in one view shows in the other. Images
@@ -523,6 +538,25 @@ function Workspace({
     if (activeModal || shortcutsOpen || settingsOpen || speedEdit.holding) return;
     // An import dialog is open over the album (Add photos, One Click).
     if (document.body.classList.contains("as-import-body")) return;
+    // ⌘C copies the current photo's edits (asking with Sync and Copy Settings
+    // unless turned off); ⌘V pastes them onto the selection.
+    if (copyFrom !== null) return;
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c") {
+      if (window.getSelection()?.toString()) return;
+      e.preventDefault();
+      copyEditsFrom(selectedGridTile);
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "v") {
+      if (!getCopiedEdits()) return;
+      e.preventDefault();
+      const ids =
+        viewMode === "grid" || (gridSelection.has(activePhoto) && gridSelection.size > 1)
+          ? [...gridSelection]
+          : [activePhoto];
+      pasteEditsTo(ids);
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       const dir = e.shiftKey ? "redo" : "undo";
@@ -540,11 +574,27 @@ function Workspace({
       !e.shiftKey &&
       viewMode !== "survey"
     ) {
-      const n = Math.min(
-        ALBUM_IMAGE_COUNT - 1,
-        Math.max(0, selectedGridTile + (e.key === "ArrowRight" ? 1 : -1)),
+      const dir = e.key === "ArrowRight" ? 1 : -1;
+      const lastImage = (viewMode === "grid" ? CULL_IMAGES.length : ALBUM_IMAGE_COUNT) - 1;
+      // Unstacked (every duplicate its own tile): step through each photo.
+      if (photoFilter.flat) {
+        const id = nextShownPhoto(activePhoto, dir, lastImage, photoFilter.showPhoto);
+        if (id !== null) {
+          e.preventDefault();
+          selectGridPhoto(id, "single");
+          if (viewMode === "grid") setGridScrollTarget({ id, n: Date.now() });
+        }
+        return;
+      }
+      // Skip photos the filter bar hides (no ghost selection).
+      const n = nextShown(
+        selectedGridTile,
+        e.key === "ArrowRight" ? 1 : -1,
+        // The grid shows the sample set; Loupe's filmstrip the whole album.
+        (viewMode === "grid" ? CULL_IMAGES.length : ALBUM_IMAGE_COUNT) - 1,
+        photoFilter.showImage,
       );
-      if (n !== selectedGridTile) {
+      if (n !== null) {
         e.preventDefault();
         if (viewMode === "grid") {
           selectInGrid(n, "single");
@@ -609,6 +659,12 @@ function Workspace({
     changeImage(imageOf(id));
     setDupState({ image: imageOf(id), dup: dupOf(id) });
   };
+  // Unstacked: a duplicate's own tile (grid, or ← / → anywhere).
+  const selectGridPhoto = (id: number, mode: "single" | "toggle" | "range") => {
+    if (viewMode !== "grid") return selectPhoto(id);
+    selectInGrid(imageOf(id), mode);
+    if (mode === "single") setDupState({ image: imageOf(id), dup: dupOf(id) });
+  };
 
   const openInLoupe = (i: number) => {
     if (viewMode !== "loupe")
@@ -643,15 +699,42 @@ function Workspace({
       viewMode={viewMode}
       onChangeViewMode={changeView}
       cullComplete={actionStatuses.cull === "complete"}
-      ratingFilter={ratingFilter}
-      onToggleRating={toggleRatingFilter}
     />
   );
 
   // ---- Right-click photo menu (same menu in every tab and view) ----
   const showToast = useCullStore((st) => st.showToast);
   const [flagged, setFlagged] = useState<Set<number>>(() => new Set());
-  const [copiedEdits, setCopiedEdits] = useState<number | null>(null);
+  const copiedEdits = useCopiedEdits();
+  // Image whose edits ⌘C is about to copy, while the settings modal asks.
+  const [copyFrom, setCopyFrom] = useState<number | null>(null);
+  const copyEditsFrom = (image: number) => {
+    const s = getSyncSettings();
+    if (s.askOnCopy) setCopyFrom(image);
+    else {
+      setCopiedEdits({ image, settings: s });
+      showToast("Edit settings copied");
+    }
+  };
+  // Paste = Sync from the copied photo, with the settings chosen at copy time.
+  const pasteEditsTo = (ids: number[]) => {
+    const clip = getCopiedEdits();
+    if (!clip) return;
+    const targets = [...new Set(ids.map(imageOf))].filter((i) => i !== clip.image);
+    if (targets.length === 0) return;
+    const effects = syncEffects(history, clip.image, targets, syncMatcher(clip.settings));
+    if (effects.length > 0)
+      history.record({
+        kind: "change",
+        op: "Paste",
+        value: `Settings from ${imageName(clip.image)}`,
+        view: viewMode,
+        tool: "edit",
+        images: targets,
+        effects,
+      });
+    showToast(`Edit settings pasted to ${photos(targets)}`);
+  };
   const retouching =
     activeRail === "retouch" ||
     (lastLoupeRail !== null && ["retouch", "background", "patch"].includes(lastLoupeRail));
@@ -683,28 +766,8 @@ function Workspace({
       setSelectedGridTile(imageOf(id));
     },
     rotate: (ids, dir) => showToast(`Rotated ${photos(ids)} ${dir}`),
-    copyEdits: (id) => {
-      setCopiedEdits(id);
-      showToast("Edit settings copied");
-    },
-    // Paste = Sync from the copied photo, with the Sync and Copy Settings.
-    pasteEdits: (ids) => {
-      if (copiedEdits === null) return;
-      const source = imageOf(copiedEdits);
-      const targets = [...new Set(ids.map(imageOf))].filter((i) => i !== source);
-      const effects = syncEffects(history, source, targets, syncMatcher(getSyncSettings()));
-      if (effects.length > 0)
-        history.record({
-          kind: "change",
-          op: "Paste",
-          value: `Settings from ${imageName(source)}`,
-          view: viewMode,
-          tool: "edit",
-          images: targets,
-          effects,
-        });
-      showToast(`Edit settings pasted to ${photos(ids)}`);
-    },
+    copyEdits: (id) => copyEditsFrom(imageOf(id)),
+    pasteEdits: pasteEditsTo,
     exportTo: (ids, target) => showToast(`Exporting ${photos(ids)} to ${target}`),
     reveal: () => showToast("Revealed in Finder"),
     setAlbumCover: () => showToast("Album cover updated"),
@@ -713,170 +776,217 @@ function Workspace({
     remove: (ids) => showToast(`Delete ${photos(ids)}`),
   };
 
+  // What the grid, filmstrip and duplicates strip show. Duplicates only
+  // stack in Culling while Cull Filters are on (a stack shows if any of its
+  // photos passes); otherwise every photo is checked on its own.
+  const photoFilter = makeFilterApi(
+    filters,
+    { ratingOf, flagged, history, subjects },
+    appTab === "cull" && actionStatuses.cull === "complete" && filters.cull.size > 0,
+    ALBUM_IMAGE_COUNT,
+    // Duplicates aren't stacked (each is its own tile) in Edit & Retouch, and
+    // in Culling while Cull Filters are off — so both tabs show every photo.
+    actionStatuses.cull === "complete" && (appTab !== "cull" || filters.cull.size === 0),
+  );
+  // A filter change that hides the current photo moves the selection to the
+  // first photo still shown, so it never sits on a hidden one.
+  const reselectRef = useRef(() => {});
+  reselectRef.current = () => {
+    const last = (viewMode === "grid" ? CULL_IMAGES.length : ALBUM_IMAGE_COUNT) - 1;
+    if (photoFilter.flat) {
+      if (photoFilter.showPhoto(activePhoto)) return;
+      const id = nextShownPhoto(-1, 1, last, photoFilter.showPhoto);
+      if (id !== null) selectGridPhoto(id, "single");
+      return;
+    }
+    if (photoFilter.showImage(selectedGridTile)) return;
+    const n = nextShown(-1, 1, last, photoFilter.showImage);
+    if (n === null) return;
+    if (viewMode === "grid") selectInGrid(n, "single");
+    else changeImage(n);
+  };
+  useEffect(() => reselectRef.current(), [filters]);
+
   return (
     <PhotoMenuContext.Provider value={photoMenu}>
-      <AlbumHistoryContext.Provider value={history}>
-        <SpeedEditContext.Provider value={speedEdit.target}>
-          <div className="flex h-screen flex-col bg-[#1a1a1a] text-neutral-300 font-sans select-none text-[13px]">
-            {actionStatuses.cull === "complete" && <FaceDetectionRunner />}
-            <AppBar
-              tab={appTab}
-              onChangeTab={changeTab}
-              onHome={onHome}
-              albumName={albumName}
-              onAdd={onAdd}
-              onOpenSettings={() => setSettingsOpen(true)}
-            />
-
-            <div className="relative flex min-h-0 flex-1 overflow-hidden">
-              {/* Speed edit HUD anchor: floats above the bottom bar, any view. */}
-              <div
-                data-quick-edit-hud-host
-                className="pointer-events-none absolute inset-x-0 bottom-13 z-30 h-10"
+      <PhotoFilterContext.Provider value={photoFilter}>
+        <AlbumHistoryContext.Provider value={history}>
+          <SpeedEditContext.Provider value={speedEdit.target}>
+            <div className="flex h-screen flex-col bg-[#1a1a1a] text-neutral-300 font-sans select-none text-[13px]">
+              {actionStatuses.cull === "complete" && <FaceDetectionRunner />}
+              <AppBar
+                tab={appTab}
+                onChangeTab={changeTab}
+                onHome={onHome}
+                albumName={albumName}
+                onAdd={onAdd}
+                onOpenSettings={() => setSettingsOpen(true)}
               />
-              {viewMode === "grid" && (
-                <GridView
-                  viewBar={viewBar}
-                  layout={layout}
-                  tab={appTab}
-                  activeRail={activeRail}
-                  onSelectRail={selectGridRail}
-                  panelOpen={gridPanelOpen}
-                  selectedGridTile={selectedGridTile}
-                  gridSelection={gridSelection}
-                  onSelectInGrid={selectInGrid}
-                  gridScrollTarget={gridScrollTarget}
-                  actionStatuses={actionStatuses}
-                  zoom={zoom}
-                  setZoom={setZoom}
-                  onAction={setActiveModal}
-                  onStartAction={startAction}
-                  onResetAction={resetAction}
-                  onOpenInLoupe={openInLoupe}
-                  ratingFilter={ratingFilter}
-                  onToggleRating={toggleRatingFilter}
-                  ratings={ratings}
-                  cullMode={cullMode}
+
+              <div className="relative flex min-h-0 flex-1 overflow-hidden">
+                {/* Speed edit HUD anchor: floats above the bottom bar, any view. */}
+                <div
+                  data-quick-edit-hud-host
+                  className="pointer-events-none absolute inset-x-0 bottom-13 z-30 h-10"
                 />
-              )}
-              {viewMode === "loupe" && (
-                <LoupeView
-                  viewBar={viewBar}
-                  key={appTab}
-                  tab={appTab}
-                  selectedIndex={selectedGridTile}
-                  onSelectIndex={changeImage}
-                  onSelectFilm={selectInFilmstrip}
-                  selection={gridSelection}
-                  dupIndex={dupIndex}
-                  onSelectDup={(k) => setDupState({ image: selectedGridTile, dup: k })}
-                  onSelectPhoto={selectPhoto}
-                  railRequest={railRequest}
-                  lastRail={lastLoupeRail}
-                  onRailChange={setLastLoupeRail}
-                  onOpenShortcuts={openShortcutsFromLoupe}
-                  onOpenSurvey={() => changeView("survey")}
-                  onExit={() => changeView("grid")}
-                  cullFiltersVisible={
-                    actionStatuses.cull === "complete" && cullMode === "automated"
-                  }
-                  ai={{
-                    actionStatuses,
-                    activeResultsTab,
-                    onSelectResultsTab: setActiveResultsTab,
-                    onAction: setActiveModal,
-                    ratingFilter,
-                    onToggleRating: toggleRatingFilter,
-                    cullFiltersVisible:
-                      actionStatuses.cull === "complete" && cullMode === "automated",
+                {viewMode === "grid" && (
+                  <GridView
+                    activePhoto={activePhoto}
+                    onSelectPhoto={selectGridPhoto}
+                    viewBar={viewBar}
+                    layout={layout}
+                    tab={appTab}
+                    activeRail={activeRail}
+                    onSelectRail={selectGridRail}
+                    panelOpen={gridPanelOpen}
+                    selectedGridTile={selectedGridTile}
+                    gridSelection={gridSelection}
+                    onSelectInGrid={selectInGrid}
+                    gridScrollTarget={gridScrollTarget}
+                    actionStatuses={actionStatuses}
+                    zoom={zoom}
+                    setZoom={setZoom}
+                    onAction={setActiveModal}
+                    onStartAction={startAction}
+                    onResetAction={resetAction}
+                    onOpenInLoupe={openInLoupe}
+                    ratingFilter={ratingFilter}
+                    onToggleRating={toggleRatingFilter}
+                    ratings={ratings}
+                    cullMode={cullMode}
+                  />
+                )}
+                {viewMode === "loupe" && (
+                  <LoupeView
+                    viewBar={viewBar}
+                    key={appTab}
+                    tab={appTab}
+                    selectedIndex={selectedGridTile}
+                    onSelectIndex={changeImage}
+                    onSelectFilm={selectInFilmstrip}
+                    selection={gridSelection}
+                    dupIndex={dupIndex}
+                    onSelectDup={(k) => setDupState({ image: selectedGridTile, dup: k })}
+                    onSelectPhoto={selectPhoto}
+                    railRequest={railRequest}
+                    lastRail={lastLoupeRail}
+                    onRailChange={setLastLoupeRail}
+                    onOpenShortcuts={openShortcutsFromLoupe}
+                    onOpenSurvey={() => changeView("survey")}
+                    onExit={() => changeView("grid")}
+                    cullFiltersVisible={
+                      actionStatuses.cull === "complete" && cullMode === "automated"
+                    }
+                    ai={{
+                      actionStatuses,
+                      activeResultsTab,
+                      onSelectResultsTab: setActiveResultsTab,
+                      onAction: setActiveModal,
+                      ratingFilter,
+                      onToggleRating: toggleRatingFilter,
+                      cullFiltersVisible:
+                        actionStatuses.cull === "complete" && cullMode === "automated",
+                    }}
+                    entryRail={activeRail}
+                    ratings={ratings}
+                  />
+                )}
+                {viewMode === "survey" && (
+                  <SurveyView
+                    viewBar={viewBar}
+                    selectedIndex={selectedGridTile}
+                    dupIndex={dupIndex}
+                    onSelectPhoto={selectPhoto}
+                    onOpenInLoupe={openInLoupe}
+                    zoom={zoom}
+                    onZoomChange={setZoom}
+                    cullComplete={actionStatuses.cull === "complete"}
+                    cullFiltersVisible={
+                      actionStatuses.cull === "complete" && cullMode === "automated"
+                    }
+                    ratings={ratings}
+                    onOpenShortcuts={openShortcutsFromLoupe}
+                    ai={{
+                      actionStatuses,
+                      activeResultsTab,
+                      onSelectResultsTab: setActiveResultsTab,
+                      onAction: setActiveModal,
+                      ratingFilter,
+                      onToggleRating: toggleRatingFilter,
+                      cullFiltersVisible:
+                        actionStatuses.cull === "complete" && cullMode === "automated",
+                    }}
+                  />
+                )}
+              </div>
+
+              {activeModal === "cull" && (
+                <CullSettingsModal
+                  onClose={() => setActiveModal(null)}
+                  onStart={(mode) => {
+                    setCullMode(mode);
+                    startAction("cull");
                   }}
-                  entryRail={activeRail}
-                  ratings={ratings}
                 />
               )}
-              {viewMode === "survey" && (
-                <SurveyView
-                  viewBar={viewBar}
-                  selectedIndex={selectedGridTile}
-                  dupIndex={dupIndex}
-                  onSelectPhoto={selectPhoto}
-                  onOpenInLoupe={openInLoupe}
-                  zoom={zoom}
-                  onZoomChange={setZoom}
-                  cullComplete={actionStatuses.cull === "complete"}
-                  cullFiltersVisible={
-                    actionStatuses.cull === "complete" && cullMode === "automated"
-                  }
-                  ratings={ratings}
-                  onOpenShortcuts={openShortcutsFromLoupe}
-                  ai={{
-                    actionStatuses,
-                    activeResultsTab,
-                    onSelectResultsTab: setActiveResultsTab,
-                    onAction: setActiveModal,
-                    ratingFilter,
-                    onToggleRating: toggleRatingFilter,
-                    cullFiltersVisible:
-                      actionStatuses.cull === "complete" && cullMode === "automated",
+              {activeModal === "edit" && (
+                <EditSettingsModal
+                  onClose={() => setActiveModal(null)}
+                  onStart={() => startAction("edit")}
+                />
+              )}
+              {activeModal === "retouch" && (
+                <RetouchSettingsModal
+                  onClose={() => setActiveModal(null)}
+                  onStart={() => startAction("retouch")}
+                />
+              )}
+
+              {copyFrom !== null && (
+                <SyncSettingsModal
+                  initial={getSyncSettings()}
+                  copy={{ from: imageName(copyFrom) }}
+                  onClose={() => setCopyFrom(null)}
+                  onSave={(st) => {
+                    setSyncSettings(st);
+                    setCopiedEdits({ image: copyFrom, settings: st });
+                    showToast("Edit settings copied");
                   }}
                 />
               )}
+              {shortcutsOpen && (
+                <KeyBindingsPanel
+                  open
+                  onClose={closeShortcuts}
+                  sliderDefs={buildSliderRegistry(editSettings, setEditSettings, [])}
+                  bindings={bindings}
+                  onSetBinding={setBinding}
+                  onResetDefaults={resetDefaults}
+                  onReplaceBindings={replaceAll}
+                  shortcutMode={shortcutMode}
+                  cull={appTab === "cull"}
+                />
+              )}
+              <QuickEditHud
+                visible={!!speedEdit.hud?.visible}
+                label={speedEdit.hud?.label ?? ""}
+                keyHint={speedEdit.activeId ? bindings[speedEdit.activeId] : undefined}
+                value={speedEdit.hud?.value ?? 0}
+                min={speedEdit.hud?.min ?? 0}
+                max={speedEdit.hud?.max ?? 100}
+                defaultValue={speedEdit.hud?.defaultValue ?? 0}
+              />
+              <SettingsDialog
+                open={settingsOpen}
+                onClose={() => setSettingsOpen(false)}
+                onOpenShortcuts={openShortcutsFromSettings}
+              />
+
+              <UndoToast item={toast} onDone={clearToast} />
             </div>
-
-            {activeModal === "cull" && (
-              <CullSettingsModal
-                onClose={() => setActiveModal(null)}
-                onStart={(mode) => {
-                  setCullMode(mode);
-                  startAction("cull");
-                }}
-              />
-            )}
-            {activeModal === "edit" && (
-              <EditSettingsModal
-                onClose={() => setActiveModal(null)}
-                onStart={() => startAction("edit")}
-              />
-            )}
-            {activeModal === "retouch" && (
-              <RetouchSettingsModal
-                onClose={() => setActiveModal(null)}
-                onStart={() => startAction("retouch")}
-              />
-            )}
-
-            {shortcutsOpen && (
-              <KeyBindingsPanel
-                open
-                onClose={closeShortcuts}
-                sliderDefs={buildSliderRegistry(editSettings, setEditSettings, [])}
-                bindings={bindings}
-                onSetBinding={setBinding}
-                onResetDefaults={resetDefaults}
-                onReplaceBindings={replaceAll}
-                shortcutMode={shortcutMode}
-                cull={appTab === "cull"}
-              />
-            )}
-            <QuickEditHud
-              visible={!!speedEdit.hud?.visible}
-              label={speedEdit.hud?.label ?? ""}
-              keyHint={speedEdit.activeId ? bindings[speedEdit.activeId] : undefined}
-              value={speedEdit.hud?.value ?? 0}
-              min={speedEdit.hud?.min ?? 0}
-              max={speedEdit.hud?.max ?? 100}
-              defaultValue={speedEdit.hud?.defaultValue ?? 0}
-            />
-            <SettingsDialog
-              open={settingsOpen}
-              onClose={() => setSettingsOpen(false)}
-              onOpenShortcuts={openShortcutsFromSettings}
-            />
-
-            <UndoToast item={toast} onDone={clearToast} />
-          </div>
-        </SpeedEditContext.Provider>
-      </AlbumHistoryContext.Provider>
+          </SpeedEditContext.Provider>
+        </AlbumHistoryContext.Provider>
+      </PhotoFilterContext.Provider>
     </PhotoMenuContext.Provider>
   );
 }
@@ -903,7 +1013,11 @@ function GridView({
   onToggleRating,
   ratings,
   cullMode,
+  activePhoto,
+  onSelectPhoto,
 }: {
+  activePhoto: number;
+  onSelectPhoto: (id: number, mode: "single" | "toggle" | "range") => void;
   viewBar: React.ReactNode;
   layout: Layout;
   tab: AppTab;
@@ -940,9 +1054,10 @@ function GridView({
           scrollTarget={gridScrollTarget}
           onOpenInLoupe={onOpenInLoupe}
           cols={zoomToCols(zoom)}
-          ratingFilter={ratingFilter}
           ratings={ratings}
           showDuplicates={tab === "cull" && actionStatuses.cull === "complete"}
+          activeId={activePhoto}
+          onSelectPhoto={onSelectPhoto}
         />
         <BottomBar
           zoom={zoom}

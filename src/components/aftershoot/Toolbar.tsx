@@ -117,8 +117,6 @@ export function ViewBar({
   viewMode,
   onChangeViewMode,
   cullComplete = false,
-  ratingFilter,
-  onToggleRating,
 }: {
   tab: AppTab;
   viewMode: ViewMode;
@@ -126,9 +124,6 @@ export function ViewBar({
   // Survey mode is a culling activity, so it only appears once AI culling has
   // run — matching how cull filters, key faces, and duplicates are gated.
   cullComplete?: boolean;
-  // Shared rating filter driven by the Ratings / Tags dropdowns.
-  ratingFilter?: Set<number>;
-  onToggleRating?: (rating: number) => void;
 }) {
   return (
     <div className="flex h-10 shrink-0 items-center gap-1 border-b border-white/5 bg-[#1a1a1a] px-3">
@@ -159,11 +154,11 @@ export function ViewBar({
 
       <div className="flex-1" />
 
+      {/* Culling grid: Cull Filters live in the side panel, not the bar. */}
       <FilterControls
-        ratingFilter={ratingFilter}
-        onToggleRating={onToggleRating}
+        scope={tab === "cull" ? "cull" : "edit"}
         cullComplete={cullComplete}
-        editStatus={tab !== "cull"}
+        showCullFilters={!(tab === "cull" && viewMode === "grid")}
       />
     </div>
   );

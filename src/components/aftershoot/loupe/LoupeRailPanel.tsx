@@ -35,6 +35,7 @@ import {
   setSyncSettings,
   SyncSettingsModal,
   syncMatcher,
+  useCopiedEdits,
   useSyncSettings,
   type SyncSettings,
 } from "../modals/SyncSettingsModal";
@@ -213,6 +214,30 @@ function EditingPanelFooter({
   const images = selection.has(image) && selection.size > 1 ? [...selection] : [image];
   const targets = images.filter((i) => i !== image);
   const photos = (n: number) => (n === 1 ? "1 photo" : `${n} photos`);
+  // After Copy (⌘C), Sync becomes Paste onto the current photo; a
+  // multi-selection always shows Sync (with how many photos it goes to).
+  const copied = useCopiedEdits();
+  const pasteMode = copied !== null && targets.length === 0;
+  const pasteTargets = copied ? images.filter((i) => i !== copied.image) : [];
+
+  const runPaste = () => {
+    if (!history || !copied || pasteTargets.length === 0) return;
+    const effects = syncEffects(history, copied.image, pasteTargets, syncMatcher(copied.settings));
+    if (effects.length === 0) {
+      showToast(`Settings already match on ${photos(pasteTargets.length)}`);
+      return;
+    }
+    history.record({
+      kind: "change",
+      op: "Paste",
+      value: `Settings from ${imageName(copied.image)}`,
+      view: "loupe",
+      tool,
+      images: pasteTargets,
+      effects,
+    });
+    showToast(`Edit settings pasted to ${photos(pasteTargets.length)}`);
+  };
 
   const runSync = (s: SyncSettings) => {
     if (!history || targets.length === 0) return;
@@ -254,11 +279,15 @@ function EditingPanelFooter({
       <div className="flex min-w-px flex-1 items-center gap-px">
         <button
           type="button"
-          disabled={targets.length === 0}
-          onClick={() => (settings.alwaysUse ? runSync(settings) : setModal("sync"))}
-          className={`${PILL} rounded-l-full`}
+          disabled={pasteMode ? pasteTargets.length === 0 : targets.length === 0}
+          onClick={() =>
+            pasteMode ? runPaste() : settings.alwaysUse ? runSync(settings) : setModal("sync")
+          }
+          className={`${PILL} min-w-0 whitespace-nowrap rounded-l-full`}
         >
-          Sync
+          <span className="truncate">
+            {pasteMode ? "Paste" : targets.length > 0 ? `Sync ${photos(targets.length)}` : "Sync"}
+          </span>
         </button>
         <IconTooltip label="Sync settings">
           <button

@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { CULL_IMAGES, photoUrl } from "../cull-data";
 import { ratingColorHex } from "../rating";
 import { useAlbumHistoryContext } from "../history/album-history";
 import { cropAspect, cropOf } from "./crop-config";
 import { editLookOf } from "./edit-preview";
 import { CroppedPhoto } from "./CroppedPhoto";
-import { PhotoContextMenu } from "../PhotoContextMenu";
+import { PhotoContextMenu, PhotoMenuContext } from "../PhotoContextMenu";
 import { GalleryVerticalEnd } from "lucide-react";
-import { duplicateCount } from "../duplicates";
+import { dupOf, duplicateCount, imageOf } from "../duplicates";
+import { tilesOf, usePhotoFilter } from "../photo-filters";
 
 // Horizontal filmstrip of all images in the album, Lightroom style: every
 // thumbnail is the same height and as wide as its photo's (cropped) shape, so
@@ -43,6 +44,8 @@ export function AlbumFilmstrip({
   highlight,
   selection,
   showDuplicates = false,
+  activeId,
+  onSelectPhoto,
 }: {
   selectedIndex: number;
   onSelect: (i: number, e?: React.MouseEvent) => void;
@@ -54,8 +57,20 @@ export function AlbumFilmstrip({
   selection?: Set<number>;
   /** Culling only: the duplicates marker on stacked photos. */
   showDuplicates?: boolean;
+  /** The photo in view (a duplicate when one is picked). */
+  activeId?: number;
+  /** Unstacked Culling: a duplicate's tile was clicked. */
+  onSelectPhoto?: (id: number) => void;
 }) {
   const inSet = highlight ? new Set(highlight) : null;
+  // The filter bar's filters (stack-aware in Culling).
+  const filter = usePhotoFilter();
+  // Unstacked (Edit & Retouch, or Culling without Cull Filters): every duplicate gets its own tile.
+  const flat = filter.flat;
+  const active = activeId ?? selectedIndex;
+  // Pills use the photo's live rating (manual ratings, stack picks), the same
+  // one the grid, bottom bar and filters use.
+  const ratingOf = useContext(PhotoMenuContext)?.ratingOf ?? tileRating;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const [stripHeight, setStripHeightState] = useState(() => Math.max(MIN_HEIGHT, savedHeight));
@@ -92,7 +107,7 @@ export function AlbumFilmstrip({
   useEffect(() => {
     centerSelected(firstCenter.current ? "auto" : "smooth");
     firstCenter.current = false;
-  }, [selectedIndex]);
+  }, [selectedIndex, active, flat]);
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
@@ -160,58 +175,69 @@ export function AlbumFilmstrip({
         className="flex h-full items-start justify-start gap-1.5 overflow-x-auto overflow-y-hidden px-2 [scrollbar-color:rgba(255,255,255,0.25)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-white/25 [&::-webkit-scrollbar]:h-1"
         style={{ paddingTop: TOP_PAD, paddingBottom: BOTTOM_PAD }}
       >
-        {Array.from({ length: ALBUM_TILE_COUNT }).map((_, i) => {
-          const crop = cropOf(history, i);
-          const width = Math.round(tileHeight * cropAspect(crop, i));
-          return (
-            <PhotoContextMenu key={i} id={i} surface="film">
-              <button
-                ref={i === selectedIndex ? selectedRef : undefined}
-                onClick={(e) => onSelect(i, e)}
-                style={{ width }}
-                className="flex shrink-0 flex-col items-center gap-1"
-              >
-                {/* Thumbnail: only the cropped area of the photo, at its shape. */}
-                <div
-                  style={{ height: tileHeight, width }}
-                  className={`relative overflow-hidden rounded-[3px] bg-[#242424] ${
-                    i === selectedIndex || selection?.has(i)
-                      ? "outline outline-[1.5px] outline-white"
-                      : inSet?.has(i)
-                        ? "outline outline-[1.5px] -outline-offset-1 outline-white/50"
-                        : "outline outline-1 -outline-offset-1 outline-[#303030]"
-                  }`}
+        {Array.from({ length: ALBUM_TILE_COUNT }).flatMap((_, image) =>
+          tilesOf(image, flat).map((id) => {
+            if (flat ? !filter.showPhoto(id) : !filter.showImage(image)) return null;
+            const i = image;
+            const crop = cropOf(history, i);
+            const width = Math.round(tileHeight * cropAspect(crop, i));
+            const current = flat ? id === active : i === selectedIndex;
+            // Multi-selection holds album images: marks each image's first tile.
+            const picked = !!selection?.has(i) && dupOf(id) === 0 && i !== imageOf(active);
+            return (
+              <PhotoContextMenu key={id} id={id} surface="film">
+                <button
+                  ref={current ? selectedRef : undefined}
+                  onClick={(e) =>
+                    flat && onSelectPhoto && !(e.metaKey || e.ctrlKey || e.shiftKey)
+                      ? onSelectPhoto(id)
+                      : onSelect(i, e)
+                  }
+                  style={{ width }}
+                  className="flex shrink-0 flex-col items-center gap-1"
                 >
-                  <CroppedPhoto
-                    src={photoUrl(i, 240)}
-                    crop={crop}
-                    look={editLookOf(history, i)}
-                    className="h-full w-full"
-                  />
-                  {/* Duplicates marker (culling only): the set's size, once cull has grouped them. */}
-                  {showDuplicates && cullComplete && duplicateCount(i) > 1 && width >= 44 && (
-                    <span className="pointer-events-none absolute right-1 top-1 flex items-center gap-0.5 rounded bg-[#1c1c1c]/85 px-1 py-px text-[10px] font-medium leading-[14px] text-white">
-                      <GalleryVerticalEnd className="h-2.5 w-2.5" strokeWidth={2} />
-                      {duplicateCount(i)}
-                    </span>
-                  )}
-                </div>
-                {/* Status pill below the image — the image's rating color once
+                  {/* Thumbnail: only the cropped area of the photo, at its shape. */}
+                  <div
+                    style={{ height: tileHeight, width }}
+                    className={`relative overflow-hidden rounded-[3px] bg-[#242424] ${
+                      current || picked
+                        ? "outline outline-[1.5px] outline-white"
+                        : inSet?.has(i)
+                          ? "outline outline-[1.5px] -outline-offset-1 outline-white/50"
+                          : "outline outline-1 -outline-offset-1 outline-[#303030]"
+                    }`}
+                  >
+                    <CroppedPhoto
+                      src={photoUrl(i, 240)}
+                      crop={crop}
+                      look={editLookOf(history, i)}
+                      className="h-full w-full"
+                    />
+                    {/* Duplicates marker (culling only): the set's size, once cull has grouped them. */}
+                    {showDuplicates && cullComplete && duplicateCount(i) > 1 && width >= 44 && (
+                      <span className="pointer-events-none absolute right-1 top-1 flex items-center gap-0.5 rounded bg-[#1c1c1c]/85 px-1 py-px text-[10px] font-medium leading-[14px] text-white">
+                        <GalleryVerticalEnd className="h-2.5 w-2.5" strokeWidth={2} />
+                        {duplicateCount(i)}
+                      </span>
+                    )}
+                  </div>
+                  {/* Status pill below the image — the image's rating color once
                 cull has run, grey/unrated before that. */}
-                {cullComplete && (
-                  <span
-                    className="h-1 rounded-full"
-                    style={{
-                      backgroundColor: ratingColorHex(tileRating(i)),
-                      // Never wider than its thumbnail, so pills don't run together.
-                      width: Math.min(28, width - 8),
-                    }}
-                  />
-                )}
-              </button>
-            </PhotoContextMenu>
-          );
-        })}
+                  {cullComplete && (
+                    <span
+                      className="h-1 rounded-full"
+                      style={{
+                        backgroundColor: ratingColorHex(ratingOf(id)),
+                        // Never wider than its thumbnail, so pills don't run together.
+                        width: Math.min(28, width - 8),
+                      }}
+                    />
+                  )}
+                </button>
+              </PhotoContextMenu>
+            );
+          }),
+        )}
       </div>
     </div>
   );

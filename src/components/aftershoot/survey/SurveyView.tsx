@@ -32,6 +32,7 @@ import { useCullStore } from "@/features/import/store/useCullStore";
 import { FaceBoxOverlay } from "../FaceBoxOverlay";
 import { FACE_SIZE_MIN, FACE_SIZE_MAX, type FaceControls } from "../panels/KeyFacesGrid";
 import { RatingChip } from "../RatingChip";
+import { nextShown, usePhotoFilter } from "../photo-filters";
 import type { Ratings } from "../use-ratings";
 
 // Survey Mode: compare a set of photos side by side, all visible at once.
@@ -192,6 +193,12 @@ export function SurveyView({
   }, [active, selectedIndex]);
 
   // Show an image's whole duplicate set (what Loupe's strip traverses).
+  // Moving to another image skips the ones the filter bar hides.
+  const { showImage } = usePhotoFilter();
+  const stepSet = (dir: 1 | -1) => {
+    const image = nextShown(selectedIndex, dir, ALBUM_TOTAL - 1, showImage);
+    if (image !== null) loadSet(image);
+  };
   const loadSet = useCallback(
     (image: number) => {
       if (image < 0 || image >= ALBUM_TOTAL) return;
@@ -372,7 +379,7 @@ export function SurveyView({
 
     if ((key === "," || key === ".") && !cycleOn) {
       e.preventDefault();
-      loadSet(selectedIndex + (key === "." ? 1 : -1));
+      stepSet(key === "." ? 1 : -1);
     } else if (key === "Tab" || key === "," || key === ".") {
       e.preventDefault();
       cycle(key === "," || (key === "Tab" && e.shiftKey) ? -1 : 1);
@@ -390,7 +397,7 @@ export function SurveyView({
         }
       } else {
         // Move on to the next / previous image's duplicate set.
-        loadSet(selectedIndex + d);
+        stepSet(d);
       }
     } else if (key === "a" || key === "A") {
       e.preventDefault();
@@ -471,6 +478,12 @@ export function SurveyView({
           cullComplete={cullComplete}
           showDuplicates
           highlight={members.map(imageOf)}
+          activeId={active}
+          onSelectPhoto={(id) => {
+            // A duplicate on its own (unstacked): compare its set, on that photo.
+            loadSet(imageOf(id));
+            onSelectPhoto(id);
+          }}
         />
         <BottomBar
           zoom={zoom}

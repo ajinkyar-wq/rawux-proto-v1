@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, Flag, Images, Info, Minus, RotateCcw, Star } from "lucide-react";
 import { Caret } from "./Caret";
+import { toggleIn, updateFilters, useFilters, usePhotoFilter } from "../photo-filters";
 
 // Cull Filters sidebar — appears in the AI Actions side panel after AI cull
 // completes. It's the expanded, in-panel form of the FilterBar's "Cull Filters"
@@ -15,19 +16,18 @@ import { Caret } from "./Caret";
 //  - The expand chevron on a parent collapses/expands its children and does
 //    NOT change any checkbox.
 
-// Child rows toggle a RATING in the shared filter (also drives the grid and
-// the FilterBar). Each row carries a trailing marker: a rating chip, a solid
-// swatch, or an icon. "Highlights" has no rating of its own, so it toggles
-// locally.
+// The same Cull Filters as the filter bar's dropdown (one shared state, see
+// photo-filters): ticking a row here ticks it there, and both filter the grid.
+// Each row carries a trailing marker: a rating chip, a solid swatch, or an
+// icon. Counts are the album's photos in each category.
 type Marker =
   | { kind: "stars"; stars: number; color: string }
   | { kind: "swatch"; color: string }
   | { kind: "sparkle" };
-type Child = { id: string; label: string; count: number; marker: Marker; rating?: number };
+type Child = { id: string; label: string; marker: Marker };
 type Parent = {
   id: string;
   label: string;
-  count: number;
   stars?: number;
   children: Child[];
 };
@@ -36,15 +36,12 @@ const GROUPS: Parent[] = [
   {
     id: "ai-selections",
     label: "AI Selections",
-    count: 150,
     stars: 5,
     children: [
-      { id: "highlights", label: "Highlights", count: 60, marker: { kind: "sparkle" } },
+      { id: "highlights", label: "Highlights", marker: { kind: "sparkle" } },
       {
         id: "selected",
         label: "Selected",
-        count: 90,
-        rating: 5,
         marker: { kind: "swatch", color: "#1f7a3a" },
       },
     ],
@@ -52,27 +49,20 @@ const GROUPS: Parent[] = [
   {
     id: "for-review",
     label: "For Review",
-    count: 115,
     children: [
       {
         id: "maybe",
         label: "Maybe",
-        count: 30,
-        rating: 4,
         marker: { kind: "stars", stars: 4, color: "#2f6dd0" },
       },
       {
         id: "blurred",
         label: "Blurred",
-        count: 40,
-        rating: 2,
         marker: { kind: "stars", stars: 2, color: "#c2392f" },
       },
       {
         id: "closed-eyes",
         label: "Closed Eyes",
-        count: 45,
-        rating: 1,
         marker: { kind: "stars", stars: 1, color: "#7b3fd6" },
       },
     ],
@@ -118,35 +108,16 @@ function Checkbox({ state }: { state: TriState }) {
   );
 }
 
-export function CullFilterSidebar({
-  ratingFilter,
-  onToggleRating,
-  onRestart,
-}: {
-  // Shared rating filter (1..5) driving the grid + FilterBar. A child row is
-  // "checked" when its rating is in this set.
-  ratingFilter: Set<number>;
-  onToggleRating: (rating: number) => void;
-  onRestart?: () => void;
-}) {
+export function CullFilterSidebar({ onRestart }: { onRestart?: () => void }) {
   const [open, setOpen] = useState(true);
   // Which parent groups are expanded.
   const [expanded, setExpanded] = useState<Set<string>>(new Set(["ai-selections"]));
-  // Rows without a rating of their own (Highlights) toggle locally.
-  const [local, setLocal] = useState<Set<string>>(new Set(["highlights"]));
-
-  const childChecked = (c: Child) =>
-    c.rating !== undefined ? ratingFilter.has(c.rating) : local.has(c.id);
-
-  const toggleChild = (c: Child) => {
-    if (c.rating !== undefined) return onToggleRating(c.rating);
-    setLocal((prev) => {
-      const next = new Set(prev);
-      if (next.has(c.id)) next.delete(c.id);
-      else next.add(c.id);
-      return next;
-    });
-  };
+  // Culling's Cull Filters, shared with the filter bar.
+  const picked = useFilters("cull").cull;
+  const { count } = usePhotoFilter();
+  const childChecked = (c: Child) => picked.has(c.label);
+  const toggleChild = (c: Child) => updateFilters("cull", { cull: toggleIn(picked, c.label) });
+  const countOf = (p: Parent) => p.children.reduce((n, c) => n + count(`cull:${c.label}`), 0);
 
   const parentState = (p: Parent): TriState => {
     const on = p.children.filter(childChecked).length;
@@ -156,11 +127,11 @@ export function CullFilterSidebar({
   };
 
   const toggleParent = (p: Parent) => {
-    // If every child is on, turn them all off; otherwise turn the off ones on.
+    // If every child is on, turn them all off; otherwise turn them all on.
     const allOn = p.children.every(childChecked);
-    p.children.forEach((c) => {
-      if (allOn === childChecked(c)) toggleChild(c);
-    });
+    const next = new Set(picked);
+    p.children.forEach((c) => (allOn ? next.delete(c.label) : next.add(c.label)));
+    updateFilters("cull", { cull: next });
   };
 
   const toggleExpand = (id: string) =>
@@ -223,7 +194,7 @@ export function CullFilterSidebar({
                   >
                     <Checkbox state={parentState(group)} />
                     <span className="text-[13px] text-white">{group.label}</span>
-                    <span className="text-[13px] text-neutral-500">{group.count}</span>
+                    <span className="text-[13px] text-neutral-500">{countOf(group)}</span>
                   </button>
                   <button
                     type="button"
@@ -250,7 +221,9 @@ export function CullFilterSidebar({
                     >
                       <Checkbox state={childChecked(child) ? "on" : "off"} />
                       <span className="text-[13px] text-neutral-300">{child.label}</span>
-                      <span className="text-[13px] text-neutral-500">{child.count}</span>
+                      <span className="text-[13px] text-neutral-500">
+                        {count(`cull:${child.label}`)}
+                      </span>
                       <span className="ml-auto">
                         <MarkerView marker={child.marker} />
                       </span>
@@ -262,13 +235,17 @@ export function CullFilterSidebar({
 
           <div className="-mx-3 border-t border-white/5" />
 
+          {/* All Photos: clears the Cull Filters. */}
           <button
             type="button"
+            onClick={() => updateFilters("cull", { cull: new Set() })}
             className="flex h-8 items-center gap-2 rounded px-1 text-left text-neutral-400 hover:bg-white/[0.03]"
           >
             <Images className="h-4 w-4 shrink-0" strokeWidth={1.75} />
             <span className="text-[13px]">All Photos</span>
-            <span className="text-[13px] text-neutral-500">400</span>
+            <span className="text-[13px] text-neutral-500">
+              {GROUPS.reduce((n, g) => n + countOf(g), 0)}
+            </span>
           </button>
         </div>
       )}

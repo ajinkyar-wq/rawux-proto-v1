@@ -160,6 +160,7 @@ function FilmstripRow({
   // Options only apply where the menu is shown (loupe).
   const prefs = useDupStripPrefs();
   const rate = ratingOf ?? (() => 0);
+  // The whole stack, even when only some of its photos pass the filters.
   const order = stackOrder(image, rate, withMenu && prefs.sortByImportance);
   // Each tile always shows its rating colour bar (when ratings are known).
   const showBars = !!ratingOf;

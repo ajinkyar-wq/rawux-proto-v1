@@ -7,6 +7,7 @@ import { AIEditingPanel, AIToolsPanel } from "./AIEditingPanel";
 import { EditRetouchPanel } from "./EditRetouchPanel";
 import { CullFilterSidebar } from "./CullFilterSidebar";
 import { DuplicatesPanel } from "./DuplicatesPanel";
+import { usePhotoFilter } from "../photo-filters";
 import { HistoryPanel } from "./HistoryPanel";
 import type { AIAction } from "./ImagePanel";
 import { InfoPanel } from "./InfoPanel";
@@ -92,6 +93,7 @@ function CullTab({
   ratings,
 }: RailPanelProps) {
   const status = actionStatuses.cull;
+  const { stacked } = usePhotoFilter();
   return (
     <>
       {/* The Cull Filters header carries its own Restart; without filters
@@ -113,19 +115,18 @@ function CullTab({
         <div className="-m-3 min-h-0 flex-1 animate-[fadeIn_220ms_ease-out] overflow-y-auto [&>section]:border-t [&>section]:border-white/5 [&>section:first-child]:border-t-0">
           {cullFiltersVisible && (
             <section className="p-3">
-              <CullFilterSidebar
-                ratingFilter={ratingFilter}
-                onToggleRating={onToggleRating}
-                onRestart={() => onAction("cull")}
-              />
+              <CullFilterSidebar onRestart={() => onAction("cull")} />
             </section>
           )}
           <section className="p-3">
             <KeyFacesGrid selectedGridTile={selectedGridTile} />
           </section>
-          <section className="p-3">
-            <DuplicatesPanel selectedGridTile={selectedGridTile} ratings={ratings} />
-          </section>
+          {/* Duplicates only stack while Cull Filters are on. */}
+          {stacked && (
+            <section className="p-3">
+              <DuplicatesPanel selectedGridTile={selectedGridTile} ratings={ratings} />
+            </section>
+          )}
         </div>
       )}
     </>

@@ -1,109 +1,105 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Flag, Minus, Star } from "lucide-react";
 import { Divider } from "./primitives";
 import { toPeople, useSubjects } from "./faces";
-import { ratingColorHex } from "./rating";
+import {
+  EDIT_STATUS_SECTIONS,
+  MORE_CAMERA,
+  MORE_TOP,
+  toggleIn,
+  updateFilters,
+  useFilters,
+  usePhotoFilter,
+  type FilterScope,
+  type PhotoFilters,
+  type Section,
+} from "./photo-filters";
 
-// Filled star with the rating digit printed on it in the bar's background
-// colour, so the number reads as cut out of the star.
-function NumberedStar({ value, active }: { value: number; active: boolean }) {
+// Filter bar (same in every tab and view): Pick / Reject flags · Ratings ·
+// Tags · People · Cull Filters (once a cull has run) · Edit Status · More.
+// Every filter lives in ./photo-filters (one set per tab), which the grid,
+// filmstrip and duplicates strip read. Ratings and Tags (colours) are separate
+// filters. Menu counts are how many album photos have each option.
+
+/* ---------------- Shared pieces ---------------- */
+
+type Tri = "on" | "off" | "mixed";
+function Box({ state }: { state: Tri }) {
   return (
-    <svg viewBox="0 0 16 16" className="h-4 w-4" aria-hidden>
-      <path
-        fill={active ? "#e5e5e5" : "#8a8a8a"}
-        d="M8 .8l2.1 4.25 4.7.68-3.4 3.31.8 4.68L8 11.5l-4.2 2.22.8-4.68L1.2 5.73l4.7-.68z"
-      />
-      <text
-        x="8"
-        y="8.6"
-        textAnchor="middle"
-        dominantBaseline="central"
-        fontSize="6"
-        fontWeight="700"
-        fill="#1a1a1a"
-        style={{ fontFamily: "system-ui, -apple-system, sans-serif" }}
-      >
-        {value}
-      </text>
-    </svg>
+    <span
+      className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] ${
+        state === "off" ? "border border-white/20" : "bg-[#3b5bff]"
+      }`}
+    >
+      {state === "on" && <Check className="h-2.5 w-2.5 text-white" strokeWidth={3} />}
+      {state === "mixed" && <Minus className="h-2.5 w-2.5 text-white" strokeWidth={3} />}
+    </span>
   );
 }
 
-// Rating colors as dots (green=5 … purple=1, grey=unrated). Each toggles its
-// rating in the shared filter, so dots and stars stay in sync.
-const COLOR_DOTS: { label: string; rating: number; value: string }[] = [
-  { label: "Green", rating: 5, value: "#1f9d3f" },
-  { label: "Blue", rating: 4, value: "#1f7fe0" },
-  { label: "Yellow", rating: 3, value: "#d6990f" },
-  { label: "Red", rating: 2, value: "#ea4040" },
-  { label: "Purple", rating: 1, value: "#8b5cf6" },
-  { label: "Unrated", rating: 0, value: "#5c5c5c" },
-];
-
-type Align = "left" | "right";
-
-// --- Capture Info: grouped sections, single value selectable -------------
-
-type Group = { heading: string; options: string[] };
-
-const CAPTURE_GROUPS: Group[] = [
-  { heading: "CAMERA NAME", options: ["SONY", "Others"] },
-  { heading: "CAMERA MODEL", options: ["ILCE-6100", "Others"] },
-  { heading: "CAMERA SERIAL NO.", options: ["Others"] },
-  { heading: "LENS MODEL", options: ["E PZ 16-50mm F3.5-5.6 OSS II", "Others"] },
-  { heading: "LENS SERIAL NO.", options: ["Others"] },
-  { heading: "PHOTOGRAPHER", options: ["Others"] },
-];
-
-const FILE_GROUPS: Group[] = [
-  { heading: "FILE TYPE", options: ["All", "RAW", "JPEG"] },
-  { heading: "ORIENTATION", options: ["All", "Landscape", "Portrait"] },
-];
-
-const OTHER_GROUPS: Group[] = [
-  { heading: "WARNINGS", options: ["All", "With Warnings", "Without Warnings"] },
-  { heading: "DUPLICATES", options: ["All", "With Duplicates", "Without Duplicates"] },
-  { heading: "FACE", options: ["All", "With Faces", "Without Faces"] },
-];
-
-function GroupedMenu({ groups, showChecks }: { groups: Group[]; showChecks: boolean }) {
-  // Track the selected option per group; default to "All" where present.
-  const [selected, setSelected] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      groups.filter((g) => g.options.includes("All")).map((g) => [g.heading, "All"]),
-    ),
-  );
-
+/** Uppercase section heading inside a menu. */
+function Heading({ children }: { children: React.ReactNode }) {
   return (
-    <div className="py-1">
-      {groups.map((group, gi) => (
-        <div key={group.heading}>
-          {gi > 0 && <div className="mx-2.5 my-1 border-t border-white/[0.06]" />}
-          <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold tracking-wider text-neutral-500">
-            {group.heading}
-          </div>
-          {group.options.map((opt) => {
-            const isSelected = selected[group.heading] === opt;
-            return (
-              <button
-                key={opt}
-                onClick={() => setSelected((prev) => ({ ...prev, [group.heading]: opt }))}
-                className="flex w-full items-center justify-between gap-3 px-2.5 py-1.5 text-left text-[13px] text-neutral-200 hover:bg-white/[0.04]"
-              >
-                <span>{opt}</span>
-                {showChecks && isSelected && (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-neutral-200" strokeWidth={2.5} />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      ))}
+    <div className="pb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-500">
+      {children}
     </div>
   );
 }
 
-// --- Dropdown shell: label button + popover with open/close handling -----
+/** Checkbox · label · count, the row used by every list menu. */
+function CheckRow({
+  state,
+  onClick,
+  count,
+  indent = false,
+  children,
+}: {
+  state: Tri;
+  onClick: () => void;
+  count?: number;
+  indent?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex w-full items-center gap-2 rounded py-2 text-left text-[13px] text-neutral-200 hover:text-white ${
+        indent ? "pl-5" : ""
+      }`}
+    >
+      <Box state={state} />
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {count !== undefined && <span className="tabular-nums text-neutral-500">{count}</span>}
+    </button>
+  );
+}
+
+function ClearLink({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="mt-2 self-start text-[12px] text-neutral-400 underline underline-offset-2 hover:text-white"
+    >
+      Clear
+    </button>
+  );
+}
+
+/** White count bubble on a dropdown button: how many filters are ticked. */
+function CountBadge({ n }: { n: number }) {
+  if (n <= 0) return null;
+  return (
+    <span className="flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-white px-1 text-[10px] font-semibold leading-none text-black">
+      {n}
+    </span>
+  );
+}
+
+/* ---------------- Dropdown shell ---------------- */
+
+type Align = "left" | "right";
 
 function Dropdown({
   label,
@@ -158,7 +154,7 @@ function Dropdown({
       </button>
       {open && (
         <div
-          className={`absolute top-full z-20 mt-1 max-h-[70vh] overflow-y-auto rounded-md border border-white/10 bg-[#1c1c1c] shadow-xl ${
+          className={`absolute top-full z-50 mt-1.5 flex max-h-[70vh] flex-col overflow-y-auto rounded-lg border border-white/15 bg-[#222] p-3 shadow-xl ${
             align === "right" ? "right-0" : "left-0"
           }`}
           style={{ width }}
@@ -170,162 +166,90 @@ function Dropdown({
   );
 }
 
-const EDIT_STATUS_GROUPS: Group[] = [
-  { heading: "EDIT", options: ["All", "Edited", "Not Edited"] },
-  { heading: "RETOUCH", options: ["All", "Retouched", "Not Retouched"] },
-];
+/* ---------------- Ratings ---------------- */
 
-// --- Cull Filters: AI's cull categories as a checkbox tree ---------------
-// Its own selection: ticking rows here does NOT switch on the colour / star
-// filters in the bar (those are separate filters).
-type CullRow = { label: string; count: number; rating: number };
-const CULL_TREE: { label: string; count: number; children: CullRow[] }[] = [
-  {
-    label: "AI Selections",
-    count: 124,
-    children: [
-      { label: "Selected", count: 118, rating: 5 },
-      { label: "Highlights", count: 6, rating: 4 },
-    ],
-  },
-  {
-    label: "For Review",
-    count: 44,
-    children: [
-      { label: "Blurred", count: 40, rating: 2 },
-      { label: "Closed Eyes", count: 4, rating: 1 },
-    ],
-  },
-];
-const DUPLICATES_COUNT = 85;
-const UNRATED_COUNT = 0;
-
-type Tri = "on" | "off" | "mixed";
-function Box({ state }: { state: Tri }) {
+// Star with the rating digit cut out of it; 0 (unrated) is a struck-through star.
+function RatingStar({ value, active }: { value: number; active: boolean }) {
+  const fill = active ? "#f2f2f2" : "#8a8a8a";
+  const star = "M8 .8l2.1 4.25 4.7.68-3.4 3.31.8 4.68L8 11.5l-4.2 2.22.8-4.68L1.2 5.73l4.7-.68z";
   return (
-    <span
-      className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] ${
-        state === "off" ? "border border-white/20" : "bg-[#3b5bff]"
+    <svg viewBox="0 0 16 16" className="h-4 w-4" aria-hidden>
+      <path fill={fill} d={star} />
+      {value === 0 ? (
+        <path d="M2 1.5l12 12.5" stroke="#262626" strokeWidth="2.6" />
+      ) : (
+        <text
+          x="8"
+          y="8.6"
+          textAnchor="middle"
+          dominantBaseline="central"
+          fontSize="6"
+          fontWeight="700"
+          fill="#262626"
+          style={{ fontFamily: "system-ui, -apple-system, sans-serif" }}
+        >
+          {value}
+        </text>
+      )}
+      {value === 0 && <path d="M2 1.5l12 12.5" stroke={fill} strokeWidth="1.2" />}
+    </svg>
+  );
+}
+
+/** A selectable tile in a row: icon on top, count under it. */
+function Tile({
+  on,
+  label,
+  count,
+  onClick,
+  children,
+}: {
+  on: boolean;
+  label: string;
+  count: number;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={on}
+      onClick={onClick}
+      className={`flex flex-1 flex-col items-center gap-1 rounded-md py-2 text-[13px] tabular-nums ${
+        on ? "bg-white/10 text-white" : "text-neutral-400 hover:bg-white/5 hover:text-neutral-200"
       }`}
     >
-      {state === "on" && <Check className="h-2.5 w-2.5 text-white" strokeWidth={3} />}
-      {state === "mixed" && <Minus className="h-2.5 w-2.5 text-white" strokeWidth={3} />}
-    </span>
+      <span className="flex h-4 items-center">{children}</span>
+      {count}
+    </button>
   );
 }
 
-function RatingPill({ rating }: { rating: number }) {
-  return (
-    <span
-      className="ml-auto flex h-4 items-center gap-0.5 rounded px-1 text-[11px] font-medium text-white"
-      style={{ backgroundColor: ratingColorHex(rating) }}
-    >
-      {rating}
-      <Star className="h-2.5 w-2.5 fill-current" strokeWidth={0} />
-    </span>
-  );
-}
+/* ---------------- Tags (colour labels) ---------------- */
 
-// Kept outside the menu so ticks survive closing / reopening it.
-// Each tab keeps its own Cull Filters ticks: CULL opens with the AI
-// Selections (Selected + Highlights) applied; Edit & Retouch starts with none.
-type CullScope = "cull" | "edit";
-const cullPicked: Record<CullScope, Set<string>> = {
-  cull: new Set(["Selected", "Highlights"]),
-  edit: new Set(),
-};
-const cullListeners = new Set<() => void>();
-const subscribeCull = (l: () => void) => {
-  cullListeners.add(l);
-  return () => {
-    cullListeners.delete(l);
-  };
-};
+// Colour labels, keyed by the rating they're drawn with. A filter of their
+// own: ticking a colour never ticks a star.
+const COLOR_DOTS: { label: string; rating: number; value: string }[] = [
+  { label: "Green", rating: 5, value: "#1f9d3f" },
+  { label: "Blue", rating: 4, value: "#1f7fe0" },
+  { label: "Red", rating: 2, value: "#ea4040" },
+  { label: "Yellow", rating: 3, value: "#d6990f" },
+  { label: "Purple", rating: 1, value: "#8b5cf6" },
+  { label: "None", rating: 0, value: "#5c5c5c" },
+];
 
-function useCullPicked(scope: CullScope): [Set<string>, (next: Set<string>) => void] {
-  const picked = useSyncExternalStore(subscribeCull, () => cullPicked[scope]);
-  return [
-    picked,
-    (next) => {
-      cullPicked[scope] = next;
-      cullListeners.forEach((l) => l());
-    },
-  ];
-}
+/* ---------------- Cull Filters ---------------- */
 
-function CullFiltersMenu({
-  picked,
-  setPicked,
-}: {
-  picked: Set<string>;
-  setPicked: (next: Set<string>) => void;
-}) {
-  const has = (id: string) => picked.has(id);
-  const toggle = (ids: string[], on: boolean) => {
-    const next = new Set(picked);
-    ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
-    setPicked(next);
-  };
-  const row = "flex w-full items-center gap-2 py-1 text-left text-[12px] hover:bg-white/[0.04]";
-  const count = (n: number) => <span className="text-neutral-500">{n}</span>;
-  return (
-    <div className="py-1">
-      {CULL_TREE.map((g) => {
-        const on = g.children.filter((c) => has(c.label)).length;
-        const state: Tri = on === 0 ? "off" : on === g.children.length ? "on" : "mixed";
-        return (
-          <div key={g.label}>
-            <button
-              type="button"
-              onClick={() =>
-                toggle(
-                  g.children.map((c) => c.label),
-                  state !== "on",
-                )
-              }
-              className={`${row} px-2.5 text-neutral-100`}
-            >
-              <Box state={state} />
-              {g.label}
-              {count(g.count)}
-            </button>
-            {g.children.map((c) => (
-              <button
-                key={c.label}
-                type="button"
-                onClick={() => toggle([c.label], !has(c.label))}
-                className={`${row} pl-7 pr-2.5 text-neutral-300`}
-              >
-                <Box state={has(c.label) ? "on" : "off"} />
-                {c.label}
-                {count(c.count)}
-                <RatingPill rating={c.rating} />
-              </button>
-            ))}
-          </div>
-        );
-      })}
-      <button
-        type="button"
-        onClick={() => toggle(["Duplicates"], !has("Duplicates"))}
-        className={`${row} px-2.5 text-neutral-100`}
-      >
-        <Box state={has("Duplicates") ? "on" : "off"} />
-        Duplicates
-        {count(DUPLICATES_COUNT)}
-      </button>
-      <button
-        type="button"
-        onClick={() => toggle(["Unrated"], !has("Unrated"))}
-        className={`${row} px-2.5 text-neutral-100`}
-      >
-        <Box state={has("Unrated") ? "on" : "off"} />
-        Unrated
-        {count(UNRATED_COUNT)}
-      </button>
-    </div>
-  );
-}
+const CULL_MENU: { label: string; children: { label: string }[] }[] = [
+  { label: "AI Selections", children: [{ label: "Highlights" }, { label: "Selected" }] },
+  {
+    label: "For Review",
+    children: [{ label: "Maybe" }, { label: "Blurred" }, { label: "Closed Eyes" }],
+  },
+];
+
+/* ---------------- People ---------------- */
 
 const PERSON_TINTS = ["#8a6b5c", "#6f5a4e", "#9b7d68", "#7d6658"];
 
@@ -344,186 +268,328 @@ function Avatar({ tint, face, size = 18 }: { tint: string; face?: string; size?:
   );
 }
 
-function CheckRow({
-  on,
-  onClick,
-  children,
-}: {
-  on: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className="flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] text-neutral-200 hover:bg-white/[0.04]"
-    >
-      {children}
-      {on && <Check className="ml-auto h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />}
-    </button>
-  );
-}
+/* ---------------- The bar ---------------- */
 
-type FlagState = "none" | "flagged" | "rejected";
-
-// Filter bar: People · Cull Filters · (Edit Status in Edit & Retouch) · Pick / Reject
-// flags · rating colors · numbered stars · More. Colors and stars both drive
-// the shared rating filter (color ↔ rating), so they stay in sync with the
-// grid and the Cull Filters. Cull Filters appear once a cull has run, in every tab.
 export function FilterControls({
-  ratingFilter,
-  onToggleRating,
+  scope,
   cullComplete = false,
-  editStatus = false,
+  showCullFilters = true,
 }: {
-  ratingFilter?: Set<number>;
-  onToggleRating?: (rating: number) => void;
+  /** Which tab's filters this bar shows and edits. */
+  scope: FilterScope;
   cullComplete?: boolean;
-  /** Edit & Retouch tabs: an Edit Status dropdown after Cull Filters. */
-  editStatus?: boolean;
+  /** Off where the side panel already shows Cull Filters (Culling grid). */
+  showCullFilters?: boolean;
 }) {
-  const [flag, setFlag] = useState<FlagState>("none");
-  const [cullPicked, setCullPicked] = useCullPicked(editStatus ? "edit" : "cull");
-  const [people, setPeople] = useState<Set<string>>(new Set());
+  const f = useFilters(scope);
+  const set = (patch: Partial<PhotoFilters>) => updateFilters(scope, patch);
   const PEOPLE = toPeople(useSubjects());
-  // Local fallback when used uncontrolled.
-  const [localRatings, setLocalRatings] = useState<Set<number>>(new Set());
-  const ratings = ratingFilter ?? localRatings;
-  const toggleRating =
-    onToggleRating ??
-    ((r: number) =>
-      setLocalRatings((prev) => {
-        const next = new Set(prev);
-        if (next.has(r)) next.delete(r);
-        else next.add(r);
-        return next;
-      }));
+  const { count } = usePhotoFilter();
 
   const iconBtn = (active: boolean) =>
     `flex h-6 w-6 items-center justify-center rounded ${active ? "bg-white/10" : "hover:bg-white/5"}`;
 
+  const sectionList = (
+    kind: "edit" | "more",
+    sections: Section[],
+    picked: Set<string>,
+    onChange: (s: Set<string>) => void,
+  ) =>
+    sections.map((sec) => (
+      <div key={sec.heading} className="mb-3 last:mb-0">
+        <Heading>{sec.heading}</Heading>
+        {sec.options.map((opt) => {
+          const id = `${sec.heading}/${opt}`;
+          return (
+            <CheckRow
+              key={id}
+              state={picked.has(id) ? "on" : "off"}
+              count={count(`${kind}:${id}`)}
+              onClick={() => onChange(toggleIn(picked, id))}
+            >
+              {opt}
+            </CheckRow>
+          );
+        })}
+      </div>
+    ));
+
   return (
     <div className="flex items-center gap-0.5">
-      {/* People: overlapping faces + caret. */}
-      <Dropdown
-        label={
-          <span className="flex">
-            {PEOPLE.slice(0, 3).map((p, i) => (
-              <span key={p.id} style={{ marginLeft: i ? -6 : 0 }}>
-                <Avatar tint={PERSON_TINTS[i % 4]} face={p.face} size={18} />
-              </span>
-            ))}
-          </span>
-        }
-        align="left"
-        width="200px"
-      >
-        <div className="py-1">
-          {PEOPLE.map((p, i) => (
-            <CheckRow
-              key={p.id}
-              on={people.has(p.id)}
-              onClick={() =>
-                setPeople((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(p.id)) next.delete(p.id);
-                  else next.add(p.id);
-                  return next;
-                })
-              }
-            >
-              <Avatar tint={PERSON_TINTS[i % 4]} face={p.face} size={22} />
-              {p.name}
-              <span className="text-neutral-500">{p.count}</span>
-            </CheckRow>
-          ))}
-        </div>
-      </Dropdown>
-
-      {cullComplete && (
-        <>
-          <Divider />
-          <Dropdown
-            label={
-              <>
-                Cull Filters
-                {/* How many filters are ticked. */}
-                {cullPicked.size > 0 && (
-                  <span className="flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-white px-1 text-[10px] font-semibold leading-none text-black">
-                    {cullPicked.size}
-                  </span>
-                )}
-              </>
-            }
-            applied={cullPicked.size > 0}
-            align="left"
-            width="240px"
-          >
-            <CullFiltersMenu picked={cullPicked} setPicked={setCullPicked} />
-          </Dropdown>
-        </>
-      )}
-
-      {editStatus && (
-        <>
-          <Divider />
-          <Dropdown label="Edit Status" align="left" width="200px">
-            <GroupedMenu groups={EDIT_STATUS_GROUPS} showChecks />
-          </Dropdown>
-        </>
-      )}
-
-      <Divider />
-
       <button
-        onClick={() => setFlag((f) => (f === "flagged" ? "none" : "flagged"))}
+        onClick={() => set({ flag: f.flag === "flagged" ? "none" : "flagged" })}
         aria-label="Picked"
-        aria-pressed={flag === "flagged"}
-        className={iconBtn(flag === "flagged")}
+        aria-pressed={f.flag === "flagged"}
+        className={iconBtn(f.flag === "flagged")}
       >
         <Flag className="h-3.5 w-3.5 fill-current text-neutral-300" strokeWidth={1.5} />
       </button>
       <button
-        onClick={() => setFlag((f) => (f === "rejected" ? "none" : "rejected"))}
+        onClick={() => set({ flag: f.flag === "rejected" ? "none" : "rejected" })}
         aria-label="Rejected"
-        aria-pressed={flag === "rejected"}
-        className={iconBtn(flag === "rejected")}
+        aria-pressed={f.flag === "rejected"}
+        className={iconBtn(f.flag === "rejected")}
       >
         <Flag className="h-3.5 w-3.5 text-neutral-300" strokeWidth={1.5} />
       </button>
 
       <Divider />
 
-      {COLOR_DOTS.map((c) => (
-        <button
-          key={c.label}
-          onClick={() => toggleRating(c.rating)}
-          aria-label={c.label}
-          aria-pressed={ratings.has(c.rating)}
-          className={iconBtn(ratings.has(c.rating))}
-        >
-          <span className="h-3 w-3 rounded-full" style={{ backgroundColor: c.value }} />
-        </button>
-      ))}
+      {/* Ratings: a row of star tiles (unrated, 1–5), each with its count. */}
+      <Dropdown
+        label={
+          <>
+            <Star className="h-3.5 w-3.5 fill-current text-neutral-300" strokeWidth={1.5} />
+            Ratings
+            <CountBadge n={f.ratings.size} />
+          </>
+        }
+        applied={f.ratings.size > 0}
+        align="right"
+        width="264px"
+      >
+        <Heading>Ratings</Heading>
+        <div className="mt-1 flex gap-1">
+          {[0, 1, 2, 3, 4, 5].map((n) => (
+            <Tile
+              key={n}
+              on={f.ratings.has(n)}
+              label={n === 0 ? "Unrated" : `${n} star${n === 1 ? "" : "s"}`}
+              count={count(`ratings:${n}`)}
+              onClick={() => set({ ratings: toggleIn(f.ratings, n) })}
+            >
+              <RatingStar value={n} active={f.ratings.has(n)} />
+            </Tile>
+          ))}
+        </div>
+        <ClearLink onClick={() => set({ ratings: new Set() })} />
+      </Dropdown>
 
       <Divider />
 
-      {[0, 1, 2, 3, 4, 5].map((n) => (
-        <button
-          key={n}
-          onClick={() => toggleRating(n)}
-          aria-label={n === 0 ? "Unrated" : `${n} star${n === 1 ? "" : "s"}`}
-          aria-pressed={ratings.has(n)}
-          className={iconBtn(ratings.has(n))}
-        >
-          <NumberedStar value={n} active={ratings.has(n)} />
-        </button>
-      ))}
+      {/* Tags: a row of colour tiles, each with its count. */}
+      <Dropdown
+        label={
+          <>
+            Tags
+            <span className="flex">
+              {COLOR_DOTS.slice(0, 3).map((c, i) => (
+                <span
+                  key={c.label}
+                  className="block h-3 w-3 rounded-full ring-1 ring-[#1a1a1a]"
+                  style={{ backgroundColor: c.value, marginLeft: i ? -4 : 0 }}
+                />
+              ))}
+            </span>
+            <CountBadge n={f.colors.size} />
+          </>
+        }
+        applied={f.colors.size > 0}
+        align="right"
+        width="264px"
+      >
+        <Heading>Colors</Heading>
+        <div className="mt-1 flex gap-1">
+          {COLOR_DOTS.map((c) => {
+            const on = f.colors.has(c.rating);
+            return (
+              <Tile
+                key={c.label}
+                on={on}
+                label={c.label}
+                count={count(`colors:${c.rating}`)}
+                onClick={() => set({ colors: toggleIn(f.colors, c.rating) })}
+              >
+                <span
+                  className={`block h-3 w-3 rounded-full ${
+                    on ? "ring-2 ring-white ring-offset-2 ring-offset-[#303030]" : ""
+                  }`}
+                  style={{ backgroundColor: c.value }}
+                />
+              </Tile>
+            );
+          })}
+        </div>
+        <ClearLink onClick={() => set({ colors: new Set() })} />
+      </Dropdown>
 
       <Divider />
 
-      <Dropdown label="More" align="right" width="280px">
-        <GroupedMenu groups={[...FILE_GROUPS, ...CAPTURE_GROUPS, ...OTHER_GROUPS]} showChecks />
+      {/* People: first three faces + how many more; the menu is a face grid. */}
+      <Dropdown
+        label={
+          <span className="flex items-center">
+            {PEOPLE.slice(0, 3).map((p, i) => (
+              <span key={p.id} style={{ marginLeft: i ? -6 : 0 }}>
+                <Avatar tint={PERSON_TINTS[i % 4]} face={p.face} size={18} />
+              </span>
+            ))}
+            {PEOPLE.length > 3 && (
+              <span className="-ml-1 rounded-full bg-neutral-200 px-1 text-[10px] font-semibold leading-[14px] text-black ring-1 ring-[#1a1a1a]">
+                +{PEOPLE.length - 3}
+              </span>
+            )}
+          </span>
+        }
+        applied={f.people.size > 0}
+        // Opens to the left, so the side panel on the right can't cover it.
+        align="right"
+        width="500px"
+      >
+        <div className="flex items-center justify-between pb-3">
+          <Heading>People</Heading>
+          {/* Photos with any of the picked people, or all of them together. */}
+          <div className="flex rounded-md bg-black/40 p-0.5 text-[12px]">
+            {(
+              [
+                ["any", "At least One"],
+                ["all", "Everyone"],
+              ] as const
+            ).map(([k, l]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => set({ peopleMatch: k })}
+                className={`rounded px-2 py-0.5 ${
+                  f.peopleMatch === k
+                    ? "bg-[#303030] text-white"
+                    : "text-neutral-400 hover:text-neutral-200"
+                }`}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-6 gap-x-2 gap-y-3">
+          {PEOPLE.map((p, i) => {
+            const on = f.people.has(p.id);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                aria-pressed={on}
+                aria-label={p.name}
+                onClick={() => set({ people: toggleIn(f.people, p.id) })}
+                className="flex flex-col items-center gap-1"
+              >
+                <span
+                  className={`relative rounded-full ${
+                    on ? "ring-2 ring-[#3b5bff] ring-offset-2 ring-offset-[#222]" : ""
+                  }`}
+                >
+                  <Avatar tint={PERSON_TINTS[i % 4]} face={p.face} size={68} />
+                  {on && (
+                    <span className="absolute -bottom-0.5 -right-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#3b5bff] ring-2 ring-[#222]">
+                      <Check className="h-2.5 w-2.5 text-white" strokeWidth={3} />
+                    </span>
+                  )}
+                </span>
+                <span
+                  className={`text-[12px] tabular-nums ${on ? "font-medium text-white" : "text-neutral-500"}`}
+                >
+                  {/* Detected people: photos they're in; placeholders keep their mock count. */}
+                  {p.face ? count(`people:${p.id}`) : p.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <ClearLink onClick={() => set({ people: new Set() })} />
+      </Dropdown>
+
+      {cullComplete && showCullFilters && (
+        <>
+          <Divider />
+          <Dropdown
+            label={
+              <>
+                Cull Filters
+                <CountBadge n={f.cull.size} />
+              </>
+            }
+            applied={f.cull.size > 0}
+            align="right"
+            width="210px"
+          >
+            {CULL_MENU.map((g) => {
+              const ids = g.children.map((c) => c.label);
+              const on = ids.filter((id) => f.cull.has(id)).length;
+              const state: Tri = on === 0 ? "off" : on === ids.length ? "on" : "mixed";
+              return (
+                <div key={g.label}>
+                  <CheckRow
+                    state={state}
+                    count={g.children.reduce((n, c) => n + count(`cull:${c.label}`), 0)}
+                    onClick={() => {
+                      const next = new Set(f.cull);
+                      ids.forEach((id) => (state === "on" ? next.delete(id) : next.add(id)));
+                      set({ cull: next });
+                    }}
+                  >
+                    {g.label}
+                  </CheckRow>
+                  {g.children.map((c) => (
+                    <CheckRow
+                      key={c.label}
+                      indent
+                      state={f.cull.has(c.label) ? "on" : "off"}
+                      count={count(`cull:${c.label}`)}
+                      onClick={() => set({ cull: toggleIn(f.cull, c.label) })}
+                    >
+                      {c.label}
+                    </CheckRow>
+                  ))}
+                </div>
+              );
+            })}
+            <ClearLink onClick={() => set({ cull: new Set() })} />
+          </Dropdown>
+        </>
+      )}
+
+      <Divider />
+
+      <Dropdown
+        label={
+          <>
+            Edit Status
+            <CountBadge n={f.edit.size} />
+          </>
+        }
+        applied={f.edit.size > 0}
+        align="right"
+        width="150px"
+      >
+        {sectionList("edit", EDIT_STATUS_SECTIONS, f.edit, (edit) => set({ edit }))}
+        <ClearLink onClick={() => set({ edit: new Set() })} />
+      </Dropdown>
+
+      <Divider />
+
+      <Dropdown
+        label={
+          <>
+            More
+            <CountBadge n={f.more.size} />
+          </>
+        }
+        applied={f.more.size > 0}
+        align="right"
+        width="460px"
+      >
+        <div className="grid grid-cols-2 gap-x-6">
+          {MORE_TOP.map((col, i) => (
+            <div key={i}>{sectionList("more", col, f.more, (more) => set({ more }))}</div>
+          ))}
+        </div>
+        <div className="-mx-3 my-3 h-px shrink-0 bg-white/10" />
+        <div className="grid grid-cols-2 gap-x-6">
+          {MORE_CAMERA.map((col, i) => (
+            <div key={i}>{sectionList("more", col, f.more, (more) => set({ more }))}</div>
+          ))}
+        </div>
+        <ClearLink onClick={() => set({ more: new Set() })} />
       </Dropdown>
     </div>
   );

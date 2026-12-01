@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { editLookOf } from "./edit-preview";
 import { BottomBar } from "../BottomBar";
 import { dupId, duplicateCount, photoName, stackOrder } from "../duplicates";
+import { nextShown, usePhotoFilter } from "../photo-filters";
 import { useDupStripPrefs } from "./dup-strip-prefs";
 import { ratingColorHex } from "../rating";
 import { DuplicatesStrip } from "../DuplicatesStrip";
@@ -254,11 +255,12 @@ export function LoupeView({
   // again; clicking it once more (or a different icon) reopens it.
   const [panelOpen, setPanelOpen] = useState(true);
 
-  // The duplicates filmstrip is contextual to culling: it shows only while the
-  // AI Actions panel is open and a cull has run ("No Duplicates" when the
-  // photo has none).
+  // The duplicates filmstrip is contextual to culling: it shows only while
+  // duplicates are stacked (Cull Filters on) and the AI Actions panel is open
+  // ("No Duplicates" when the photo has none).
+  const { stacked, showImage } = usePhotoFilter();
   const showDuplicatesStrip =
-    panelOpen && activeRail === "ai" && ai.actionStatuses.cull === "complete";
+    stacked && panelOpen && activeRail === "ai" && ai.actionStatuses.cull === "complete";
 
   useEffect(() => {
     if (!railRequest) return;
@@ -297,8 +299,9 @@ export function LoupeView({
     const next = pos + dir;
     if (next >= 0 && next < order.length) return onSelectDup(order[next]);
     if (wrap && order.length > 1) return onSelectDup(order[(next + order.length) % order.length]);
-    const image = selectedIndex + dir;
-    if (image < 0 || image > ALBUM_LAST) return;
+    // Next image the filter bar shows (hidden ones are skipped).
+    const image = nextShown(selectedIndex, dir, ALBUM_LAST, showImage);
+    if (image === null) return;
     const o = orderOf(image);
     onSelectPhoto(dupId(image, dir === 1 ? o[0] : o[o.length - 1]));
   };
@@ -614,6 +617,8 @@ export function LoupeView({
           selection={selection}
           cullComplete={ai.actionStatuses.cull === "complete"}
           showDuplicates={tab === "cull"}
+          activeId={photoId}
+          onSelectPhoto={onSelectPhoto}
         />
         <BottomBar
           zoom={0}
