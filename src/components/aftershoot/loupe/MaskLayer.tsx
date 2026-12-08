@@ -15,6 +15,7 @@ import {
   ensureAnalysis,
   peopleOf,
   getUi,
+  layersOf,
   maskActions,
   maskLook,
   maskKeyFor,
@@ -22,17 +23,26 @@ import {
   maskUrl,
   OVERLAY_MODES,
   pinOf,
-  selected,
+  boundsOf,
+  cancelArea,
+  removalPending,
+  removalsOf,
+  removeArea,
+  scanResultsOf,
+  selectedLayer,
   startTool,
   useMaskStore,
-  type Mask,
+  type MaskLike,
   type P,
+  type Scope,
 } from "./mask-store";
 
 // Everything masking draws on the photo, inside the photo's own box (so it
 // follows crop / zoom): the masks' local adjustments (always, After view),
 // and — while the Masking tool is open — the overlay, pins, gradient handles,
-// brush painting, object marquee and the AI busy state.
+// brush painting, object marquee and the AI busy state. In Object Removal
+// (scope "removal") the same interactions work on the photo's removals, plus
+// the Lasso and the scan's preview / status.
 
 export const maskImageStyle = (u: string): CSSProperties => ({
   maskImage: u,
@@ -48,6 +58,7 @@ const TOOL_HINT: Record<string, string> = {
   radial: "Click and drag to draw a Radial Gradient",
   object: "Drag a box around the object",
   objectBrush: "Paint over the object  ·  [ ] size",
+  lasso: "Draw around the area to remove",
   color: "Click a colour in the photo to sample it",
   brush: "Paint on the photo  ·  Alt to erase  ·  [ ] size",
 };
@@ -57,9 +68,15 @@ export function MaskLayer({
   src,
   baseFilter,
   interactive,
+  scope = "mask",
   showEffects,
+  showRemovals = true,
   historyImage,
 }: {
+  /** Draw what's been removed (off in the Before view). */
+  showRemovals?: boolean;
+  /** Masking or Object Removal (while interactive). */
+  scope?: Scope;
   /** Album-history image the Masking sliders store their values under. */
   historyImage: number;
   photoKey: string | number;
@@ -81,20 +98,27 @@ export function MaskLayer({
   const [altDown, setAltDown] = useState(false);
   const [draft, setDraft] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [objStroke, setObjStroke] = useState<P[] | null>(null);
+  const [lasso, setLasso] = useState<P[] | null>(null);
 
   useEffect(() => {
     maskActions.setPhoto(key, src);
   }, [key, src]);
 
+  // The store follows the rail this layer is open in — re-asserted whenever
+  // they differ (e.g. after the store module reloads), not just on rail change.
+  useEffect(() => {
+    if (interactive && ui.scope !== scope) maskActions.setScope(scope);
+  }, [interactive, scope, ui.scope]);
+
   // Opening Masking analyses the photo with the AI models — once per photo
   // file, kept forever (IndexedDB), so Subject / People / Background are instant.
   useEffect(() => {
-    if (!interactive) return;
+    if (!interactive || scope !== "mask") return;
     void ensureAnalysis().catch(() => undefined);
     // The rest of the album is analysed in the background, one photo at a time
     // in a worker, so the photo on screen is never kept waiting (it jumps the queue).
     prefetchAnalyses(Array.from({ length: SAMPLE_COUNT }, (_, i) => sampleUrl(i)));
-  }, [interactive, key, src]);
+  }, [interactive, scope, key, src]);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -134,7 +158,12 @@ export function MaskLayer({
 
   const aspect = box.w && box.h ? box.w / box.h : ui.aspect;
   const masks = masksOf(key);
-  const sel = ui.photo === key ? selected() : { mask: null, comp: null };
+  // What the rows / pins / overlay work on: masks, or removals in Object Removal.
+  const removing = interactive && scope === "removal";
+  const layers = interactive ? layersOf(key, scope) : masks;
+  // Read from this layer's own list (masks or removals), never the other one.
+  const selLayer = ui.photo === key ? (layers.find((m) => m.id === ui.selMask) ?? null) : null;
+  const sel = { mask: selLayer, comp: selLayer?.components.find((c) => c.id === ui.selComp) ?? null };
 
   /* ------------------------------------------------------------ keyboard */
   useEffect(() => {
@@ -165,8 +194,17 @@ export function MaskLayer({
         }
         return;
       }
+      // Object Removal: Enter removes the selected area that's waiting.
+      if (k === "Enter" && u.scope === "removal" && !u.tool && !u.busy) {
+        const r = removalsOf(u.photo).find((x) => x.id === u.selMask);
+        if (r && removalPending(r)) {
+          removeArea(r.id);
+          return stop();
+        }
+        return;
+      }
       if (k === "Delete" || k === "Backspace") {
-        const s = selected();
+        const s = selectedLayer();
         if (s.mask && s.comp) maskActions.deleteComp(s.mask.id, s.comp.id);
         else if (s.mask) maskActions.deleteMask(s.mask.id);
         return stop();
@@ -187,7 +225,7 @@ export function MaskLayer({
         maskActions.togglePins();
         return stop();
       }
-      if (e.shiftKey) {
+      if (e.shiftKey && u.scope === "mask") {
         const map: Record<string, Parameters<typeof startTool>[0]> = {
           B: "brush",
           M: "linear",
@@ -305,7 +343,41 @@ export function MaskLayer({
       );
       return;
     }
-    if (tool?.kind === "object" && getUi().objectMode === "brush") {
+    if (tool?.kind === "lasso") {
+      // Freehand: every point is kept (thinned to ~2 on-screen px), so the area is exactly what was drawn.
+      const pts: P[] = [p];
+      setLasso([p]);
+      let frame = 0;
+      track(
+        (q) => {
+          const l = pts[pts.length - 1];
+          if (Math.hypot((q[0] - l[0]) * W, (q[1] - l[1]) * H) < 2 / k) return;
+          pts.push(q);
+          if (!frame)
+            frame = requestAnimationFrame(() => {
+              frame = 0;
+              setLasso([...pts]);
+            });
+        },
+        () => {
+          cancelAnimationFrame(frame);
+          setLasso(null);
+          // Esc while drawing cancelled the tool: drop the outline.
+          if (getUi().tool?.kind !== "lasso" || pts.length < 3) return;
+          let area = 0;
+          for (let i = 0; i < pts.length; i++) {
+            const [x1, y1] = pts[i];
+            const [x2, y2] = pts[(i + 1) % pts.length];
+            area += (x1 * y2 - x2 * y1) * W * H;
+          }
+          if (Math.abs(area) / 2 < 16 / (k * k)) return;
+          commitComponent("lasso", { t: "blobs", blobs: [pts], feather: 0 });
+        },
+        true,
+      );
+      return;
+    }
+    if (tool?.kind === "object" && getUi().scope === "mask" && getUi().objectMode === "brush") {
       const pts: P[] = [p];
       setObjStroke([p]);
       let frame = 0;
@@ -388,8 +460,23 @@ export function MaskLayer({
   };
 
   /* ---------------------------------------------------------- rendering */
-  // While the people picker is open, the photo previews what's ticked.
-  const pickPreview: Mask | null = ui.peoplePicker
+  // While the people picker is open, the photo previews what's ticked. In
+  // Object Removal, the scan's ticked types preview their objects the same way.
+  const picked = removing && ui.removalPicks.length ? (scanResultsOf(key) ?? []).filter((o) => ui.removalPicks.includes(o.type)) : [];
+  const pickPreview: MaskLike | null = removing
+    ? picked.length && ui.overlay.show
+      ? {
+          components: picked.map((o, i) => ({
+            id: `pick${i}`,
+            kind: "object",
+            label: o.label,
+            mode: "add",
+            invert: false,
+            shape: { t: "blobs", blobs: [o.blob], feather: 0.004 },
+          })),
+        }
+      : null
+    : ui.peoplePicker
     ? ({
         id: "people-preview",
         name: "",
@@ -399,7 +486,7 @@ export function MaskLayer({
           .flatMap((p) => [{ key: p.id, ref: p.ref }, ...p.parts.map((x) => ({ key: `${p.id}:${x.key}`, ref: x.ref }))])
           .filter((x) => ui.peopleSel.includes(x.key))
           .map((x) => ({ id: x.key, kind: "people", label: "", mode: "add", invert: false, shape: { t: "raster", ref: x.ref } })),
-      } as unknown as Mask)
+      } as unknown as MaskLike)
     : ui.landPicker
       ? ({
           id: "land-preview",
@@ -409,15 +496,17 @@ export function MaskLayer({
           components: landOf()
             .filter((x) => ui.landSel.includes(x.key))
             .map((x) => ({ id: x.key, kind: "landscape", label: "", mode: "add", invert: false, shape: { t: "raster", ref: x.ref } })),
-        } as unknown as Mask)
+        } as unknown as MaskLike)
       : null;
-  const overlayMask: Mask | null =
+  const overlayMask: MaskLike | null =
     pickPreview ||
     // Overlay = the selected mask, only while Show Overlay is on. Nothing
     // appears / disappears on hover or while dragging.
     (ui.overlay.show && sel.mask) ||
+    // A drawn area waiting for Remove / Cancel always shows, overlay on or off.
+    (removing && sel.mask && removalPending(sel.mask) && sel.mask) ||
     null;
-  const objBrush = interactive && ui.tool?.kind === "object" && ui.objectMode === "brush" && !space;
+  const objBrush = interactive && !removing && ui.tool?.kind === "object" && ui.objectMode === "brush" && !space;
   const brushOn = (interactive && brushArmed() && !space) || objBrush;
   const erasing = brushOn && !objBrush && (altDown || ui.brush.erase);
   const cursorPx = ui.brush.size * (box.w || 1);
@@ -426,6 +515,28 @@ export function MaskLayer({
     // Outside Masking it only paints (mask previews): it must never take the
     // pointer from other tools (the crop box, brushes) drawn over the photo.
     <div ref={rootRef} className="absolute inset-0" style={{ zIndex: 4, pointerEvents: interactive ? undefined : "none" }}>
+      {/* What's been removed: filled from its surroundings (mocked with a
+          heavy blur of the photo inside the removed area). */}
+      {showRemovals &&
+        removalsOf(key).map((r) =>
+          r.hidden || !r.done?.length ? null : (
+            <div
+              key={`rm-${r.id}`}
+              aria-hidden
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+              style={maskImageStyle(maskUrl({ components: r.done }, aspect))}
+            >
+              <img
+                src={src}
+                alt=""
+                draggable={false}
+                className="absolute inset-0 h-full w-full max-w-none object-cover"
+                style={{ filter: `${baseFilter ?? ""} blur(${Math.max(8, (box.w || 1000) * 0.025)}px)`.trim(), transform: "scale(1.04)" }}
+              />
+            </div>
+          ),
+        )}
+
       {/* Local adjustments of every visible mask */}
       {showEffects &&
         masks.map((m) => {
@@ -494,6 +605,20 @@ export function MaskLayer({
             </svg>
           )}
 
+          {/* Lasso outline */}
+          {lasso && (
+            <svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox={`0 0 ${box.w || 1} ${box.h || 1}`}>
+              <polygon
+                points={lasso.map(([x, y]) => `${x * box.w},${y * box.h}`).join(" ")}
+                fill={ui.overlay.color}
+                fillOpacity={0.25}
+                stroke="white"
+                strokeWidth={1 / k}
+                strokeDasharray={`${4 / k} ${3 / k}`}
+              />
+            </svg>
+          )}
+
           {/* Object marquee */}
           {draft && (
             <div
@@ -537,7 +662,7 @@ export function MaskLayer({
           {/* Pins */}
           {ui.pins &&
             !ui.tool &&
-            masks.map((m) => {
+            layers.map((m) => {
               const pin = pinOf(m);
               if (!pin) return null;
               const active = m.id === ui.selMask;
@@ -618,13 +743,54 @@ export function MaskLayer({
             </div>
           ) : null}
 
-          {/* AI masks still coming in: a small status, nothing blocked */}
-          {ui.analyzing && !ui.busy && (
+          {/* AI masks (or the removal scan) still coming in: a small status, nothing blocked */}
+          {(removing ? ui.scanning : ui.analyzing) && !ui.busy && (
             <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-2 rounded-md bg-black/70 px-2.5 py-1" style={{ zIndex: 5 }}>
               <div className="h-3 w-3 animate-spin rounded-full border-2 border-[#ababab] border-t-transparent" />
-              <span className="text-[11px] text-white/85">{ui.analyzing}</span>
+              <span className="text-[11px] text-white/85">{removing ? ui.scanning : ui.analyzing}</span>
             </div>
           )}
+
+          {/* A drawn removal waiting: Remove / Cancel under it. */}
+          {removing && !ui.tool && !ui.busy && !dragging && (() => {
+            const r = removalsOf(key).find((x) => x.id === ui.selMask);
+            const b = r && removalPending(r) ? boundsOf(r) : null;
+            if (!r || !b) return null;
+            return (
+              <div
+                data-loupe-ui="brush"
+                className="absolute flex items-center gap-1 rounded-[8px] bg-black/70 p-1 backdrop-blur-sm"
+                style={{
+                  left: `${Math.max(8, Math.min(92, ((b[0] + b[2]) / 2) * 100))}%`,
+                  top: `${Math.min(94, b[3] * 100)}%`,
+                  marginTop: 10 / k,
+                  transform: "translateX(-50%) scale(calc(1 / var(--k, 1)))",
+                  transformOrigin: "top center",
+                  zIndex: 5,
+                }}
+                onPointerDown={stopDown}
+                onPointerMove={(e) => {
+                  e.stopPropagation();
+                  if (cursorRef.current) cursorRef.current.style.opacity = "0";
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => cancelArea(r.id)}
+                  className="rounded-[5px] px-2.5 py-1 text-[12px] text-[#ababab] transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeArea(r.id)}
+                  className="rounded-[5px] bg-blue-500/80 px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-blue-500"
+                >
+                  Remove
+                </button>
+              </div>
+            );
+          })()}
 
           {/* Select Object running */}
           {ui.busy && (
@@ -643,7 +809,7 @@ export function MaskLayer({
 
 /* --------------------------------------------------------------- overlay */
 
-function MaskOverlay({ mask, aspect, src }: { mask: Mask; aspect: number; src: string }) {
+function MaskOverlay({ mask, aspect, src }: { mask: MaskLike; aspect: number; src: string }) {
   const { ui } = useMaskStore();
   const { mode, color, opacity } = ui.overlay;
   const op = opacity / 100;

@@ -36,7 +36,9 @@ export type ToolKind =
   | "radial"
   | "color"
   | "luminance"
-  | "depth";
+  | "depth"
+  /** Object Removal: a freehand area. */
+  | "lasso";
 export type P = [number, number];
 export type Stroke = { pts: P[]; size: number; feather: number; flow: number; erase: boolean };
 export type Shape =
@@ -95,7 +97,30 @@ export type Mask = {
   tintColor: string | null;
 };
 
-type PhotoMasks = { masks: Mask[]; seq: number };
+/**
+ * Object Removal: an area to remove, built from the same Components as a mask
+ * (Add / Subtract only). No adjustments, no invert.
+ */
+export type Removal = {
+  id: string;
+  name: string;
+  components: Component[];
+  hidden: boolean;
+  /**
+   * What was actually removed (the components when Remove was last run).
+   * Drawn with a Manual Patch tool, a removal is pending until Remove; editing
+   * it afterwards makes it pending again, and Cancel goes back to this.
+   */
+  done?: Component[];
+  /** Made by Smart Object Removal's scan (not a Manual Patch tool). */
+  smart?: boolean;
+};
+/** What the mask rows, overlay and pins work on: a mask or a removal. */
+export type Layer = { id: string; name: string; components: Component[]; hidden: boolean; inverted?: boolean };
+/** Which list the canvas and the panel are working on (Masking or Object Removal). */
+export type Scope = "mask" | "removal";
+
+type PhotoMasks = { masks: Mask[]; seq: number; removals?: Removal[] };
 
 export type PersonPart = { key: PartKey; label: string; ref: string };
 export type Person = {
@@ -116,10 +141,13 @@ export const OVERLAY_MODES: { id: OverlayMode; label: string }[] = [
   { id: "whiteBlack", label: "White on Black" },
 ];
 
-export type ActiveTool = { kind: ToolKind; mode: Mode; target: "new" | string } | null;
+/** target: "new" = a new mask, "removal" = a new removal, else the mask / removal id to add to. */
+export type ActiveTool = { kind: ToolKind; mode: Mode; target: "new" | "removal" | string } | null;
 
 export type UiState = {
   photo: string;
+  /** Masking or Object Removal: selection, keys and new layers follow it. */
+  scope: Scope;
   /** URL of the current photo file (AI masks are computed from it). */
   src: string;
   aspect: number; // width / height of the photo box
@@ -153,6 +181,10 @@ export type UiState = {
   objectMode: "box" | "brush";
   /** Select Object: Feather / Edge given to the next object. */
   objectOpts: { feather: number; edge: number };
+  /** Object Removal scan still running (non-blocking status). */
+  scanning: string | null;
+  /** Object Removal: the result types ticked (previewed on the photo). */
+  removalPicks: string[];
 };
 
 /* ------------------------------------------------------------ persistence */
@@ -181,6 +213,7 @@ const savedUi = load(LS_UI, {} as Partial<Pick<UiState, "overlay" | "brush" | "p
 
 let ui: UiState = {
   photo: "",
+  scope: "mask",
   src: "",
   aspect: 1.5,
   selMask: null,
@@ -215,6 +248,8 @@ let ui: UiState = {
   landPicker: false,
   landSel: [],
   objectOpts: { feather: 0, edge: 0 },
+  scanning: null,
+  removalPicks: [],
 };
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -263,6 +298,13 @@ export function maskKeyFor(src: string, photoKey: string | number) {
 export function masksOf(photo: string): Mask[] {
   return db[photo]?.masks ?? [];
 }
+export function removalsOf(photo: string): Removal[] {
+  return db[photo]?.removals ?? [];
+}
+/** The masks or the removals of a photo, as the scope says. */
+export function layersOf(photo: string, scope: Scope = ui.scope): Layer[] {
+  return scope === "removal" ? removalsOf(photo) : masksOf(photo);
+}
 export function getUi() {
   return ui;
 }
@@ -275,6 +317,27 @@ function setMasks(fn: (m: Mask[]) => Mask[], photo = ui.photo) {
   const pm = photoMasks(photo);
   db = { ...db, [photo]: { ...pm, masks: fn(pm.masks) } };
   emit();
+}
+function setRemovals(fn: (r: Removal[]) => Removal[], photo = ui.photo) {
+  const pm = photoMasks(photo);
+  db = { ...db, [photo]: { ...pm, removals: fn(pm.removals ?? []) } };
+  emit();
+}
+/** Changes (or, returning null, deletes) the mask or removal with this id. */
+function setLayer(id: string, fn: (l: Layer) => Layer | null, photo = ui.photo) {
+  const one = <T extends Layer>(ls: T[]): T[] =>
+    ls.flatMap((l) => {
+      if (l.id !== id) return [l];
+      const x = fn(l);
+      return x ? [x as T] : [];
+    });
+  if (masksOf(photo).some((m) => m.id === id)) setMasks(one, photo);
+  else if (removalsOf(photo).some((r) => r.id === id)) setRemovals(one, photo);
+}
+function scopeOfLayer(id: string, photo = ui.photo): Scope | null {
+  if (masksOf(photo).some((m) => m.id === id)) return "mask";
+  if (removalsOf(photo).some((r) => r.id === id)) return "removal";
+  return null;
 }
 function setUi(patch: Partial<UiState>, persist = false) {
   ui = { ...ui, ...patch };
@@ -490,7 +553,7 @@ export function createAiMask(kind: ToolKind, ref: string, label: string) {
 /** Loads the stored masks that this photo's saved components use. */
 async function loadRasters(photo: string) {
   const refs = new Set<string>();
-  for (const m of masksOf(photo))
+  for (const m of [...masksOf(photo), ...removalsOf(photo)])
     for (const c of m.components) if (c.shape.t === "raster" && !rasters.has(c.shape.ref)) refs.add(c.shape.ref);
   if (!refs.size) return;
   // AI masks stream in (and redraw) as the analysis delivers them.
@@ -505,12 +568,12 @@ async function loadRasters(photo: string) {
 
 /* --------------------------------------------------- range-mask helpers */
 
-function hash(s: string) {
+export function hash(s: string) {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return h >>> 0;
 }
-function rng(seed: number) {
+export function rng(seed: number) {
   let a = seed || 1;
   return () => {
     a |= 0;
@@ -520,7 +583,7 @@ function rng(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-function ell(cx: number, cy: number, rx: number, ry: number, r: () => number, wob = 0.06, n = 22): P[] {
+export function ell(cx: number, cy: number, rx: number, ry: number, r: () => number, wob = 0.06, n = 22): P[] {
   const pts: P[] = [];
   for (let i = 0; i < n; i++) {
     const a = (i / n) * Math.PI * 2;
@@ -544,16 +607,21 @@ export const TOOL_LABEL: Record<ToolKind, string> = {
   color: "Color Range",
   luminance: "Luminance Range",
   depth: "Depth Range",
+  lasso: "Lasso",
 };
 
 /* -------------------------------------------------------- mask operations */
 
-function nextName() {
-  const pm = photoMasks();
-  const used = new Set(pm.masks.map((m) => m.name));
+function nextName(scope: Scope = "mask") {
+  const word = scope === "removal" ? "Removal" : "Mask";
+  const used = new Set(layersOf(ui.photo, scope).map((m) => m.name));
   let i = 1;
-  while (used.has(`Mask ${i}`)) i++;
-  return `Mask ${i}`;
+  while (used.has(`${word} ${i}`)) i++;
+  return `${word} ${i}`;
+}
+
+function newRemoval(comp: Component): Removal {
+  return { id: uid(), name: nextName("removal"), components: [comp], hidden: false };
 }
 
 function newMask(comp: Component): Mask {
@@ -584,26 +652,34 @@ export function commitComponent(
   } = {},
 ) {
   const mode = opts.mode ?? ui.tool?.mode ?? "add";
-  const target = opts.target ?? ui.tool?.target ?? "new";
+  const target = opts.target ?? ui.tool?.target ?? (ui.scope === "removal" ? "removal" : "new");
+  const fresh = target === "new" || target === "removal";
+  const into = fresh ? null : scopeOfLayer(target);
   const comp: Component = {
     id: uid(),
     kind,
     label: opts.label ?? TOOL_LABEL[kind],
-    mode: target === "new" ? "add" : mode,
+    // Removals only Add / Subtract.
+    mode: !into ? "add" : into === "removal" && mode === "intersect" ? "add" : mode,
     invert: opts.invert ?? false,
     shape,
     refine: opts.refine,
     feather: opts.feather,
     edge: opts.edge,
   };
-  if (target === "new" || !masksOf(ui.photo).some((m) => m.id === target)) {
-    const m = newMask(comp);
-    setMasks((ms) => [...ms, m]);
-    ui = { ...ui, selMask: m.id, selComp: comp.id, tool: null };
+  if (!into) {
+    // A new removal ("removal", or one being added to that's gone), else a new mask.
+    if (target === "removal" || (target !== "new" && ui.scope === "removal")) {
+      const r = newRemoval(comp);
+      setRemovals((rs) => [...rs, r]);
+      ui = { ...ui, selMask: r.id, selComp: comp.id, tool: null };
+    } else {
+      const m = newMask(comp);
+      setMasks((ms) => [...ms, m]);
+      ui = { ...ui, selMask: m.id, selComp: comp.id, tool: null };
+    }
   } else {
-    setMasks((ms) =>
-      ms.map((m) => (m.id === target ? { ...m, components: [...m.components, comp] } : m)),
-    );
+    setLayer(target, (l) => ({ ...l, components: [...l.components, comp] }));
     ui = { ...ui, selMask: target, selComp: comp.id, tool: null };
   }
   emit();
@@ -611,7 +687,7 @@ export function commitComponent(
 }
 
 /** Starts a mask tool. Instant tools (Subject, Sky, …) create right away. */
-export async function startTool(kind: ToolKind, mode: Mode = "add", target: "new" | string = "new") {
+export async function startTool(kind: ToolKind, mode: Mode = "add", target: "new" | "removal" | string = "new") {
   // Only Select Object's own run blocks other tools; the AI analysis never does.
   if (ui.busy && kind === "object") return;
   if (kind === "sky") {
@@ -770,16 +846,167 @@ export function commitObjectStroke(points: P[]) {
   void commitObjectRect(clamp(x1), clamp(y1), clamp(x2), clamp(y2), picks);
 }
 
+/* ------------------------------------------------------- object removal */
+
+// Object Removal's scan. Detection is mocked: each photo gets its own objects,
+// always the same ones (seeded by the photo), found after a short fake delay
+// once and then cached in localStorage like the masks.
+
+export const REMOVAL_TYPES: { type: string; one: string }[] = [
+  { type: "Exit Signs", one: "Exit Sign" },
+  { type: "Fire Alarms", one: "Fire Alarm" },
+  { type: "Fire Extinguishers", one: "Fire Extinguisher" },
+  { type: "Thermostats", one: "Thermostat" },
+];
+export type Detected = { type: string; label: string; blob: P[] };
+
+const LS_SCAN = "rawux.removalScan.v1";
+const SCAN_MS = 1400;
+const REMOVE_MS = 1200;
+let scans: Record<string, Detected[]> = load(LS_SCAN, {} as Record<string, Detected[]>);
+const scanning = new Set<string>();
+const SCAN_STATUS = "Finding distractions…";
+
+function detectObjects(photo: string, aspect: number): Detected[] {
+  const r = rng(hash(`removal:${photo}`));
+  const out: Detected[] = [];
+  for (const t of REMOVAL_TYPES) {
+    const n = r() < 0.4 ? 0 : 1 + Math.floor(r() * 2);
+    for (let i = 0; i < n; i++) {
+      const rx = 0.015 + r() * 0.03;
+      const ry = rx * aspect * (0.8 + r() * 0.8);
+      const cx = 0.08 + r() * 0.84;
+      const cy = 0.08 + r() * 0.6;
+      out.push({ type: t.type, label: `${t.one} ${i + 1}`, blob: ell(cx, cy, rx, ry, r, 0.25) });
+    }
+  }
+  return out;
+}
+
+/** The current photo's scan results (null until it's been scanned). */
+export function scanResultsOf(photo = ui.photo): Detected[] | null {
+  return scans[photo] ?? null;
+}
+
+/** Scans the current photo — once; cached after. Never blocks the tools. */
+export function scanPhoto() {
+  const photo = ui.photo;
+  if (!photo || scans[photo] || scanning.has(photo)) return;
+  scanning.add(photo);
+  const aspect = ui.aspect;
+  setUi({ scanning: SCAN_STATUS });
+  setTimeout(() => {
+    scanning.delete(photo);
+    scans = { ...scans, [photo]: detectObjects(photo, aspect) };
+    save(LS_SCAN, scans);
+    if (ui.photo === photo) ui = { ...ui, scanning: null };
+    emit(false);
+  }, SCAN_MS);
+}
+
+/** Removes the ticked types' objects: one removal, one component per object. */
+export function removeDetected(types: string[]) {
+  const photo = ui.photo;
+  const objs = (scanResultsOf(photo) ?? []).filter((o) => types.includes(o.type));
+  if (!objs.length || ui.busy) return;
+  setUi({ busy: objs.length > 1 ? `Removing ${objs.length} objects…` : "Removing object…", tool: null });
+  setTimeout(() => {
+    ui = { ...ui, busy: null };
+    if (ui.photo !== photo) return emit(false);
+    let target = "removal";
+    for (const o of objs) {
+      commitComponent("object", { t: "blobs", blobs: [o.blob], feather: 0.004 }, { label: o.label, mode: "add", target });
+      target = ui.selMask ?? target;
+    }
+    // The scan's objects are removed right away (this was its Remove).
+    setRemovals((rs) => rs.map((r) => (r.id === target ? { ...r, done: r.components, smart: true } : r)), photo);
+  }, REMOVE_MS);
+}
+
+/** Drawn (or changed) since it was last removed: waiting for Remove / Cancel. */
+export function removalPending(r: Removal) {
+  return !r.done || JSON.stringify(r.done) !== JSON.stringify(r.components);
+}
+
+/** Removes what a removal covers now (mocked: a short busy state). */
+export function removeArea(id: string) {
+  const photo = ui.photo;
+  if (ui.busy || !removalsOf(photo).some((r) => r.id === id)) return;
+  setUi({ busy: "Removing object…", tool: null });
+  setTimeout(() => {
+    ui = { ...ui, busy: null };
+    setRemovals((rs) => rs.map((r) => (r.id === id ? { ...r, done: r.components } : r)), photo);
+  }, REMOVE_MS);
+}
+
+/** Cancel: back to what was last removed — or, never removed, drop the removal. */
+export function cancelArea(id: string) {
+  const r = removalsOf(ui.photo).find((x) => x.id === id);
+  if (!r) return;
+  if (!r.done) return maskActions.deleteMask(id);
+  setRemovals((rs) => rs.map((x) => (x.id === id ? { ...x, components: x.done! } : x)));
+  setUi({ selComp: r.done[0]?.id ?? null });
+}
+
+/** Rough box [x1, y1, x2, y2] of what a removal covers (for the Remove / Cancel bar). */
+export function boundsOf(l: Pick<Layer, "components">): [number, number, number, number] | null {
+  let x1 = 1, y1 = 1, x2 = 0, y2 = 0;
+  const add = (x: number, y: number, rx = 0, ry = 0) => {
+    x1 = Math.min(x1, x - rx);
+    y1 = Math.min(y1, y - ry);
+    x2 = Math.max(x2, x + rx);
+    y2 = Math.max(y2, y + ry);
+  };
+  for (const c of l.components) {
+    if (c.mode === "subtract") continue;
+    const s = c.shape;
+    if (s.t === "blobs") s.blobs.forEach((b) => b.forEach(([x, y]) => add(x, y)));
+    else if (s.t === "brush") {
+      for (const st of s.strokes) {
+        if (!st.erase) st.pts.forEach(([x, y]) => add(x, y, st.size / 2, (st.size / 2) * ui.aspect));
+      }
+    } else if (s.t === "raster") {
+      const b = rasters.get(s.ref)?.box;
+      if (b) {
+        add(b[0], b[1]);
+        add(b[2], b[3]);
+      }
+    } else if (s.t === "radial") add(s.cx, s.cy, s.rx, s.ry);
+  }
+  if (x2 <= x1 || y2 <= y1) return null;
+  const c = (v: number) => Math.max(0, Math.min(1, v));
+  return [c(x1), c(y1), c(x2), c(y2)];
+}
+
 export const maskActions = {
+  /** Object Removal: the ticked result types, previewed on the photo. */
+  removalPicks(types: string[]) {
+    if (types.join("|") !== ui.removalPicks.join("|")) setUi({ removalPicks: types });
+  },
   objectMode(m: "box" | "brush") {
     setUi({ objectMode: m });
   },
   objectOpts(patch: Partial<UiState["objectOpts"]>) {
     setUi({ objectOpts: { ...ui.objectOpts, ...patch } });
   },
+  /** Masking or Object Removal: selects that list's last entry, drops any tool. */
+  setScope(scope: Scope) {
+    if (scope === ui.scope) return;
+    const ls = layersOf(ui.photo, scope);
+    const last = ls[ls.length - 1];
+    setUi({
+      scope,
+      selMask: last?.id ?? null,
+      selComp: last?.components[0]?.id ?? null,
+      hoverMask: null,
+      tool: null,
+      peoplePicker: false,
+      landPicker: false,
+    });
+  },
   setPhoto(photo: string, src = ui.src) {
     if (photo === ui.photo && src === ui.src) return;
-    const ms = masksOf(photo);
+    const ms = layersOf(photo);
     ui = {
       ...ui,
       photo,
@@ -790,6 +1017,7 @@ export const maskActions = {
       tool: null,
       peoplePicker: false,
       landPicker: false,
+      scanning: scanning.has(photo) ? SCAN_STATUS : null,
     };
     void loadRasters(photo);
     emit(false);
@@ -814,33 +1042,25 @@ export const maskActions = {
   hover(maskId: string | null) {
     if (ui.hoverMask !== maskId) setUi({ hoverMask: maskId });
   },
+  // Rename / hide / edit / delete work on a mask or a removal alike (by id).
   updateMask(id: string, patch: Partial<Mask>) {
-    setMasks((ms) => ms.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+    setLayer(id, (l) => ({ ...l, ...patch }));
   },
   updateComp(maskId: string, compId: string, fn: (c: Component) => Component) {
-    setMasks((ms) =>
-      ms.map((m) =>
-        m.id === maskId
-          ? { ...m, components: m.components.map((c) => (c.id === compId ? fn(c) : c)) }
-          : m,
-      ),
-    );
+    setLayer(maskId, (l) => ({ ...l, components: l.components.map((c) => (c.id === compId ? fn(c) : c)) }));
   },
   deleteMask(id: string) {
-    setMasks((ms) => ms.filter((m) => m.id !== id));
-    const ms = masksOf(ui.photo);
-    const last = ms[ms.length - 1];
+    const scope = scopeOfLayer(id) ?? ui.scope;
+    setLayer(id, () => null);
+    const ls = layersOf(ui.photo, scope);
+    const last = ls[ls.length - 1];
     setUi({ selMask: last?.id ?? null, selComp: last?.components[0]?.id ?? null });
   },
   deleteComp(maskId: string, compId: string) {
-    const m = masksOf(ui.photo).find((x) => x.id === maskId);
+    const m = layersOf(ui.photo, scopeOfLayer(maskId) ?? ui.scope).find((x) => x.id === maskId);
     if (!m) return;
     if (m.components.length <= 1) return maskActions.deleteMask(maskId);
-    setMasks((ms) =>
-      ms.map((x) =>
-        x.id === maskId ? { ...x, components: x.components.filter((c) => c.id !== compId) } : x,
-      ),
-    );
+    setLayer(maskId, (x) => ({ ...x, components: x.components.filter((c) => c.id !== compId) }));
     setUi({ selComp: null });
   },
   duplicateMask(id: string, invert = false) {
@@ -906,7 +1126,7 @@ export const maskActions = {
       flow: b.flow,
       erase: eraseOverride || b.erase,
     };
-    const sel = selected();
+    const sel = selectedLayer();
     const append = (mId: string, cId: string, st: Stroke) => {
       maskActions.updateComp(mId, cId, (c) =>
         c.shape.t === "brush" ? { ...c, shape: { t: "brush", strokes: [...c.shape.strokes, st] } } : c,
@@ -949,10 +1169,18 @@ export function selected() {
   return { mask, comp };
 }
 
+/** The selected mask or removal (as the scope says), and its selected component. */
+export function selectedLayer(): { mask: Layer | null; comp: Component | null } {
+  const ls = layersOf(ui.photo);
+  const mask = ls.find((m) => m.id === ui.selMask) ?? null;
+  const comp = mask?.components.find((c) => c.id === ui.selComp) ?? null;
+  return { mask, comp };
+}
+
 /** True when the brush paints on click-drag (Brush tool armed, or a brush component selected). */
 export function brushArmed() {
   if (ui.tool) return ui.tool.kind === "brush";
-  const { comp } = selected();
+  const { comp } = selectedLayer();
   return comp?.shape.t === "brush";
 }
 
@@ -1054,7 +1282,7 @@ function shapeSvg(c: Component, id: string, W: number, H: number, defs: string[]
  * The mask as an SVG whose ALPHA is the mask (white = full effect), sized to the
  * photo box's aspect. Usable as a CSS mask-image or an <img>.
  */
-export function maskSvg(m: Pick<Mask, "components" | "inverted">, aspect: number, invertExtra = false) {
+export function maskSvg(m: MaskLike, aspect: number, invertExtra = false) {
   const W = SVG_W;
   const H = Math.round(SVG_W / (aspect || 1.5));
   const defs: string[] = [];
@@ -1077,7 +1305,7 @@ export function maskSvg(m: Pick<Mask, "components" | "inverted">, aspect: number
   });
   defs.push(mk("all", `<rect width="${W}" height="${H}" fill="black"/>${acc}`));
   let out = full("white", "all");
-  if (m.inverted !== invertExtra) {
+  if (!!m.inverted !== invertExtra) {
     defs.push(mk("inv", `<rect width="${W}" height="${H}" fill="white"/>${full("black", "all")}`));
     out = full("white", "inv");
   }
@@ -1234,8 +1462,10 @@ function invertAlpha(src: HTMLCanvasElement) {
 // Same identity fast path for whole masks: every render of the effect layers,
 // overlay and panel thumbnails would otherwise re-serialise every component.
 const urlById = new WeakMap<Component[], Map<string, string>>();
-export function maskUrl(m: Pick<Mask, "components" | "inverted">, aspect: number, invertExtra = false) {
-  const idKey = `${rasterVersion}|${aspect.toFixed(3)}|${invertExtra}|${m.inverted}`;
+/** Anything with components: a mask, a removal, a preview. */
+export type MaskLike = { components: Component[]; inverted?: boolean };
+export function maskUrl(m: MaskLike, aspect: number, invertExtra = false) {
+  const idKey = `${rasterVersion}|${aspect.toFixed(3)}|${invertExtra}|${!!m.inverted}`;
   let byId = urlById.get(m.components);
   const fast = byId?.get(idKey);
   if (fast) return fast;
@@ -1256,8 +1486,8 @@ export function maskUrl(m: Pick<Mask, "components" | "inverted">, aspect: number
  * upload directly — no PNG round trip. Cached per components array.
  */
 const canvasById = new WeakMap<Component[], Map<string, HTMLCanvasElement>>();
-export function maskCanvas(m: Pick<Mask, "components" | "inverted">, aspect: number, invertExtra = false) {
-  const idKey = `${rasterVersion}|${aspect.toFixed(3)}|${invertExtra}|${m.inverted}`;
+export function maskCanvas(m: MaskLike, aspect: number, invertExtra = false) {
+  const idKey = `${rasterVersion}|${aspect.toFixed(3)}|${invertExtra}|${!!m.inverted}`;
   let byId = canvasById.get(m.components);
   const hit = byId?.get(idKey);
   if (hit) return hit;
@@ -1272,7 +1502,7 @@ export function maskCanvas(m: Pick<Mask, "components" | "inverted">, aspect: num
     ctx.drawImage(cov, 0, 0);
   });
   ctx.globalCompositeOperation = "source-over";
-  if (m.inverted !== invertExtra) acc = invertAlpha(acc);
+  if (!!m.inverted !== invertExtra) acc = invertAlpha(acc);
   if (!byId) canvasById.set(m.components, (byId = new Map()));
   byId.set(idKey, acc);
   return acc;
@@ -1364,7 +1594,7 @@ export function maskLook(
 }
 
 /** A point to hang the mask's pin on. */
-export function pinOf(m: Mask): P | null {
+export function pinOf(m: Pick<Layer, "components">): P | null {
   const c = m.components[0];
   if (!c) return null;
   const s = c.shape;

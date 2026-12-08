@@ -16,9 +16,6 @@ import {
 } from "../history/album-history";
 import { effectiveCropOf, straightenOf } from "./crop-config";
 import { useWbPickerActive, wbPicker } from "./wb-picker";
-import { BrushToolbar } from "./BrushToolbar";
-import { BrushCanvas, useBrush } from "./BrushLayer";
-import { useActiveMask } from "./mask-selection";
 import { MaskLayer } from "./MaskLayer";
 import { EditedPhotoGL } from "./PhotoGL";
 import { photoUrl } from "../cull-data";
@@ -279,21 +276,11 @@ export function LoupeView({
   const cullDone = tab === "cull" && ai.actionStatuses.cull === "complete";
   const dupTotal = duplicateCount(selectedIndex);
   const photoId = dupId(selectedIndex, dupIndex);
-  const brush = useBrush(photoId, activeRail === "patch");
-  const clearBrush = brush.clear;
-  const setBrushSize = brush.setSize;
-  // The brush paints in Object Removal, and in Masking while the Brush Mask or
-  // Subject Mask (to refine it) is the active entry in the Masks list.
-  const activeMask = useActiveMask();
-  // Masking has its own layer (MaskLayer); the shared brush is Object Removal's.
-  const brushActive = activeRail === "patch";
-  // Masking owns the pointer / Space / Esc like a brush tool does.
-  const brushActiveRef = useRef(brushActive);
-  brushActiveRef.current = brushActive || activeRail === "mask";
-  // Strokes are per image and per tool.
-  useEffect(() => {
-    clearBrush();
-  }, [photoId, activeRail, activeMask, clearBrush]);
+  // Masking and Object Removal draw through MaskLayer, which owns the pointer /
+  // Space / Esc like a brush tool does.
+  const maskRail = activeRail === "mask" || activeRail === "patch";
+  const brushActiveRef = useRef(maskRail);
+  brushActiveRef.current = maskRail;
   // The stack's order as the duplicates strip shows it (Sort by Importance).
   const stripPrefs = useDupStripPrefs();
   const orderOf = (image: number) =>
@@ -489,14 +476,6 @@ export function LoupeView({
           <div className="relative flex min-h-0 flex-1 flex-col">
             <LoupeImage
               image={selectedIndex}
-              onBrushWheel={
-                brushActive && !brush.off
-                  ? (dy) => {
-                      const step = Math.sign(dy) * Math.max(1, Math.round(Math.abs(dy) / 8));
-                      setBrushSize((v) => Math.max(1, Math.min(200, v - step)));
-                    }
-                  : undefined
-              }
               onScrollStep={(d) =>
                 onSelectIndex(Math.max(0, Math.min(selectedIndex + d, ALBUM_LAST)))
               }
@@ -530,9 +509,12 @@ export function LoupeView({
                   historyImage={photoId}
                   src={photoUrl(selectedIndex, 1600)}
                   baseFilter={showAfter && !glOk ? editLookOf(history, photoId)?.filter : undefined}
-                  interactive={activeRail === "mask"}
+                  interactive={maskRail}
+                  scope={activeRail === "patch" ? "removal" : "mask"}
                   // WebGL applies the masks' adjustments itself.
                   showEffects={showAfter && !glOk}
+                  // Removed objects stay gone in After, come back in Before.
+                  showRemovals={showAfter}
                 />
               }
               actualZoom={actualZoom}
@@ -586,20 +568,10 @@ export function LoupeView({
                     onClick={() => wbPicker.pick()}
                     className="absolute inset-0 z-10 cursor-crosshair"
                   />
-                ) : brushActive ? (
-                  <BrushCanvas brush={brush} removal={activeRail === "patch"} />
                 ) : null
               }
               canvasOverlay={
                 <>
-                  {/* Brush toolbar for the brush-based tools: Masking and Object Removal. */}
-                  {brushActive && <BrushToolbar brush={brush} />}
-                  {activeRail === "patch" && brush.phase === "removing" && (
-                    <div className="pointer-events-none absolute bottom-4 right-4 z-30 flex items-center gap-2 rounded-lg bg-black/80 px-3 py-1.5">
-                      <div className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-[#ababab] border-t-transparent" />
-                      <span className="text-[12px] text-[#e2e2e2]">Removing</span>
-                    </div>
-                  )}
                   {/* Image info floats over the canvas (ⓘ in the bottom bar). */}
                   {infoOpen && (
                     <ImageInfoCard
