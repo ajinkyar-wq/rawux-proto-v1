@@ -322,7 +322,7 @@ function curvePath(pts: Pt[]): string {
   return d;
 }
 
-function monotone(pts: Pt[]): (x: number) => number {
+export function monotone(pts: Pt[]): (x: number) => number {
   const n = pts.length;
   const xs = pts.map((p) => p.x);
   const ys = pts.map((p) => p.y);

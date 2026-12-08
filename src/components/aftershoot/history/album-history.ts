@@ -452,7 +452,13 @@ export function useAlbumHistory(seeded = true) {
     [values],
   );
 
+  const liveQueue = useRef<Map<string, number>>(new Map());
+  const liveFrame = useRef(0);
   const applyEffects = useCallback((effects: Effect[], which: "prev" | "next") => {
+    // A step supersedes any live drag value still waiting for its frame.
+    if (liveFrame.current) cancelAnimationFrame(liveFrame.current);
+    liveFrame.current = 0;
+    liveQueue.current.clear();
     setValues((prev) => {
       const next = { ...prev };
       for (const e of effects) {
@@ -465,11 +471,22 @@ export function useAlbumHistory(seeded = true) {
   }, []);
 
   // Live value while dragging a slider — not a history step on its own.
-  const setLive = useCallback(
-    (image: number, key: string, v: number) =>
-      setValues((prev) => ({ ...prev, [vkey(image, key)]: v })),
-    [],
-  );
+  // Coalesced to one update per frame: mouse moves arrive faster than the app
+  // can re-render, and queuing them makes the photo trail the pointer.
+  const setLive = useCallback((image: number, key: string, v: number) => {
+    liveQueue.current.set(vkey(image, key), v);
+    if (liveFrame.current) return;
+    liveFrame.current = requestAnimationFrame(() => {
+      liveFrame.current = 0;
+      const q = liveQueue.current;
+      liveQueue.current = new Map();
+      setValues((prev) => {
+        const next = { ...prev };
+        q.forEach((val, k) => (next[k] = val));
+        return next;
+      });
+    });
+  }, []);
 
   // Record a new step (drops any redo tail) and apply its values.
   const record = useCallback(
@@ -518,6 +535,7 @@ export function useAlbumHistory(seeded = true) {
 
   return useMemo(
     () => ({
+      values,
       entries,
       cursor,
       imageStep,
@@ -531,6 +549,7 @@ export function useAlbumHistory(seeded = true) {
       applyEffects,
     }),
     [
+      values,
       entries,
       cursor,
       imageStep,

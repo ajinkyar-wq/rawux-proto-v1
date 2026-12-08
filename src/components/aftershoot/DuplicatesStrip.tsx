@@ -151,12 +151,14 @@ function FilmstripRow({
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
-  // Duplicates are the same picture, so every tile shows this image's crop:
-  // same height, as wide as the crop's shape (like the album filmstrip).
+  // Every duplicate has its own edits (crop + look): same height, as wide as
+  // its own crop's shape.
   const history = useAlbumHistoryContext();
-  const crop = cropOf(history, image);
-  const look = editLookOf(history, image);
-  const width = Math.round(tileHeight * cropAspect(crop, image)) || tileWidth;
+  const editsOf = (k: number) => {
+    const id = dupId(image, k);
+    const crop = cropOf(history, id);
+    return { id, crop, look: editLookOf(history, id), width: Math.round(tileHeight * cropAspect(crop, image)) || tileWidth };
+  };
   // Options only apply where the menu is shown (loupe).
   const prefs = useDupStripPrefs();
   const rate = ratingOf ?? (() => 0);
@@ -190,7 +192,9 @@ function FilmstripRow({
           </span>
         )}
         {tileCount > 1 &&
-          order.map((i, pos) => (
+          order.map((i, pos) => {
+            const ed = editsOf(i);
+            return (
             <div key={i} className="relative shrink-0">
               <button
                 type="button"
@@ -198,7 +202,7 @@ function FilmstripRow({
                 aria-pressed={i === selectedIndex}
                 onClick={() => onSelect?.(i)}
                 ref={i === selectedIndex ? selectedRef : undefined}
-                style={{ height: tileHeight, width }}
+                style={{ height: tileHeight, width: ed.width }}
                 className={`relative shrink-0 overflow-hidden rounded-[3px] bg-[#242424] ${
                   onSelect ? "cursor-pointer" : ""
                 } ${
@@ -209,8 +213,10 @@ function FilmstripRow({
               >
                 <CroppedPhoto
                   src={photoUrl(image, 240)}
-                  crop={crop}
-                  look={look}
+                  crop={ed.crop}
+                  look={ed.look}
+                  image={image}
+                  photoId={ed.id}
                   className="h-full w-full"
                 />
               </button>
@@ -222,7 +228,8 @@ function FilmstripRow({
                 />
               )}
             </div>
-          ))}
+            );
+          })}
       </div>
     </div>
   );

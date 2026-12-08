@@ -113,7 +113,8 @@ function Dropdown({
   applied?: boolean;
   align: Align;
   width: string;
-  children: React.ReactNode;
+  /** Rendered only while open (its counts scan every photo). */
+  children: () => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -159,7 +160,7 @@ function Dropdown({
           }`}
           style={{ width }}
         >
-          {children}
+          {children()}
         </div>
       )}
     </div>
@@ -348,21 +349,25 @@ export function FilterControls({
         align="right"
         width="264px"
       >
-        <Heading>Ratings</Heading>
-        <div className="mt-1 flex gap-1">
-          {[0, 1, 2, 3, 4, 5].map((n) => (
-            <Tile
-              key={n}
-              on={f.ratings.has(n)}
-              label={n === 0 ? "Unrated" : `${n} star${n === 1 ? "" : "s"}`}
-              count={count(`ratings:${n}`)}
-              onClick={() => set({ ratings: toggleIn(f.ratings, n) })}
-            >
-              <RatingStar value={n} active={f.ratings.has(n)} />
-            </Tile>
-          ))}
-        </div>
-        <ClearLink onClick={() => set({ ratings: new Set() })} />
+        {() => (
+          <>
+            <Heading>Ratings</Heading>
+            <div className="mt-1 flex gap-1">
+              {[0, 1, 2, 3, 4, 5].map((n) => (
+                <Tile
+                  key={n}
+                  on={f.ratings.has(n)}
+                  label={n === 0 ? "Unrated" : `${n} star${n === 1 ? "" : "s"}`}
+                  count={count(`ratings:${n}`)}
+                  onClick={() => set({ ratings: toggleIn(f.ratings, n) })}
+                >
+                  <RatingStar value={n} active={f.ratings.has(n)} />
+                </Tile>
+              ))}
+            </div>
+            <ClearLink onClick={() => set({ ratings: new Set() })} />
+          </>
+        )}
       </Dropdown>
 
       <Divider />
@@ -388,29 +393,33 @@ export function FilterControls({
         align="right"
         width="264px"
       >
-        <Heading>Colors</Heading>
-        <div className="mt-1 flex gap-1">
-          {COLOR_DOTS.map((c) => {
-            const on = f.colors.has(c.rating);
-            return (
-              <Tile
-                key={c.label}
-                on={on}
-                label={c.label}
-                count={count(`colors:${c.rating}`)}
-                onClick={() => set({ colors: toggleIn(f.colors, c.rating) })}
-              >
-                <span
-                  className={`block h-3 w-3 rounded-full ${
-                    on ? "ring-2 ring-white ring-offset-2 ring-offset-[#303030]" : ""
-                  }`}
-                  style={{ backgroundColor: c.value }}
-                />
-              </Tile>
-            );
-          })}
-        </div>
-        <ClearLink onClick={() => set({ colors: new Set() })} />
+        {() => (
+          <>
+            <Heading>Colors</Heading>
+            <div className="mt-1 flex gap-1">
+              {COLOR_DOTS.map((c) => {
+                const on = f.colors.has(c.rating);
+                return (
+                  <Tile
+                    key={c.label}
+                    on={on}
+                    label={c.label}
+                    count={count(`colors:${c.rating}`)}
+                    onClick={() => set({ colors: toggleIn(f.colors, c.rating) })}
+                  >
+                    <span
+                      className={`block h-3 w-3 rounded-full ${
+                        on ? "ring-2 ring-white ring-offset-2 ring-offset-[#303030]" : ""
+                      }`}
+                      style={{ backgroundColor: c.value }}
+                    />
+                  </Tile>
+                );
+              })}
+            </div>
+            <ClearLink onClick={() => set({ colors: new Set() })} />
+          </>
+        )}
       </Dropdown>
 
       <Divider />
@@ -436,66 +445,70 @@ export function FilterControls({
         align="right"
         width="500px"
       >
-        <div className="flex items-center justify-between pb-3">
-          <Heading>People</Heading>
-          {/* Photos with any of the picked people, or all of them together. */}
-          <div className="flex rounded-md bg-black/40 p-0.5 text-[12px]">
-            {(
-              [
-                ["any", "At least One"],
-                ["all", "Everyone"],
-              ] as const
-            ).map(([k, l]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => set({ peopleMatch: k })}
-                className={`rounded px-2 py-0.5 ${
-                  f.peopleMatch === k
-                    ? "bg-[#303030] text-white"
-                    : "text-neutral-400 hover:text-neutral-200"
-                }`}
-              >
-                {l}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="grid grid-cols-6 gap-x-2 gap-y-3">
-          {PEOPLE.map((p, i) => {
-            const on = f.people.has(p.id);
-            return (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={on}
-                aria-label={p.name}
-                onClick={() => set({ people: toggleIn(f.people, p.id) })}
-                className="flex flex-col items-center gap-1"
-              >
-                <span
-                  className={`relative rounded-full ${
-                    on ? "ring-2 ring-[#3b5bff] ring-offset-2 ring-offset-[#222]" : ""
-                  }`}
-                >
-                  <Avatar tint={PERSON_TINTS[i % 4]} face={p.face} size={68} />
-                  {on && (
-                    <span className="absolute -bottom-0.5 -right-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#3b5bff] ring-2 ring-[#222]">
-                      <Check className="h-2.5 w-2.5 text-white" strokeWidth={3} />
+        {() => (
+          <>
+            <div className="flex items-center justify-between pb-3">
+              <Heading>People</Heading>
+              {/* Photos with any of the picked people, or all of them together. */}
+              <div className="flex rounded-md bg-black/40 p-0.5 text-[12px]">
+                {(
+                  [
+                    ["any", "At least One"],
+                    ["all", "Everyone"],
+                  ] as const
+                ).map(([k, l]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => set({ peopleMatch: k })}
+                    className={`rounded px-2 py-0.5 ${
+                      f.peopleMatch === k
+                        ? "bg-[#303030] text-white"
+                        : "text-neutral-400 hover:text-neutral-200"
+                    }`}
+                  >
+                    {l}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-6 gap-x-2 gap-y-3">
+              {PEOPLE.map((p, i) => {
+                const on = f.people.has(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    aria-pressed={on}
+                    aria-label={p.name}
+                    onClick={() => set({ people: toggleIn(f.people, p.id) })}
+                    className="flex flex-col items-center gap-1"
+                  >
+                    <span
+                      className={`relative rounded-full ${
+                        on ? "ring-2 ring-[#3b5bff] ring-offset-2 ring-offset-[#222]" : ""
+                      }`}
+                    >
+                      <Avatar tint={PERSON_TINTS[i % 4]} face={p.face} size={68} />
+                      {on && (
+                        <span className="absolute -bottom-0.5 -right-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#3b5bff] ring-2 ring-[#222]">
+                          <Check className="h-2.5 w-2.5 text-white" strokeWidth={3} />
+                        </span>
+                      )}
                     </span>
-                  )}
-                </span>
-                <span
-                  className={`text-[12px] tabular-nums ${on ? "font-medium text-white" : "text-neutral-500"}`}
-                >
-                  {/* Detected people: photos they're in; placeholders keep their mock count. */}
-                  {p.face ? count(`people:${p.id}`) : p.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <ClearLink onClick={() => set({ people: new Set() })} />
+                    <span
+                      className={`text-[12px] tabular-nums ${on ? "font-medium text-white" : "text-neutral-500"}`}
+                    >
+                      {/* Detected people: photos they're in; placeholders keep their mock count. */}
+                      {p.face ? count(`people:${p.id}`) : p.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <ClearLink onClick={() => set({ people: new Set() })} />
+          </>
+        )}
       </Dropdown>
 
       {cullComplete && showCullFilters && (
@@ -512,38 +525,42 @@ export function FilterControls({
             align="right"
             width="210px"
           >
-            {CULL_MENU.map((g) => {
-              const ids = g.children.map((c) => c.label);
-              const on = ids.filter((id) => f.cull.has(id)).length;
-              const state: Tri = on === 0 ? "off" : on === ids.length ? "on" : "mixed";
-              return (
-                <div key={g.label}>
-                  <CheckRow
-                    state={state}
-                    count={g.children.reduce((n, c) => n + count(`cull:${c.label}`), 0)}
-                    onClick={() => {
-                      const next = new Set(f.cull);
-                      ids.forEach((id) => (state === "on" ? next.delete(id) : next.add(id)));
-                      set({ cull: next });
-                    }}
-                  >
-                    {g.label}
-                  </CheckRow>
-                  {g.children.map((c) => (
-                    <CheckRow
-                      key={c.label}
-                      indent
-                      state={f.cull.has(c.label) ? "on" : "off"}
-                      count={count(`cull:${c.label}`)}
-                      onClick={() => set({ cull: toggleIn(f.cull, c.label) })}
-                    >
-                      {c.label}
-                    </CheckRow>
-                  ))}
-                </div>
-              );
-            })}
-            <ClearLink onClick={() => set({ cull: new Set() })} />
+            {() => (
+              <>
+                {CULL_MENU.map((g) => {
+                  const ids = g.children.map((c) => c.label);
+                  const on = ids.filter((id) => f.cull.has(id)).length;
+                  const state: Tri = on === 0 ? "off" : on === ids.length ? "on" : "mixed";
+                  return (
+                    <div key={g.label}>
+                      <CheckRow
+                        state={state}
+                        count={g.children.reduce((n, c) => n + count(`cull:${c.label}`), 0)}
+                        onClick={() => {
+                          const next = new Set(f.cull);
+                          ids.forEach((id) => (state === "on" ? next.delete(id) : next.add(id)));
+                          set({ cull: next });
+                        }}
+                      >
+                        {g.label}
+                      </CheckRow>
+                      {g.children.map((c) => (
+                        <CheckRow
+                          key={c.label}
+                          indent
+                          state={f.cull.has(c.label) ? "on" : "off"}
+                          count={count(`cull:${c.label}`)}
+                          onClick={() => set({ cull: toggleIn(f.cull, c.label) })}
+                        >
+                          {c.label}
+                        </CheckRow>
+                      ))}
+                    </div>
+                  );
+                })}
+                <ClearLink onClick={() => set({ cull: new Set() })} />
+              </>
+            )}
           </Dropdown>
         </>
       )}
@@ -561,8 +578,12 @@ export function FilterControls({
         align="right"
         width="150px"
       >
-        {sectionList("edit", EDIT_STATUS_SECTIONS, f.edit, (edit) => set({ edit }))}
-        <ClearLink onClick={() => set({ edit: new Set() })} />
+        {() => (
+          <>
+            {sectionList("edit", EDIT_STATUS_SECTIONS, f.edit, (edit) => set({ edit }))}
+            <ClearLink onClick={() => set({ edit: new Set() })} />
+          </>
+        )}
       </Dropdown>
 
       <Divider />
@@ -578,18 +599,22 @@ export function FilterControls({
         align="right"
         width="460px"
       >
-        <div className="grid grid-cols-2 gap-x-6">
-          {MORE_TOP.map((col, i) => (
-            <div key={i}>{sectionList("more", col, f.more, (more) => set({ more }))}</div>
-          ))}
-        </div>
-        <div className="-mx-3 my-3 h-px shrink-0 bg-white/10" />
-        <div className="grid grid-cols-2 gap-x-6">
-          {MORE_CAMERA.map((col, i) => (
-            <div key={i}>{sectionList("more", col, f.more, (more) => set({ more }))}</div>
-          ))}
-        </div>
-        <ClearLink onClick={() => set({ more: new Set() })} />
+        {() => (
+          <>
+            <div className="grid grid-cols-2 gap-x-6">
+              {MORE_TOP.map((col, i) => (
+                <div key={i}>{sectionList("more", col, f.more, (more) => set({ more }))}</div>
+              ))}
+            </div>
+            <div className="-mx-3 my-3 h-px shrink-0 bg-white/10" />
+            <div className="grid grid-cols-2 gap-x-6">
+              {MORE_CAMERA.map((col, i) => (
+                <div key={i}>{sectionList("more", col, f.more, (more) => set({ more }))}</div>
+              ))}
+            </div>
+            <ClearLink onClick={() => set({ more: new Set() })} />
+          </>
+        )}
       </Dropdown>
     </div>
   );

@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EditedThumbsSync } from "@/components/aftershoot/loupe/edited-thumbs";
 
 import { BottomBar } from "@/components/aftershoot/BottomBar";
 import { CanvasGrid, zoomToCols } from "@/components/aftershoot/CanvasGrid";
@@ -720,14 +721,14 @@ function Workspace({
   const pasteEditsTo = (ids: number[]) => {
     const clip = getCopiedEdits();
     if (!clip) return;
-    const targets = [...new Set(ids.map(imageOf))].filter((i) => i !== clip.image);
+    const targets = [...new Set(ids)].filter((i) => i !== clip.image);
     if (targets.length === 0) return;
     const effects = syncEffects(history, clip.image, targets, syncMatcher(clip.settings));
     if (effects.length > 0)
       history.record({
         kind: "change",
         op: "Paste",
-        value: `Settings from ${imageName(clip.image)}`,
+        value: `Settings from ${imageName(imageOf(clip.image))}`,
         view: viewMode,
         tool: "edit",
         images: targets,
@@ -766,7 +767,7 @@ function Workspace({
       setSelectedGridTile(imageOf(id));
     },
     rotate: (ids, dir) => showToast(`Rotated ${photos(ids)} ${dir}`),
-    copyEdits: (id) => copyEditsFrom(imageOf(id)),
+    copyEdits: (id) => copyEditsFrom(id),
     pasteEdits: pasteEditsTo,
     exportTo: (ids, target) => showToast(`Exporting ${photos(ids)} to ${target}`),
     reveal: () => showToast("Revealed in Finder"),
@@ -775,6 +776,18 @@ function Workspace({
     reportIssue: () => showToast(`Report AI issues · ${menuTab}`),
     remove: (ids) => showToast(`Delete ${photos(ids)}`),
   };
+  // One stable object for the context, reading the latest values on access:
+  // otherwise every render (each slider tick) re-renders every photo's
+  // right-click menu — ~600 of them in the filmstrip.
+  const photoMenuRef = useRef(photoMenu);
+  photoMenuRef.current = photoMenu;
+  const stablePhotoMenu = useMemo(
+    () =>
+      new Proxy({} as PhotoMenuApi, {
+        get: (_, k) => photoMenuRef.current[k as keyof PhotoMenuApi],
+      }),
+    [],
+  );
 
   // What the grid, filmstrip and duplicates strip show. Duplicates only
   // stack in Culling while Cull Filters are on (a stack shows if any of its
@@ -808,9 +821,11 @@ function Workspace({
   useEffect(() => reselectRef.current(), [filters]);
 
   return (
-    <PhotoMenuContext.Provider value={photoMenu}>
+    <PhotoMenuContext.Provider value={stablePhotoMenu}>
       <PhotoFilterContext.Provider value={photoFilter}>
         <AlbumHistoryContext.Provider value={history}>
+          {/* Renders edited thumbnails (filmstrip / grid / duplicates) for real. */}
+          <EditedThumbsSync />
           <SpeedEditContext.Provider value={speedEdit.target}>
             <div className="flex h-screen flex-col bg-[#1a1a1a] text-neutral-300 font-sans select-none text-[13px]">
               {actionStatuses.cull === "complete" && <FaceDetectionRunner />}

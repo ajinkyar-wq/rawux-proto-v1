@@ -1,4 +1,7 @@
-import { cropAspect, type CropRect } from "./crop-config";
+import { useLayoutEffect, useRef } from "react";
+import { cropAspect, hasOrient, orientInnerStyle, photoAspect, type CropRect } from "./crop-config";
+import { imageOf } from "../duplicates";
+import { useEditedThumb } from "./edited-thumbs";
 import { EditWashes, type EditLook } from "./edit-preview";
 
 // Shows only the cropped part of a 3:2 photo, filling its box. The box must
@@ -10,31 +13,72 @@ export function CroppedPhoto({
   className = "",
   style,
   look,
+  image,
+  photoId,
 }: {
   src: string;
   crop: CropRect;
   className?: string;
   style?: React.CSSProperties;
-  /** Live edit preview (see edit-preview). */
+  /** Live edit preview (see edit-preview) — the CSS stand-in until the real render is ready. */
   look?: EditLook | null;
+  /** Album image (+ photo id, for its masks): renders the edits for real (WebGL). */
+  image?: number;
+  photoId?: number | string;
 }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const edited = useEditedThumb(image, photoId, src, boxRef);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Paint the GPU render straight into the canvas (no encode / decode).
+  useLayoutEffect(() => {
+    const cv = canvasRef.current;
+    if (!cv || !edited) return;
+    if (cv.width !== edited.width) cv.width = edited.width;
+    if (cv.height !== edited.height) cv.height = edited.height;
+    cv.getContext("2d")?.drawImage(edited, 0, 0);
+    // Re-paint when the canvas is remounted (turning on / off Rotate / Flip).
+  }, [edited, hasOrient(crop.o)]);
+  const place: React.CSSProperties = {
+    width: `${(100 / crop.w) * 100}%`,
+    height: `${(100 / crop.h) * 100}%`,
+    left: `${(-crop.x / crop.w) * 100}%`,
+    top: `${(-crop.y / crop.h) * 100}%`,
+  };
+  const filter = edited ? undefined : look?.filter;
+  if (hasOrient(crop.o)) {
+    // Rotate 90° / Flip: the oriented photo is placed by the crop, and the
+    // photo as shot is turned / flipped inside it.
+    return (
+      <div ref={boxRef} className={`relative overflow-hidden ${className}`} style={style}>
+        <div className="absolute" style={place}>
+          <div style={orientInnerStyle(crop.o, photoAspect(imageOf(image ?? 0)))}>
+            <img
+              src={src}
+              alt=""
+              draggable={false}
+              loading="lazy"
+              className="absolute inset-0 h-full w-full max-w-none"
+              style={{ filter }}
+            />
+            {edited && <canvas ref={canvasRef} aria-hidden className="absolute inset-0 h-full w-full max-w-none" />}
+          </div>
+        </div>
+        {!edited && <EditWashes look={look} />}
+      </div>
+    );
+  }
   return (
-    <div className={`relative overflow-hidden ${className}`} style={style}>
+    <div ref={boxRef} className={`relative overflow-hidden ${className}`} style={style}>
       <img
         src={src}
         alt=""
         draggable={false}
         loading="lazy"
         className="absolute max-w-none"
-        style={{
-          width: `${(100 / crop.w) * 100}%`,
-          height: `${(100 / crop.h) * 100}%`,
-          left: `${(-crop.x / crop.w) * 100}%`,
-          top: `${(-crop.y / crop.h) * 100}%`,
-          filter: look?.filter,
-        }}
+        style={{ ...place, filter }}
       />
-      <EditWashes look={look} />
+      {!edited && <EditWashes look={look} />}
+      {edited && <canvas ref={canvasRef} aria-hidden className="absolute max-w-none" style={place} />}
     </div>
   );
 }
@@ -48,11 +92,13 @@ export function FittedCroppedPhoto({
   className = "",
   frameClassName = "",
   image,
+  photoId,
   look,
 }: {
   src: string;
   crop: CropRect;
   look?: EditLook | null;
+  photoId?: number | string;
   /** The outer 3:2 box. */
   className?: string;
   /** The fitted photo frame (rounding etc.). */
@@ -68,7 +114,15 @@ export function FittedCroppedPhoto({
       : { width: `${(a / BOX) * 100}%`, height: "100%" };
   return (
     <div className={`flex aspect-[3/2] w-full items-center justify-center ${className}`}>
-      <CroppedPhoto src={src} crop={crop} className={frameClassName} style={size} look={look} />
+      <CroppedPhoto
+        src={src}
+        crop={crop}
+        className={frameClassName}
+        style={size}
+        look={look}
+        image={image}
+        photoId={photoId}
+      />
     </div>
   );
 }

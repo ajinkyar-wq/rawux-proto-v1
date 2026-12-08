@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EditWashes, type EditLook } from "./edit-preview";
 import { photoUrl } from "../cull-data";
 import { FaceBoxOverlay } from "../FaceBoxOverlay";
-import type { CropRect } from "./crop-config";
+import { fromOriented, orientInnerStyle, toOriented, type CropRect } from "./crop-config";
 import { MAX_ZOOM } from "../zoom-prefs";
 
 // Loupe canvas. `zoom` (0-100) scales the image from fit (1x) up to 3x.
@@ -27,6 +27,8 @@ export function LoupeImage({
   cropBox,
   crop,
   overlay,
+  photoLayer,
+  photoGL,
   canvasOverlay,
   zoom = 0,
   actualZoom = null,
@@ -56,6 +58,10 @@ export function LoupeImage({
   /** Applied crop, in % of the photo. Omit to show the full photo. */
   crop?: CropRect;
   overlay?: React.ReactNode;
+  /** Rendered inside the photo's own box (follows crop / rotation), e.g. masks. */
+  photoLayer?: React.ReactNode;
+  /** The edited photo rendered by WebGL, drawn over the plain <img> (its fallback). */
+  photoGL?: React.ReactNode;
   /** Rendered over the canvas area (not the photo) — unaffected by zoom. */
   canvasOverlay?: React.ReactNode;
   zoom?: number;
@@ -104,9 +110,18 @@ export function LoupeImage({
     return () => ro.disconnect();
   }, []);
 
+  // Rotate 90° / Flip (Crop panel) travel with the crop: the frame takes the
+  // photo's turned shape and the photo is drawn turned / flipped inside it.
+  const orient = (crop ?? cropBox)?.o;
+  const turned = !!orient && orient.q % 2 === 1;
+  const oAspect = turned ? 1 / aspect : aspect;
+  const oNaturalW = turned ? naturalW / aspect : naturalW;
+  const orientRef = useRef(orient);
+  orientRef.current = orient;
+
   // Largest frame with the (cropped) photo's aspect that fits the canvas.
-  const frameAspect = crop ? (crop.w / crop.h) * aspect : aspect;
-  const frameNaturalW = crop ? (naturalW * crop.w) / 100 : naturalW;
+  const frameAspect = crop ? (crop.w / crop.h) * oAspect : oAspect;
+  const frameNaturalW = crop ? (oNaturalW * crop.w) / 100 : oNaturalW;
   const fitW = Math.min(box.w, box.h * frameAspect);
   const fitH = fitW / frameAspect;
   const fitPercent = frameNaturalW > 0 ? (fitW / frameNaturalW) * 100 : 100;
@@ -124,9 +139,10 @@ export function LoupeImage({
     const lim = (f: number) => ((scale - 1) * f) / 2;
     const c = (v: number, l: number) => Math.max(-l, Math.min(l, v));
     if (!focus) return { x: c(userPan.x, limX), y: c(userPan.y, limY) };
-    // Photo fractions → fractions of the (possibly cropped) frame.
-    const fx = crop ? (focus.x - crop.x / 100) / (crop.w / 100) : focus.x;
-    const fy = crop ? (focus.y - crop.y / 100) / (crop.h / 100) : focus.y;
+    // Photo fractions → the oriented photo → fractions of the (possibly cropped) frame.
+    const of = toOriented(focus, orient);
+    const fx = crop ? (of.x - crop.x / 100) / (crop.w / 100) : of.x;
+    const fy = crop ? (of.y - crop.y / 100) / (crop.h / 100) : of.y;
     return {
       x: c(c(-(fx - 0.5) * fitW * scale, lim(fitW)) + userPan.x, limX),
       y: c(c(-(fy - 0.5) * fitH * scale, lim(fitH)) + userPan.y, limY),
@@ -408,9 +424,15 @@ export function LoupeImage({
           const k = Math.min(bx.w / w, bx.h / h);
           const L = live.current;
           const clamp = (v: number) => Math.max(0, Math.min(1, v));
+          const pt = fromOriented(
+            {
+              x: cr ? cr.x / 100 + clamp(fx) * (cr.w / 100) : clamp(fx),
+              y: cr ? cr.y / 100 + clamp(fy) * (cr.h / 100) : clamp(fy),
+            },
+            orientRef.current,
+          );
           cb({
-            x: cr ? cr.x / 100 + clamp(fx) * (cr.w / 100) : clamp(fx),
-            y: cr ? cr.y / 100 + clamp(fy) * (cr.h / 100) : clamp(fy),
+            ...pt,
             percent: Math.min(MAX_ZOOM, Math.max(L.fitPercent, L.currentPercent * k)),
           });
         }
@@ -483,10 +505,15 @@ export function LoupeImage({
                 const r = e.currentTarget.getBoundingClientRect();
                 const fx = (e.clientX - r.left) / r.width;
                 const fy = (e.clientY - r.top) / r.height;
-                onPointClick({
-                  x: crop ? crop.x / 100 + fx * (crop.w / 100) : fx,
-                  y: crop ? crop.y / 100 + fy * (crop.h / 100) : fy,
-                });
+                onPointClick(
+                  fromOriented(
+                    {
+                      x: crop ? crop.x / 100 + fx * (crop.w / 100) : fx,
+                      y: crop ? crop.y / 100 + fy * (crop.h / 100) : fy,
+                    },
+                    orient,
+                  ),
+                );
               }
             : undefined
         }
@@ -528,6 +555,13 @@ export function LoupeImage({
               : null),
           }}
         >
+          {/* The photo as shot, turned / flipped to fill the oriented box.
+              data-orient lets layers inside map the pointer back. */}
+          <div
+            className="absolute inset-0"
+            style={orientInnerStyle(orient, aspect)}
+            data-orient={orient ? `${orient.q},${orient.fh ? 1 : 0},${orient.fv ? 1 : 0}` : undefined}
+          >
           <img
             src={photoUrl(image, 1600)}
             alt=""
@@ -544,7 +578,10 @@ export function LoupeImage({
             style={{ filter: look?.filter }}
           />
           <EditWashes look={look} />
+          {photoGL}
           <FaceBoxOverlay image={image} onPick={onPickFace} scale={scale * (crop ? 1 : 1)} />
+          {photoLayer}
+          </div>
         </div>
         {overlay}
       </div>

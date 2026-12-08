@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CaretDown } from "@phosphor-icons/react";
 import { sliderKey, useAlbumHistoryContext } from "../history/album-history";
+import { HIST_BINS, useHistogram } from "./histogram-store";
 import { metaFor } from "./image-meta";
 
 // Histogram at the top of every loupe editing panel — built to the Figma
@@ -19,7 +20,7 @@ import { metaFor } from "./image-meta";
 
 const W = 316;
 const H = 104;
-const N = 160;
+const N = HIST_BINS;
 
 // Collapsed state survives switching tools and images.
 let savedOpen = true;
@@ -84,7 +85,7 @@ function channel(image: number, chn: 0 | 1 | 2, shift: number): number[] {
 
 const toPath = (ys: number[], max: number, close: boolean) => {
   const pts = ys.map(
-    (y, i) => `${((i / (N - 1)) * W).toFixed(1)},${(H - (y / max) * H * 0.9).toFixed(1)}`,
+    (y, i) => `${((i / (N - 1)) * W).toFixed(1)},${(H - Math.min(y / max, 1.1) * H * 0.9).toFixed(1)}`,
   );
   return close ? `M0,${H} L${pts.join(" L")} L${W},${H} Z` : `M${pts.join(" L")}`;
 };
@@ -103,11 +104,17 @@ export function Histogram({ image }: { image: number }) {
   const exposure = history?.getValue(image, sliderKey("edit", "Light", "Exposure")) ?? 50;
   const shift = ((exposure - 50) / 50) * 12;
 
-  const red = channel(image, 0, shift);
-  const green = channel(image, 1, shift);
-  const blue = channel(image, 2, shift);
+  // The real histogram of the rendered photo (WebGL); the generated curves
+  // are only a stand-in until it arrives or if WebGL isn't available.
+  const real = useHistogram(image);
+  const red = real ? Array.from(real.r) : channel(image, 0, shift);
+  const green = real ? Array.from(real.g) : channel(image, 1, shift);
+  const blue = real ? Array.from(real.b) : channel(image, 2, shift);
   const lum = red.map((v, i) => Math.min(v, green[i], blue[i]));
-  const max = Math.max(...red, ...green, ...blue, 0.01);
+  // Scale to the body, not the clipped extremes, so a black/white spike
+  // doesn't flatten everything else (it just runs off the top).
+  const body = (a: number[]) => (real ? a.slice(2, -2) : a);
+  const max = Math.max(...body(red), ...body(green), ...body(blue), 0.01);
   const m = metaFor(image);
 
   return (

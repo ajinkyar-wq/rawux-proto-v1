@@ -146,10 +146,11 @@ export function CanvasGrid({
                   fitted inside it (portrait crops narrow, wide crops short). */}
                   <FittedCroppedPhoto
                     src={photoUrl(id, 480)}
-                    crop={cropOf(history, image)}
-                    look={editLookOf(history, image)}
+                    crop={cropOf(history, id)}
+                    look={editLookOf(history, id)}
                     frameClassName="bg-[#2a2a2a]"
                     image={image}
+                    photoId={id}
                   />
 
                   {/* Status footer: rating chip (clickable stars) + flag */}

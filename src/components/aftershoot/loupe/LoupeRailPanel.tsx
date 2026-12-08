@@ -59,11 +59,14 @@ export type LoupeAIState = {
 export function LoupeRailPanel({
   activeRail,
   selectedIndex = 0,
+  editImage,
   ai,
   faces,
   selection,
 }: {
   activeRail: LoupeRailKey;
+  /** The photo whose edits the panel shows (each duplicate has its own); defaults to the image. */
+  editImage?: number;
   // Drives the Key Faces grid / AI Actions panel inside this slot.
   selectedIndex?: number;
   /** Filmstrip multi-selection: Sync copies to it, Reset clears all of it. */
@@ -98,7 +101,7 @@ export function LoupeRailPanel({
               <SliderHistoryContext.Provider
                 value={
                   HISTORY_TOOLS.includes(activeRail as Tool)
-                    ? { image: selectedIndex, tool: activeRail as Tool }
+                    ? { image: editImage ?? selectedIndex, tool: activeRail as Tool }
                     : null
                 }
               >
@@ -106,11 +109,12 @@ export function LoupeRailPanel({
                 {/* Histogram heads the editing tools only (Edit, Crop, Masking) —
                     not the retouching ones. */}
                 {EDITING_RAILS.includes(activeRail) && !RETOUCH_RAILS.includes(activeRail) && (
-                  <Histogram image={selectedIndex ?? 0} />
+                  <Histogram image={editImage ?? selectedIndex ?? 0} />
                 )}
                 <LoupeRailPanelBody
                   activeRail={activeRail}
                   selectedIndex={selectedIndex}
+                  editImage={editImage ?? selectedIndex}
                   ai={ai}
                   faces={faces}
                 />
@@ -121,8 +125,9 @@ export function LoupeRailPanel({
             {EDITING_RAILS.includes(activeRail) && (
               <EditingPanelFooter
                 tool={activeRail as Tool}
-                image={selectedIndex}
-                selection={selection ?? new Set([selectedIndex])}
+                image={editImage ?? selectedIndex}
+                // One photo: the duplicate being edited; a multi-selection: those photos.
+                selection={selection && selection.size > 1 ? selection : new Set([editImage ?? selectedIndex])}
               />
             )}
           </div>
@@ -135,11 +140,13 @@ export function LoupeRailPanel({
 function LoupeRailPanelBody({
   activeRail,
   selectedIndex,
+  editImage,
   ai,
   faces,
 }: {
   activeRail: LoupeRailKey;
   selectedIndex: number;
+  editImage: number;
   ai: LoupeAIState;
   faces?: FaceControls;
 }) {
@@ -172,7 +179,7 @@ function LoupeRailPanelBody({
         </div>
       );
     case "history":
-      return <ImageHistoryPanel image={selectedIndex} />;
+      return <ImageHistoryPanel image={editImage} />;
     default:
       return null;
   }

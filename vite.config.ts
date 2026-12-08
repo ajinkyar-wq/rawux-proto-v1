@@ -5,10 +5,41 @@
 //     error logger plugins, and sandbox detection (port/host/strictPort).
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import fs from "node:fs";
+import path from "node:path";
+
+// Dev-only: the masking panel saves each photo's AI masks (Subject / People /
+// Background) to public/ai-masks/<file>.json, so they're computed once ever.
+const aiMaskStore = {
+  name: "ai-mask-store",
+  configureServer(server: { middlewares: { use: (fn: (req: any, res: any, next: () => void) => void) => void } }) {
+    // Cross-origin isolation: lets the ONNX runtime use every CPU core
+    // (SharedArrayBuffer threads) for the AI masks. "credentialless" keeps
+    // cross-origin images (imported albums) loading without CORP headers.
+    server.middlewares.use((_req, res, next) => {
+      res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+      res.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
+      next();
+    });
+    server.middlewares.use((req, res, next) => {
+      const m = /^\/__ai-masks\/([A-Za-z0-9_-]+)$/.exec(req.url ?? "");
+      if (!m || req.method !== "POST") return next();
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const dir = path.resolve("public/ai-masks");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, `${m[1]}.json`), Buffer.concat(chunks));
+        res.statusCode = 204;
+        res.end();
+      });
+    });
+  },
+};
 
 export default defineConfig({
   // faceWorker is an ES module worker (it uses fetch+eval to load the UMD ONNX runtime).
-  vite: { worker: { format: "es" } },
+  vite: { worker: { format: "es" }, plugins: [aiMaskStore] },
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
@@ -19,6 +50,17 @@ export default defineConfig({
   // Build Output API auto-detection — we override that so Nitro emits to `.vercel/output/`.
   nitro: {
     preset: "vercel",
+    // Same cross-origin isolation as the dev server (see aiMaskStore), so the
+    // deployed app's AI masks also run on every CPU core. Nitro writes these
+    // into Vercel's Build Output routes.
+    routeRules: {
+      "/**": {
+        headers: {
+          "Cross-Origin-Opener-Policy": "same-origin",
+          "Cross-Origin-Embedder-Policy": "credentialless",
+        },
+      },
+    },
     output: {
       dir: ".vercel/output",
       serverDir: ".vercel/output/functions/__server.func",

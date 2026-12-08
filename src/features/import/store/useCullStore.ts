@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { buildMockAlbums } from '../data/mockAlbums'
+import { setSampleSet } from '@/components/aftershoot/cull-data'
 import type { Album } from '../types'
 
 // The Home and import screens come from aftershoot-web-prototype, where this store also ran that
@@ -69,7 +70,10 @@ export const useCullStore = create<CullState>((set) => ({
 
 	setAlbumName: (name) => set({ albumName: name }),
 	setActiveSection: (section) => set({ activeSection: section }),
-	openAlbum: (name, section) => set((s) => ({ screen: 'album', albumName: name, activeSection: section, isAlbumNew: s.newAlbumNames.has(name), isAlbumTethered: s.tetheredAlbumNames.has(name), albumSession: s.albumSession + 1 })),
+	openAlbum: (name, section) => set((s) => {
+		setSampleSet(s.albums.find((a) => a.name === name)?.sampleSet ?? 0)
+		return { screen: 'album', albumName: name, activeSection: section, isAlbumNew: s.newAlbumNames.has(name), isAlbumTethered: s.tetheredAlbumNames.has(name), albumSession: s.albumSession + 1 }
+	}),
 	startTethered: (name) => {
 		const s = useCullStore.getState()
 		if (!s.albums.some((a) => a.name === name)) s.addAlbum({ id: `album-${Date.now()}`, name, photoCount: 1, coverUrl: null, action: 'edit' })
@@ -87,7 +91,7 @@ export const useCullStore = create<CullState>((set) => ({
 			if (album.photoCount <= 0) return {}
 			const existing = s.albums.find((a) => a.name === album.name)
 			if (!existing) return { albums: [album, ...s.albums], newAlbumNames: new Set([...s.newAlbumNames, album.name]) }
-			return { albums: s.albums.map((a) => (a === existing ? { ...a, photoCount: a.photoCount + album.photoCount, coverUrl: a.coverUrl ?? album.coverUrl } : a)) }
+			return { albums: s.albums.map((a) => (a === existing ? { ...a, photoCount: a.photoCount + album.photoCount, coverUrl: a.coverUrl ?? album.coverUrl, sampleSet: a.sampleSet ?? album.sampleSet } : a)) }
 		}),
 	dismissToast: () => {
 		clearTimeout(toastTimer)

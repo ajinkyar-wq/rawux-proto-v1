@@ -19,6 +19,9 @@ import { useWbPickerActive, wbPicker } from "./wb-picker";
 import { BrushToolbar } from "./BrushToolbar";
 import { BrushCanvas, useBrush } from "./BrushLayer";
 import { useActiveMask } from "./mask-selection";
+import { MaskLayer } from "./MaskLayer";
+import { EditedPhotoGL } from "./PhotoGL";
+import { photoUrl } from "../cull-data";
 import { ImageInfoCard } from "./ImageInfoCard";
 import { faceCount, faceZoomPercent, facePos, takePendingFace } from "../faces";
 import type { FaceControls } from "../panels/KeyFacesGrid";
@@ -203,6 +206,8 @@ export function LoupeView({
   const selectedIndexRef = useRef(selectedIndex);
   selectedIndexRef.current = selectedIndex;
   const [showAfter, setShowAfter] = useState(true);
+  // WebGL photo renderer: null = not known yet, false = unavailable (CSS fallback).
+  const [glOk, setGlOk] = useState<boolean | null>(null);
   // Crops live in the album history (per image, revert on Undo).
   const history = useAlbumHistoryContext();
   const wbPicking = useWbPickerActive();
@@ -280,11 +285,11 @@ export function LoupeView({
   // The brush paints in Object Removal, and in Masking while the Brush Mask or
   // Subject Mask (to refine it) is the active entry in the Masks list.
   const activeMask = useActiveMask();
-  const brushActive =
-    activeRail === "patch" ||
-    (activeRail === "mask" && (activeMask === "brush" || activeMask === "subject"));
+  // Masking has its own layer (MaskLayer); the shared brush is Object Removal's.
+  const brushActive = activeRail === "patch";
+  // Masking owns the pointer / Space / Esc like a brush tool does.
   const brushActiveRef = useRef(brushActive);
-  brushActiveRef.current = brushActive;
+  brushActiveRef.current = brushActive || activeRail === "mask";
   // Strokes are per image and per tool.
   useEffect(() => {
     clearBrush();
@@ -500,13 +505,36 @@ export function LoupeView({
               crop={
                 activeRail === "crop" || !showAfter
                   ? undefined
-                  : effectiveCropOf(history, selectedIndex)
+                  : effectiveCropOf(history, photoId)
               }
-              cropBox={activeRail === "crop" ? effectiveCropOf(history, selectedIndex) : undefined}
+              cropBox={activeRail === "crop" ? effectiveCropOf(history, photoId) : undefined}
               // Straightening (Crop panel; 0–100 slider, centre = 0°, ±45°).
-              rotation={showAfter ? straightenOf(history, selectedIndex) : 0}
-              // Live edit preview — the Before view shows the original.
-              look={showAfter ? editLookOf(history, selectedIndex) : null}
+              rotation={showAfter ? straightenOf(history, photoId) : 0}
+              // Live edit preview — WebGL renders every slider and mask for real;
+              // the CSS look is only the fallback when WebGL isn't available.
+              look={showAfter && !glOk ? editLookOf(history, photoId) : null}
+              photoGL={
+                glOk !== false ? (
+                  <EditedPhotoGL
+                    image={photoId}
+                    photoKey={photoId}
+                    src={photoUrl(selectedIndex, 1600)}
+                    showAfter={showAfter}
+                    onStatus={setGlOk}
+                  />
+                ) : undefined
+              }
+              photoLayer={
+                <MaskLayer
+                  photoKey={photoId}
+                  historyImage={photoId}
+                  src={photoUrl(selectedIndex, 1600)}
+                  baseFilter={showAfter && !glOk ? editLookOf(history, photoId)?.filter : undefined}
+                  interactive={activeRail === "mask"}
+                  // WebGL applies the masks' adjustments itself.
+                  showEffects={showAfter && !glOk}
+                />
+              }
               actualZoom={actualZoom}
               focus={faceFocus}
               onPointClick={
@@ -545,7 +573,7 @@ export function LoupeView({
               }
               overlay={
                 activeRail === "crop" ? (
-                  <SliderHistoryContext.Provider value={{ image: selectedIndex, tool: "crop" }}>
+                  <SliderHistoryContext.Provider value={{ image: photoId, tool: "crop" }}>
                     <SliderScopeContext.Provider value="Crop">
                       <CropOverlay />
                     </SliderScopeContext.Provider>
@@ -651,6 +679,7 @@ export function LoupeView({
           <LoupeRailPanel
             activeRail={activeRail}
             selectedIndex={selectedIndex}
+            editImage={photoId}
             ai={ai}
             faces={faceControls}
             selection={selection}

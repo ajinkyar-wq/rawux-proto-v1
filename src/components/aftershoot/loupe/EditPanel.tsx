@@ -499,15 +499,24 @@ function ColorMixer() {
           );
         })}
       </div>
-      <SliderScopeContext.Provider
-        value={`Color Mixer · ${tab.charAt(0)}${tab.slice(1).toLowerCase()}`}
-      >
-        <div className="flex flex-col gap-3">
-          {MIXER_COLORS.map((c) => (
-            <MixerRow key={c.label} label={c.label} gradient={c.gradient} />
-          ))}
+      {/* ALL shows the three channels' sliders together — the very same values
+          as the Hue / Saturation / Luminance tabs, not a separate set. */}
+      {(tab === "ALL" ? (["HUE", "SATURATION", "LUMINANCE"] as const) : [tab]).map((ch) => (
+        <div key={ch} className="flex flex-col gap-3">
+          {tab === "ALL" && (
+            <span className="text-[10px] font-semibold tracking-wider text-neutral-500">{ch}</span>
+          )}
+          <SliderScopeContext.Provider
+            value={`Color Mixer · ${ch.charAt(0)}${ch.slice(1).toLowerCase()}`}
+          >
+            <div className="flex flex-col gap-3">
+              {MIXER_COLORS.map((c) => (
+                <MixerRow key={c.label} label={c.label} gradient={c.gradient} />
+              ))}
+            </div>
+          </SliderScopeContext.Provider>
         </div>
-      </SliderScopeContext.Provider>
+      ))}
     </div>
   );
 }

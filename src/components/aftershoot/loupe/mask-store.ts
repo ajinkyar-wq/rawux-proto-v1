@@ -1,0 +1,1382 @@
+import { useSyncExternalStore } from "react";
+import {
+  analyzePhoto,
+  cachedAnalysis,
+  idbGet,
+  idbSet,
+  photoFileKey,
+  segmentObject,
+  type AiMaskOut,
+  type AnalyzeResult,
+} from "./ai-masks";
+import { LANDSCAPE_PARTS, PERSON_PARTS, type LandKey, type PartKey } from "./person-parts";
+
+// Lightroom-style masking model for the prototype.
+//
+// A photo has a list of Masks. Each mask is built from Components (Subject,
+// Sky, Brush, Linear/Radial Gradient, …) combined with Add / Subtract /
+// Intersect, can be inverted / hidden, and carries its own local adjustments.
+//
+// "AI" detections are dummy shapes generated deterministically per photo the
+// first time they're asked for (with a fake "Detecting…" delay), then cached in
+// localStorage forever. Masks themselves are persisted in localStorage too.
+
+/* ------------------------------------------------------------------ types */
+
+export type Mode = "add" | "subtract" | "intersect";
+export type ToolKind =
+  | "subject"
+  | "sky"
+  | "background"
+  | "people"
+  | "landscape"
+  | "object"
+  | "brush"
+  | "linear"
+  | "radial"
+  | "color"
+  | "luminance"
+  | "depth";
+export type P = [number, number];
+export type Stroke = { pts: P[]; size: number; feather: number; flow: number; erase: boolean };
+export type Shape =
+  | { t: "blobs"; blobs: P[][]; feather: number }
+  | { t: "linear"; x1: number; y1: number; x2: number; y2: number }
+  | { t: "radial"; cx: number; cy: number; rx: number; ry: number; rot: number; feather: number }
+  | { t: "brush"; strokes: Stroke[] }
+  /** Real AI mask (greyscale image), looked up by ref — see AI masks below. */
+  | { t: "raster"; ref: string };
+export type Component = {
+  id: string;
+  kind: ToolKind;
+  label: string;
+  mode: Mode;
+  invert: boolean;
+  shape: Shape;
+  /** Range masks: 0–100 refine (grows / shrinks the selection). */
+  refine?: number;
+  /** Select Object: 0–100 softens the edge. */
+  feather?: number;
+  /** Select Object: −100…100 shrinks / grows the selection's edge. */
+  edge?: number;
+};
+
+export const ADJ_KEYS = [
+  "temp",
+  "tint",
+  "exposure",
+  "contrast",
+  "highlights",
+  "shadows",
+  "whites",
+  "blacks",
+  "hue",
+  "saturation",
+  "texture",
+  "clarity",
+  "dehaze",
+  "sharpness",
+  "noise",
+  "moire",
+  "defringe",
+] as const;
+export type AdjKey = (typeof ADJ_KEYS)[number];
+
+export type Mask = {
+  id: string;
+  name: string;
+  components: Component[];
+  hidden: boolean;
+  inverted: boolean;
+  /** 0–200, 100 = as set (Lightroom's mask Amount). */
+  amount: number;
+  adj: Partial<Record<AdjKey, number>>;
+  /** Colour tint swatch (null = none). */
+  tintColor: string | null;
+};
+
+type PhotoMasks = { masks: Mask[]; seq: number };
+
+export type PersonPart = { key: PartKey; label: string; ref: string };
+export type Person = {
+  id: string;
+  name: string;
+  ref: string;
+  box: [number, number, number, number];
+  /** Lightroom's finer parts (face skin, hair, clothes…) that were found. */
+  parts: PersonPart[];
+};
+
+export type OverlayMode = "color" | "colorBW" | "imageBlack" | "imageWhite" | "whiteBlack";
+export const OVERLAY_MODES: { id: OverlayMode; label: string }[] = [
+  { id: "color", label: "Color Overlay" },
+  { id: "colorBW", label: "Color Overlay on B&W" },
+  { id: "imageBlack", label: "Image on Black" },
+  { id: "imageWhite", label: "Image on White" },
+  { id: "whiteBlack", label: "White on Black" },
+];
+
+export type ActiveTool = { kind: ToolKind; mode: Mode; target: "new" | string } | null;
+
+export type UiState = {
+  photo: string;
+  /** URL of the current photo file (AI masks are computed from it). */
+  src: string;
+  aspect: number; // width / height of the photo box
+  selMask: string | null;
+  selComp: string | null;
+  hoverMask: string | null;
+  tool: ActiveTool;
+  busy: string | null;
+  /** Non-blocking status while the photo's AI masks are still coming in. */
+  analyzing: string | null;
+  overlay: {
+    show: boolean;
+    auto: boolean;
+    mode: OverlayMode;
+    color: string;
+    opacity: number;
+  };
+  pins: boolean;
+  brush: { size: number; feather: number; flow: number; erase: boolean; autoMask: boolean };
+  peoplePicker: boolean;
+  /** Picked keys: "p0" = entire Person 1, "p0:hair" = a part of Person 1. */
+  peopleSel: string[];
+  /** Picker limited to one person (from its tile), or all people. */
+  peopleOnly: string | null;
+  /** One mask per picked item instead of one combined mask. */
+  peopleSeparate: boolean;
+  /** Landscape picker (Add / Subtract → Landscape). */
+  landPicker: boolean;
+  landSel: LandKey[];
+  /** Select Object: drag a box, or paint over the object. */
+  objectMode: "box" | "brush";
+  /** Select Object: Feather / Edge given to the next object. */
+  objectOpts: { feather: number; edge: number };
+};
+
+/* ------------------------------------------------------------ persistence */
+
+const LS_MASKS = "rawux.masks.v1";
+const LS_UI = "rawux.maskUi.v1";
+
+function load<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function save(key: string, v: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(v));
+  } catch {
+    /* storage full / blocked — keep in memory */
+  }
+}
+
+let db: Record<string, PhotoMasks> = load(LS_MASKS, {} as Record<string, PhotoMasks>);
+const savedUi = load(LS_UI, {} as Partial<Pick<UiState, "overlay" | "brush" | "pins">>);
+
+let ui: UiState = {
+  photo: "",
+  src: "",
+  aspect: 1.5,
+  selMask: null,
+  selComp: null,
+  hoverMask: null,
+  tool: null,
+  busy: null,
+  analyzing: null,
+  overlay: {
+    show: true,
+    auto: true,
+    mode: "color",
+    color: "#ff3b30",
+    opacity: 50,
+    // Only Show Overlay is remembered; colour / mode are fixed (no UI for them).
+    ...(savedUi.overlay ? { show: savedUi.overlay.show } : {}),
+  },
+  pins: savedUi.pins ?? true,
+  brush: {
+    size: 0.05,
+    feather: 0.5,
+    flow: 1,
+    erase: false,
+    autoMask: false,
+    ...(savedUi.brush ?? {}),
+  },
+  peoplePicker: false,
+  peopleSel: [],
+  peopleOnly: null,
+  peopleSeparate: false,
+  objectMode: "box",
+  landPicker: false,
+  landSel: [],
+  objectOpts: { feather: 0, edge: 0 },
+};
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+function persistSoon() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    save(LS_MASKS, db);
+    save(LS_UI, { overlay: ui.overlay, brush: ui.brush, pins: ui.pins });
+  }, 250);
+}
+
+/* -------------------------------------------------------------- reactivity */
+
+let version = 0;
+const listeners = new Set<() => void>();
+function emit(persist = true) {
+  version++;
+  if (persist) persistSoon();
+  listeners.forEach((l) => l());
+}
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => listeners.delete(l);
+};
+
+/** Re-renders on any mask change. */
+export function useMaskStore() {
+  useSyncExternalStore(
+    subscribe,
+    () => version,
+    () => 0,
+  );
+  return { ui, masks: masksOf(ui.photo) };
+}
+
+/**
+ * Masks are saved per photo. Photo numbers repeat across albums, so photos
+ * from other albums are keyed by their file too; Sample Album photos (numeric
+ * file names) keep their original keys, so masks already made there stay.
+ */
+export function maskKeyFor(src: string, photoKey: string | number) {
+  const file = photoFileKey(src);
+  return /^\d+$/.test(file) ? String(photoKey) : `${file}#${photoKey}`;
+}
+
+export function masksOf(photo: string): Mask[] {
+  return db[photo]?.masks ?? [];
+}
+export function getUi() {
+  return ui;
+}
+
+function photoMasks(photo = ui.photo): PhotoMasks {
+  if (!db[photo]) db = { ...db, [photo]: { masks: [], seq: 0 } };
+  return db[photo];
+}
+function setMasks(fn: (m: Mask[]) => Mask[], photo = ui.photo) {
+  const pm = photoMasks(photo);
+  db = { ...db, [photo]: { ...pm, masks: fn(pm.masks) } };
+  emit();
+}
+function setUi(patch: Partial<UiState>, persist = false) {
+  ui = { ...ui, ...patch };
+  emit(persist);
+}
+
+const uid = () => Math.random().toString(36).slice(2, 9);
+
+/* -------------------------------------------------------------- AI masks */
+
+// Subject / People / Background come from real models (ai-masks.ts), run once
+// per photo file and kept forever in IndexedDB. Object masks (MobileSAM on a
+// drawn box) are stored there too. Components reference them by ref.
+
+type Raster = { url: string; center: [number, number]; box: [number, number, number, number] };
+const rasters = new Map<string, Raster>();
+let rasterVersion = 0;
+// Decoded images for canvas compositing (see maskUrl).
+const rasterImgs = new Map<string, HTMLImageElement>();
+function addRaster(ref: string, r: AiMaskOut) {
+  rasters.set(ref, { url: r.url, center: r.center, box: r.box });
+  rasterVersion++;
+  const img = new Image();
+  img.onload = () => {
+    rasterVersion++;
+    emit(false);
+  };
+  img.src = r.url;
+  rasterImgs.set(ref, img);
+}
+
+export type LandPart = { key: LandKey; label: string; ref: string };
+let analysis: {
+  file: string;
+  people: Person[] | null;
+  /** null = still being computed. */
+  land: LandPart[] | null;
+  subject: boolean;
+  subjectSource: AnalyzeResult["subjectSource"] | null;
+} | null = null;
+
+function registerLandscape(src: string, a: Pick<AnalyzeResult, "landscape">): LandPart[] {
+  const f = photoFileKey(src);
+  const out: LandPart[] = [];
+  for (const [key, label] of LANDSCAPE_PARTS) {
+    const m = a.landscape?.[key];
+    if (!m) continue;
+    const ref = `ai:${f}:land:${key}`;
+    addRaster(ref, m);
+    out.push({ key, label, ref });
+  }
+  return out;
+}
+
+/** Sky + landscape categories found in the current photo. */
+export function landOf(): LandPart[] {
+  return (analysis && analysis.file === fileOf() && analysis.land) || [];
+}
+const fileOf = (src = ui.src) => photoFileKey(src);
+
+function registerSubject(src: string, a: Pick<AnalyzeResult, "subject" | "background">) {
+  const f = photoFileKey(src);
+  addRaster(`ai:${f}:subject`, a.subject);
+  addRaster(`ai:${f}:background`, a.background);
+}
+
+function registerPeople(src: string, a: Pick<AnalyzeResult, "people" | "parts">): Person[] {
+  const f = photoFileKey(src);
+  return a.people.map((p, i) => {
+    const ref = `ai:${f}:person:${i}`;
+    addRaster(ref, p);
+    const found = a.parts?.[i] ?? {};
+    const parts: PersonPart[] = [];
+    for (const [key, label] of PERSON_PARTS) {
+      const out = found[key];
+      if (!out) continue;
+      addRaster(`${ref}:${key}`, out);
+      parts.push({ key, label, ref: `${ref}:${key}` });
+    }
+    return { id: `p${i}`, name: `Person ${i + 1}`, ref, box: p.box, parts };
+  });
+}
+
+/** People found in the current photo (empty until it's been analysed). */
+export function peopleOf(): Person[] {
+  return (analysis && analysis.file === fileOf() && analysis.people) || [];
+}
+
+/** Which groups of the current photo's AI masks are still being computed. */
+export function aiPending() {
+  const a = analysis && analysis.file === fileOf() ? analysis : null;
+  return { subject: !a?.subject, land: !a?.land, people: !a?.people };
+}
+
+/** Resolves once the current photo has `part` ready (or its analysis fails). */
+function waitFor(part: "subject" | "land" | "people"): Promise<boolean> {
+  const f = fileOf();
+  const ready = () => fileOf() !== f || !aiPending()[part];
+  const full = ensureAnalysis();
+  full.catch(() => undefined);
+  if (ready()) return Promise.resolve(fileOf() === f);
+  return new Promise((res) => {
+    const check = () => {
+      if (!ready()) return;
+      listeners.delete(check);
+      res(fileOf() === f);
+    };
+    listeners.add(check);
+    full.then(check, () => {
+      listeners.delete(check);
+      res(false);
+    });
+  });
+}
+export function hasDetections() {
+  return !!analysis && analysis.file === fileOf();
+}
+export function analysisInfo() {
+  return hasDetections() ? analysis : null;
+}
+
+/**
+ * Runs the AI analysis for the current photo — once; cached forever after.
+ * Never blocks the tools: Subject / Background, then Sky / Landscape, then
+ * People appear as each is ready.
+ */
+const inflight = new Map<string, Promise<unknown>>();
+export function ensureAnalysis(): Promise<unknown> {
+  const src = ui.src;
+  if (!src) return Promise.reject(new Error("No photo"));
+  const f = photoFileKey(src);
+  if (analysis?.file === f && analysis.people && analysis.land && analysis.subject) return Promise.resolve(analysis);
+  let p = inflight.get(f);
+  if (p) return p;
+  if (analysis?.file !== f) analysis = { file: f, people: null, land: null, subject: false, subjectSource: null };
+  const mine = () => (analysis?.file === f ? analysis : null);
+  const status = () => {
+    const a = mine();
+    if (!a || fileOf() !== f) return;
+    const left = [!a.subject && "Subject", !a.land && "Landscape", !a.people && "People"].filter(Boolean);
+    const next = left.length ? `Finding ${left.join(", ")}…` : null;
+    if (ui.analyzing !== next) ui = { ...ui, analyzing: next };
+  };
+  status();
+  p = analyzePhoto(src, (prog) => {
+    let a = mine();
+    if (!a) {
+      if (fileOf() !== f) return;
+      a = analysis = { file: f, people: null, land: null, subject: false, subjectSource: null };
+    }
+    if (prog.subject && prog.background && !a.subject) {
+      registerSubject(src, prog as AnalyzeResult);
+      a.subject = true;
+      a.subjectSource = prog.subjectSource ?? null;
+    }
+    if (prog.landscape && !a.land) a.land = registerLandscape(src, prog as AnalyzeResult);
+    if (prog.people && !a.people) a.people = registerPeople(src, prog as AnalyzeResult);
+    status();
+    emit(false);
+  })
+    .catch((e) => {
+      console.error("[masking] AI analysis failed", e);
+      if (fileOf() === f) setUi({ analyzing: null });
+      throw e;
+    })
+    .finally(() => inflight.delete(f));
+  inflight.set(f, p);
+  return p;
+}
+
+/** The current photo's AI masks (null until analysed). */
+export type AiMaskItem = {
+  kind: ToolKind;
+  label: string;
+  ref: string;
+  url: string;
+  group: "subject" | "people" | "landscape";
+  personId?: string;
+};
+export function aiMasksOf(): AiMaskItem[] | null {
+  if (!hasDetections() || !analysis) return null;
+  const f = analysis.file;
+  const land = analysis.land ?? [];
+  const people = analysis.people ?? [];
+  const list: Omit<AiMaskItem, "url">[] = [
+    { kind: "subject", label: "Subject", ref: `ai:${f}:subject`, group: "subject" },
+    ...land
+      .filter((x) => x.key === "sky")
+      .map((x) => ({ kind: "sky" as ToolKind, label: x.label, ref: x.ref, group: "subject" as const })),
+    { kind: "background", label: "Background", ref: `ai:${f}:background`, group: "subject" },
+    ...people.map((p) => ({
+      kind: "people" as ToolKind,
+      label: p.name,
+      ref: p.ref,
+      group: "people" as const,
+      personId: p.id,
+    })),
+    ...land
+      .filter((x) => x.key !== "sky")
+      .map((x) => ({ kind: "landscape" as ToolKind, label: x.label, ref: x.ref, group: "landscape" as const })),
+  ];
+  return list.flatMap((x) => {
+    const r = rasters.get(x.ref);
+    return r ? [{ ...x, url: r.url }] : [];
+  });
+}
+
+/** One click on an AI mask tile: a new mask from it. */
+export function createAiMask(kind: ToolKind, ref: string, label: string) {
+  commitComponent(kind, { t: "raster", ref }, { label, target: "new", mode: "add" });
+}
+
+/** Loads the stored masks that this photo's saved components use. */
+async function loadRasters(photo: string) {
+  const refs = new Set<string>();
+  for (const m of masksOf(photo))
+    for (const c of m.components) if (c.shape.t === "raster" && !rasters.has(c.shape.ref)) refs.add(c.shape.ref);
+  if (!refs.size) return;
+  // AI masks stream in (and redraw) as the analysis delivers them.
+  if ([...refs].some((r) => r.startsWith("ai:")) && ui.src) void ensureAnalysis().catch(() => undefined);
+  for (const r of refs)
+    if (r.startsWith("obj:") && !rasters.has(r)) {
+      const v = await idbGet<AiMaskOut>(r);
+      if (v) addRaster(r, v);
+    }
+  emit(false);
+}
+
+/* --------------------------------------------------- range-mask helpers */
+
+function hash(s: string) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+function rng(seed: number) {
+  let a = seed || 1;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function ell(cx: number, cy: number, rx: number, ry: number, r: () => number, wob = 0.06, n = 22): P[] {
+  const pts: P[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const k = 1 + (r() - 0.5) * wob;
+    pts.push([cx + Math.cos(a) * rx * k, cy + Math.sin(a) * ry * k]);
+  }
+  return pts;
+}
+/* ------------------------------------------------------- component labels */
+
+export const TOOL_LABEL: Record<ToolKind, string> = {
+  subject: "Subject",
+  sky: "Sky",
+  background: "Background",
+  people: "People",
+  landscape: "Landscape",
+  object: "Object",
+  brush: "Brush",
+  linear: "Linear Gradient",
+  radial: "Radial Gradient",
+  color: "Color Range",
+  luminance: "Luminance Range",
+  depth: "Depth Range",
+};
+
+/* -------------------------------------------------------- mask operations */
+
+function nextName() {
+  const pm = photoMasks();
+  const used = new Set(pm.masks.map((m) => m.name));
+  let i = 1;
+  while (used.has(`Mask ${i}`)) i++;
+  return `Mask ${i}`;
+}
+
+function newMask(comp: Component): Mask {
+  return {
+    id: uid(),
+    name: nextName(),
+    components: [comp],
+    hidden: false,
+    inverted: false,
+    amount: 100,
+    adj: {},
+    tintColor: null,
+  };
+}
+
+/** Puts a freshly made component where the active tool says (new mask or add/sub/intersect). */
+export function commitComponent(
+  kind: ToolKind,
+  shape: Shape,
+  opts: {
+    label?: string;
+    invert?: boolean;
+    mode?: Mode;
+    target?: "new" | string;
+    refine?: number;
+    feather?: number;
+    edge?: number;
+  } = {},
+) {
+  const mode = opts.mode ?? ui.tool?.mode ?? "add";
+  const target = opts.target ?? ui.tool?.target ?? "new";
+  const comp: Component = {
+    id: uid(),
+    kind,
+    label: opts.label ?? TOOL_LABEL[kind],
+    mode: target === "new" ? "add" : mode,
+    invert: opts.invert ?? false,
+    shape,
+    refine: opts.refine,
+    feather: opts.feather,
+    edge: opts.edge,
+  };
+  if (target === "new" || !masksOf(ui.photo).some((m) => m.id === target)) {
+    const m = newMask(comp);
+    setMasks((ms) => [...ms, m]);
+    ui = { ...ui, selMask: m.id, selComp: comp.id, tool: null };
+  } else {
+    setMasks((ms) =>
+      ms.map((m) => (m.id === target ? { ...m, components: [...m.components, comp] } : m)),
+    );
+    ui = { ...ui, selMask: target, selComp: comp.id, tool: null };
+  }
+  emit();
+  return comp;
+}
+
+/** Starts a mask tool. Instant tools (Subject, Sky, …) create right away. */
+export async function startTool(kind: ToolKind, mode: Mode = "add", target: "new" | string = "new") {
+  // Only Select Object's own run blocks other tools; the AI analysis never does.
+  if (ui.busy && kind === "object") return;
+  if (kind === "sky") {
+    ui = { ...ui, tool: { kind, mode, target } };
+    if (!(await waitFor("land"))) {
+      setUi({ tool: null });
+      return;
+    }
+    const sky = landOf().find((x) => x.key === "sky");
+    if (sky) commitComponent("sky", { t: "raster", ref: sky.ref }, { mode, target });
+    else setUi({ tool: null });
+    return;
+  }
+  if (kind === "landscape") {
+    if (!(await waitFor("land"))) return;
+    const first = landOf().find((x) => x.key !== "sky");
+    setUi({ landPicker: true, landSel: first ? [first.key] : [], peoplePicker: false, tool: { kind, mode, target } });
+    return;
+  }
+  if (kind === "people") {
+    if (!(await waitFor("people"))) return;
+    openPeople(null, mode, target);
+    return;
+  }
+  if (kind === "subject" || kind === "background") {
+    ui = { ...ui, tool: { kind, mode, target } };
+    if (!(await waitFor("subject"))) {
+      setUi({ tool: null });
+      return;
+    }
+    commitComponent(kind, { t: "raster", ref: `ai:${fileOf()}:${kind}` }, { mode, target });
+    return;
+  }
+  if (kind === "luminance" || kind === "depth") {
+    const r = rng(hash(`${kind}:${ui.photo}:${Date.now()}`));
+    const blobs: P[][] =
+      kind === "depth"
+        ? [[[-0.02, 0.55 + r() * 0.1], [1.02, 0.5 + r() * 0.1], [1.02, 1.02], [-0.02, 1.02]]]
+        : Array.from({ length: 5 + Math.floor(r() * 4) }, () =>
+            ell(r(), r() * 0.6, 0.04 + r() * 0.1, 0.04 + r() * 0.1, r, 0.4),
+          );
+    commitComponent(kind, { t: "blobs", blobs, feather: kind === "depth" ? 0.06 : 0.02 }, { mode, target, refine: 50 });
+    return;
+  }
+  // Interactive tools wait for the photo: drag (linear / radial / object), click (color), paint (brush).
+  setUi({ tool: { kind, mode, target }, peoplePicker: false, landPicker: false });
+}
+
+export function cancelTool() {
+  setUi({ tool: null, peoplePicker: false, landPicker: false });
+}
+
+/** Creates the picked landscape categories: one combined mask, or one mask each. */
+export function commitLandscape(keys: LandKey[], separate = ui.peopleSeparate) {
+  if (!keys.length) return;
+  const tool = ui.tool ?? { kind: "landscape" as ToolKind, mode: "add" as Mode, target: "new" };
+  const oneEach = separate && tool.target === "new";
+  let target = tool.target;
+  for (const x of landOf()) {
+    if (!keys.includes(x.key)) continue;
+    commitComponent(x.key === "sky" ? "sky" : "landscape", { t: "raster", ref: x.ref }, {
+      label: x.label,
+      mode: tool.mode,
+      target: oneEach ? "new" : target,
+    });
+    if (!oneEach) target = ui.selMask ?? target;
+  }
+  setUi({ landPicker: false, tool: null });
+}
+
+/** Opens the people picker — for one person (its tile) or everyone. */
+export function openPeople(personId: string | null, mode: Mode = "add", target: "new" | string = "new") {
+  const ps = peopleOf();
+  const first = personId ?? ps[0]?.id;
+  setUi({
+    peoplePicker: true,
+    landPicker: false,
+    peopleOnly: personId,
+    peopleSel: first ? [first] : [],
+    peopleSeparate: false,
+    tool: { kind: "people", mode, target },
+  });
+}
+
+/** Creates the picked people / parts: one combined mask, or one mask each. */
+export function commitPeople(keys: string[], separate = ui.peopleSeparate) {
+  const ps = peopleOf();
+  if (!keys.length) return;
+  const tool = ui.tool ?? { kind: "people" as ToolKind, mode: "add" as Mode, target: "new" };
+  const oneEach = separate && tool.target === "new";
+  let target = tool.target;
+  // Keep Lightroom's order: person by person, entire person first, then parts.
+  for (const p of ps)
+    for (const item of [{ key: p.id, ref: p.ref, label: p.name }, ...p.parts.map((x) => ({ key: `${p.id}:${x.key}`, ref: x.ref, label: `${p.name} ${x.label}` }))]) {
+      if (!keys.includes(item.key)) continue;
+      commitComponent("people", { t: "raster", ref: item.ref }, { label: item.label, mode: tool.mode, target: oneEach ? "new" : target });
+      if (!oneEach) target = ui.selMask ?? target;
+    }
+  setUi({ peoplePicker: false, tool: null });
+}
+
+/** Color Range: click a colour on the photo. */
+export function commitColorAt(x: number, y: number) {
+  const r = rng(hash(`color:${ui.photo}:${x.toFixed(3)}:${y.toFixed(3)}`));
+  const blobs: P[][] = [ell(x, y, 0.05 + r() * 0.05, 0.05 + r() * 0.06, r, 0.5)];
+  const n = 2 + Math.floor(r() * 5);
+  for (let i = 0; i < n; i++) blobs.push(ell(r(), r(), 0.02 + r() * 0.07, 0.02 + r() * 0.07, r, 0.5));
+  commitComponent("color", { t: "blobs", blobs, feather: 0.015 }, { refine: 50 });
+}
+
+/** Select Object: MobileSAM segments the object inside the box you drew. */
+export async function commitObjectRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  points?: [number, number][],
+) {
+  if (x2 - x1 < 0.01 || y2 - y1 < 0.01 || ui.busy) return;
+  const tool = ui.tool;
+  const src = ui.src;
+  setUi({ busy: "Selecting object…" });
+  try {
+    const r = await segmentObject(src, [x1, y1, x2, y2], points);
+    const ref = `obj:${uid()}`;
+    addRaster(ref, r);
+    void idbSet(ref, r);
+    ui = { ...ui, busy: null };
+    commitComponent(
+      "object",
+      { t: "raster", ref },
+      { mode: tool?.mode, target: tool?.target, feather: ui.objectOpts.feather, edge: ui.objectOpts.edge },
+    );
+  } catch (e) {
+    console.error("[masking] object selection failed", e);
+    setUi({ busy: null });
+  }
+}
+
+/** Brush select: the painted area's box + points along the stroke go to SAM. */
+export function commitObjectStroke(points: P[]) {
+  if (!points.length) return;
+  const rx = ui.brush.size / 2; // brush size is a fraction of the photo width
+  const ry = rx * ui.aspect;
+  let x1 = 1, y1 = 1, x2 = 0, y2 = 0;
+  for (const [x, y] of points) {
+    x1 = Math.min(x1, x - rx);
+    y1 = Math.min(y1, y - ry);
+    x2 = Math.max(x2, x + rx);
+    y2 = Math.max(y2, y + ry);
+  }
+  const clamp = (v: number) => Math.max(0, Math.min(1, v));
+  // Up to 12 points spread evenly along what was painted.
+  const n = Math.min(12, points.length);
+  const picks = Array.from({ length: n }, (_, i) => points[Math.floor((i * (points.length - 1)) / Math.max(1, n - 1))]);
+  void commitObjectRect(clamp(x1), clamp(y1), clamp(x2), clamp(y2), picks);
+}
+
+export const maskActions = {
+  objectMode(m: "box" | "brush") {
+    setUi({ objectMode: m });
+  },
+  objectOpts(patch: Partial<UiState["objectOpts"]>) {
+    setUi({ objectOpts: { ...ui.objectOpts, ...patch } });
+  },
+  setPhoto(photo: string, src = ui.src) {
+    if (photo === ui.photo && src === ui.src) return;
+    const ms = masksOf(photo);
+    ui = {
+      ...ui,
+      photo,
+      src,
+      selMask: ms[ms.length - 1]?.id ?? null,
+      selComp: ms[ms.length - 1]?.components[0]?.id ?? null,
+      hoverMask: null,
+      tool: null,
+      peoplePicker: false,
+      landPicker: false,
+    };
+    void loadRasters(photo);
+    emit(false);
+  },
+  setAspect(a: number) {
+    if (Math.abs(a - ui.aspect) < 0.001) return;
+    setUi({ aspect: a });
+  },
+  select(maskId: string | null, compId: string | null = null) {
+    setUi({ selMask: maskId, selComp: compId });
+  },
+  peopleSeparate(v: boolean) {
+    setUi({ peopleSeparate: v });
+  },
+  toggleLand(k: LandKey) {
+    setUi({ landSel: ui.landSel.includes(k) ? ui.landSel.filter((x) => x !== k) : [...ui.landSel, k] });
+  },
+  togglePerson(id: string) {
+    const s = ui.peopleSel.includes(id) ? ui.peopleSel.filter((x) => x !== id) : [...ui.peopleSel, id];
+    setUi({ peopleSel: s });
+  },
+  hover(maskId: string | null) {
+    if (ui.hoverMask !== maskId) setUi({ hoverMask: maskId });
+  },
+  updateMask(id: string, patch: Partial<Mask>) {
+    setMasks((ms) => ms.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+  },
+  updateComp(maskId: string, compId: string, fn: (c: Component) => Component) {
+    setMasks((ms) =>
+      ms.map((m) =>
+        m.id === maskId
+          ? { ...m, components: m.components.map((c) => (c.id === compId ? fn(c) : c)) }
+          : m,
+      ),
+    );
+  },
+  deleteMask(id: string) {
+    setMasks((ms) => ms.filter((m) => m.id !== id));
+    const ms = masksOf(ui.photo);
+    const last = ms[ms.length - 1];
+    setUi({ selMask: last?.id ?? null, selComp: last?.components[0]?.id ?? null });
+  },
+  deleteComp(maskId: string, compId: string) {
+    const m = masksOf(ui.photo).find((x) => x.id === maskId);
+    if (!m) return;
+    if (m.components.length <= 1) return maskActions.deleteMask(maskId);
+    setMasks((ms) =>
+      ms.map((x) =>
+        x.id === maskId ? { ...x, components: x.components.filter((c) => c.id !== compId) } : x,
+      ),
+    );
+    setUi({ selComp: null });
+  },
+  duplicateMask(id: string, invert = false) {
+    const src = masksOf(ui.photo).find((m) => m.id === id);
+    if (!src) return;
+    const copy: Mask = {
+      ...structuredClone(src),
+      id: uid(),
+      name: `${src.name} copy`,
+      inverted: invert ? !src.inverted : src.inverted,
+    };
+    copy.components = copy.components.map((c) => ({ ...c, id: uid() }));
+    setMasks((ms) => {
+      const i = ms.findIndex((m) => m.id === id);
+      const out = [...ms];
+      out.splice(i + 1, 0, copy);
+      return out;
+    });
+    setUi({ selMask: copy.id, selComp: copy.components[0]?.id ?? null });
+  },
+  moveMask(id: string, dir: -1 | 1) {
+    setMasks((ms) => {
+      const i = ms.findIndex((m) => m.id === id);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= ms.length) return ms;
+      const out = [...ms];
+      [out[i], out[j]] = [out[j], out[i]];
+      return out;
+    });
+  },
+  deleteAll() {
+    setMasks(() => []);
+    setUi({ selMask: null, selComp: null, tool: null });
+  },
+  setAdj(maskId: string, key: AdjKey, v: number) {
+    setMasks((ms) =>
+      ms.map((m) => (m.id === maskId ? { ...m, adj: { ...m.adj, [key]: v } } : m)),
+    );
+  },
+  resetAdj(maskId: string) {
+    maskActions.updateMask(maskId, { adj: {}, amount: 100, tintColor: null });
+  },
+  applyPreset(maskId: string, preset: string) {
+    const p = PRESETS.find((x) => x.name === preset);
+    if (p) maskActions.updateMask(maskId, { adj: { ...p.adj }, amount: 100 });
+  },
+  overlay(patch: Partial<UiState["overlay"]>) {
+    setUi({ overlay: { ...ui.overlay, ...patch } }, true);
+  },
+  brush(patch: Partial<UiState["brush"]>) {
+    setUi({ brush: { ...ui.brush, ...patch } }, true);
+  },
+  togglePins() {
+    setUi({ pins: !ui.pins }, true);
+  },
+  /** Brush painting: begins a stroke in the selected brush component (creating one when needed). */
+  beginStroke(pt: P, eraseOverride: boolean): { maskId: string; compId: string } | null {
+    const b = ui.brush;
+    const stroke: Stroke = {
+      pts: [pt],
+      size: b.size,
+      feather: b.feather,
+      flow: b.flow,
+      erase: eraseOverride || b.erase,
+    };
+    const sel = selected();
+    const append = (mId: string, cId: string, st: Stroke) => {
+      maskActions.updateComp(mId, cId, (c) =>
+        c.shape.t === "brush" ? { ...c, shape: { t: "brush", strokes: [...c.shape.strokes, st] } } : c,
+      );
+      return { maskId: mId, compId: cId };
+    };
+    // Erasing (Alt / Erase) subtracts from the WHOLE mask — Subject, Sky,
+    // gradients, other brushes — not just this brush's own paint: it paints
+    // into a Subtract brush at the end of the mask (reused while it's last).
+    const eraseIntoMask = !ui.tool && stroke.erase && sel.mask && !(sel.comp?.shape.t === "brush" && sel.comp.mode === "subtract");
+    if (eraseIntoMask) {
+      const m = sel.mask!;
+      const last = m.components[m.components.length - 1];
+      const paint = { ...stroke, erase: false };
+      if (last && last.shape.t === "brush" && last.mode === "subtract") return append(m.id, last.id, paint);
+      const comp = commitComponent("brush", { t: "brush", strokes: [paint] }, { mode: "subtract", target: m.id });
+      return { maskId: m.id, compId: comp.id };
+    }
+    if (!ui.tool && sel.comp?.shape.t === "brush" && sel.mask) return append(sel.mask.id, sel.comp.id, stroke);
+    if (stroke.erase) return null; // no mask to erase from yet
+    // A Subtract brush (Subtract → Brush) paints what it removes.
+    const comp = commitComponent("brush", { t: "brush", strokes: [{ ...stroke, erase: false }] });
+    return { maskId: ui.selMask!, compId: comp.id };
+  },
+  extendStroke(ref: { maskId: string; compId: string }, pts: P[]) {
+    maskActions.updateComp(ref.maskId, ref.compId, (c) => {
+      if (c.shape.t !== "brush") return c;
+      const strokes = c.shape.strokes.slice();
+      const last = strokes[strokes.length - 1];
+      strokes[strokes.length - 1] = { ...last, pts: [...last.pts, ...pts] };
+      return { ...c, shape: { t: "brush", strokes } };
+    });
+  },
+};
+
+export function selected() {
+  const ms = masksOf(ui.photo);
+  const mask = ms.find((m) => m.id === ui.selMask) ?? null;
+  const comp = mask?.components.find((c) => c.id === ui.selComp) ?? null;
+  return { mask, comp };
+}
+
+/** True when the brush paints on click-drag (Brush tool armed, or a brush component selected). */
+export function brushArmed() {
+  if (ui.tool) return ui.tool.kind === "brush";
+  const { comp } = selected();
+  return comp?.shape.t === "brush";
+}
+
+/* --------------------------------------------------------------- presets */
+
+export const PRESETS: { name: string; adj: Partial<Record<AdjKey, number>> }[] = [
+  { name: "Brighten Subject", adj: { exposure: 35, shadows: 20, clarity: 10 } },
+  { name: "Darken Sky", adj: { exposure: -40, highlights: -30, saturation: 15, dehaze: 15 } },
+  { name: "Dramatic Sky", adj: { exposure: -25, contrast: 35, dehaze: 35, clarity: 20 } },
+  { name: "Blur Background", adj: { sharpness: -80, noise: 60, clarity: -40 } },
+  { name: "Warm Background", adj: { temp: 35, saturation: 10 } },
+  { name: "Soften Skin", adj: { texture: -45, clarity: -25 } },
+  { name: "Whiten Teeth", adj: { exposure: 15, saturation: -60 } },
+  { name: "Enhance Eyes", adj: { exposure: 20, clarity: 25, saturation: 10 } },
+  { name: "Pop Subject", adj: { contrast: 20, clarity: 20, saturation: 15 } },
+  { name: "Vignette (Radial)", adj: { exposure: -45, highlights: -20 } },
+];
+
+/* ---------------------------------------------------------- SVG rendering */
+
+const SVG_W = 1000;
+
+function pathOf(pts: P[], W: number, H: number, scale = 1) {
+  const n = pts.length;
+  if (n < 3) return "";
+  let cx = 0;
+  let cy = 0;
+  if (scale !== 1) {
+    cx = pts.reduce((s, p) => s + p[0], 0) / n;
+    cy = pts.reduce((s, p) => s + p[1], 0) / n;
+  }
+  const q = pts.map(([x, y]) => [
+    (scale === 1 ? x : cx + (x - cx) * scale) * W,
+    (scale === 1 ? y : cy + (y - cy) * scale) * H,
+  ]);
+  const f = (v: number) => v.toFixed(1);
+  let d = `M${f(q[0][0])} ${f(q[0][1])}`;
+  for (let i = 0; i < n; i++) {
+    const p0 = q[(i - 1 + n) % n];
+    const p1 = q[i];
+    const p2 = q[(i + 1) % n];
+    const p3 = q[(i + 2) % n];
+    d += `C${f(p1[0] + (p2[0] - p0[0]) / 6)} ${f(p1[1] + (p2[1] - p0[1]) / 6)} ${f(
+      p2[0] - (p3[0] - p1[0]) / 6,
+    )} ${f(p2[1] - (p3[1] - p1[1]) / 6)} ${f(p2[0])} ${f(p2[1])}`;
+  }
+  return `${d}Z`;
+}
+
+function blurFilter(id: string, std: number, W: number, H: number) {
+  return `<filter id="${id}" filterUnits="userSpaceOnUse" x="${-W * 0.1}" y="${-H * 0.1}" width="${W * 1.2}" height="${H * 1.2}"><feGaussianBlur stdDeviation="${std.toFixed(2)}"/></filter>`;
+}
+
+function shapeSvg(c: Component, id: string, W: number, H: number, defs: string[]): string {
+  const s = c.shape;
+  if (s.t === "raster") {
+    const r = rasters.get(s.ref);
+    return r
+      ? `<image href="${r.url}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>`
+      : "";
+  }
+  if (s.t === "blobs") {
+    const scale = c.refine === undefined ? 1 : 0.55 + (c.refine / 100) * 0.9;
+    const d = s.blobs.map((b) => pathOf(b, W, H, scale)).join("");
+    const std = s.feather * W;
+    if (std > 0.3) defs.push(blurFilter(`${id}f`, std, W, H));
+    return `<path d="${d}" fill="white"${std > 0.3 ? ` filter="url(#${id}f)"` : ""}/>`;
+  }
+  if (s.t === "linear") {
+    defs.push(
+      `<linearGradient id="${id}g" gradientUnits="userSpaceOnUse" x1="${s.x1 * W}" y1="${s.y1 * H}" x2="${s.x2 * W}" y2="${s.y2 * H}"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient>`,
+    );
+    return `<rect x="${-W}" y="${-H}" width="${W * 3}" height="${H * 3}" fill="url(#${id}g)"/>`;
+  }
+  if (s.t === "radial") {
+    const inner = Math.max(0, Math.min(0.99, 1 - s.feather));
+    defs.push(
+      `<radialGradient id="${id}g"><stop offset="${inner}" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>`,
+    );
+    const cx = s.cx * W;
+    const cy = s.cy * H;
+    return `<ellipse cx="${cx}" cy="${cy}" rx="${s.rx * W}" ry="${s.ry * H}" transform="rotate(${s.rot} ${cx} ${cy})" fill="url(#${id}g)"/>`;
+  }
+  // brush
+  let out = "";
+  s.strokes.forEach((st, k) => {
+    const w = st.size * W;
+    const std = st.feather * w * 0.35;
+    const fid = `${id}s${k}`;
+    if (std > 0.3) defs.push(blurFilter(fid, std, W, H));
+    const pts = st.pts.map(([x, y]) => `${(x * W).toFixed(1)} ${(y * H).toFixed(1)}`);
+    const d = pts.length === 1 ? `M${pts[0]}L${pts[0]}` : `M${pts.join("L")}`;
+    out += `<path d="${d}" fill="none" stroke="${st.erase ? "black" : "white"}" stroke-opacity="${st.flow}" stroke-width="${w.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"${std > 0.3 ? ` filter="url(#${fid})"` : ""}/>`;
+  });
+  return out;
+}
+
+/**
+ * The mask as an SVG whose ALPHA is the mask (white = full effect), sized to the
+ * photo box's aspect. Usable as a CSS mask-image or an <img>.
+ */
+export function maskSvg(m: Pick<Mask, "components" | "inverted">, aspect: number, invertExtra = false) {
+  const W = SVG_W;
+  const H = Math.round(SVG_W / (aspect || 1.5));
+  const defs: string[] = [];
+  const full = (fill: string, mask: string) =>
+    `<rect width="${W}" height="${H}" fill="${fill}" mask="url(#${mask})"/>`;
+  const mk = (id: string, body: string) =>
+    `<mask id="${id}" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}">${body}</mask>`;
+  let acc = "";
+  m.components.forEach((c, i) => {
+    const id = `c${i}`;
+    defs.push(mk(`${id}r`, `<rect width="${W}" height="${H}" fill="black"/>${shapeSvg(c, id, W, H, defs)}`));
+    let cov = `${id}r`;
+    if (c.invert) {
+      defs.push(mk(id, `<rect width="${W}" height="${H}" fill="white"/>${full("black", `${id}r`)}`));
+      cov = id;
+    }
+    if (c.mode === "add") acc += full("white", cov);
+    else if (c.mode === "subtract") acc += full("black", cov);
+    else acc = `<g mask="url(#${cov})">${acc}</g>`;
+  });
+  defs.push(mk("all", `<rect width="${W}" height="${H}" fill="black"/>${acc}`));
+  let out = full("white", "all");
+  if (m.inverted !== invertExtra) {
+    defs.push(mk("inv", `<rect width="${W}" height="${H}" fill="white"/>${full("black", "all")}`));
+    out = full("white", "inv");
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" preserveAspectRatio="none"><defs>${defs.join("")}</defs>${out}</svg>`;
+}
+
+const urlCache = new Map<string, string>();
+const MASK_W = 640;
+
+function newCanvas(w: number, h: number) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  return c;
+}
+
+/** Edge: −100 shrinks, +100 grows the selection (blur, then re-threshold the alpha). */
+function shiftEdge(ctx: CanvasRenderingContext2D, W: number, H: number, edge: number) {
+  const r = (Math.abs(edge) / 100) * 0.02 * W;
+  if (r < 0.3) return;
+  const src = newCanvas(W, H);
+  src.getContext("2d")!.drawImage(ctx.canvas, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  ctx.filter = `blur(${r.toFixed(2)}px)`;
+  ctx.drawImage(src, 0, 0);
+  ctx.filter = "none";
+  const id = ctx.getImageData(0, 0, W, H);
+  const d = id.data;
+  const t = edge > 0 ? 40 : 215; // low cut grows, high cut shrinks
+  for (let i = 3; i < d.length; i += 4) {
+    const v = (d[i] - t) / 50 + 0.5;
+    d[i] = v <= 0 ? 0 : v >= 1 ? 255 : Math.round(v * v * (3 - 2 * v) * 255);
+  }
+  ctx.putImageData(id, 0, 0);
+}
+
+// Coverage canvases are reused while their component is unchanged, so painting
+// a brush stroke doesn't re-blur every AI mask in the same mask each frame.
+const covCache = new Map<string, HTMLCanvasElement>();
+// Fast path by object identity (components are replaced, never mutated), so an
+// unchanged component skips re-serialising its stroke points every frame.
+const covById = new WeakMap<Component, { key: string; cv: HTMLCanvasElement }>();
+function coverage(c: Component, W: number, H: number): HTMLCanvasElement {
+  const idKey = `${rasterVersion}|${W}x${H}`;
+  const hit = covById.get(c);
+  if (hit && hit.key === idKey) return hit.cv;
+  const key = `${idKey}|${JSON.stringify(c)}`;
+  let cv = covCache.get(key);
+  if (!cv) {
+    cv = drawCoverage(c, W, H);
+    if (covCache.size > 80) covCache.clear();
+    covCache.set(key, cv);
+  }
+  covById.set(c, { key: idKey, cv });
+  return cv;
+}
+
+/** One component's coverage (white, alpha = amount) on its own canvas. */
+function drawCoverage(c: Component, W: number, H: number): HTMLCanvasElement {
+  const cv = newCanvas(W, H);
+  const ctx = cv.getContext("2d")!;
+  const s = c.shape;
+  if (s.t === "raster") {
+    const img = rasterImgs.get(s.ref);
+    if (img?.complete && img.naturalWidth) {
+      ctx.drawImage(img, 0, 0, W, H);
+      if (c.edge) shiftEdge(ctx, W, H, c.edge);
+      if (c.feather) {
+        // Soften: redraw through a blur.
+        const tmp = newCanvas(W, H);
+        tmp.getContext("2d")!.drawImage(cv, 0, 0);
+        ctx.clearRect(0, 0, W, H);
+        ctx.filter = `blur(${((c.feather / 100) * 0.025 * W).toFixed(2)}px)`;
+        ctx.drawImage(tmp, 0, 0);
+        ctx.filter = "none";
+      }
+    }
+  } else if (s.t === "blobs") {
+    const scale = c.refine === undefined ? 1 : 0.55 + (c.refine / 100) * 0.9;
+    ctx.fillStyle = "#fff";
+    const blur = s.feather * W;
+    if (blur > 0.3) ctx.filter = `blur(${blur.toFixed(2)}px)`;
+    for (const b of s.blobs) {
+      const d = pathOf(b, W, H, scale);
+      if (d) ctx.fill(new Path2D(d));
+    }
+    ctx.filter = "none";
+  } else if (s.t === "linear") {
+    const g = ctx.createLinearGradient(s.x1 * W, s.y1 * H, s.x2 * W, s.y2 * H);
+    g.addColorStop(0, "rgba(255,255,255,1)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  } else if (s.t === "radial") {
+    const rx = Math.max(0.5, s.rx * W);
+    const ry = Math.max(0.5, s.ry * H);
+    const inner = Math.max(0, Math.min(0.99, 1 - s.feather));
+    ctx.save();
+    ctx.translate(s.cx * W, s.cy * H);
+    ctx.rotate((s.rot * Math.PI) / 180);
+    ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, rx * inner, 0, 0, rx);
+    g.addColorStop(0, "rgba(255,255,255,1)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  } else {
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "#fff";
+    for (const st of s.strokes) {
+      if (!st.pts.length) continue;
+      // Size is the full-strength core; feather fades OUTWARD beyond it by
+      // feather × radius (as in Lightroom). Blur is centred on the middle of
+      // that fade band, so the core stays solid and the edge ends at the ring.
+      const w = st.size * W;
+      const fade = st.feather * (w / 2);
+      const blur = fade / 4;
+      ctx.globalCompositeOperation = st.erase ? "destination-out" : "source-over";
+      ctx.globalAlpha = st.flow;
+      ctx.lineWidth = w + fade;
+      ctx.filter = blur > 0.3 ? `blur(${blur.toFixed(2)}px)` : "none";
+      ctx.beginPath();
+      ctx.moveTo(st.pts[0][0] * W, st.pts[0][1] * H);
+      for (const [x, y] of st.pts.length === 1 ? [st.pts[0]] : st.pts.slice(1)) ctx.lineTo(x * W, y * H);
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.filter = "none";
+  }
+  if (c.invert) return invertAlpha(cv);
+  return cv;
+}
+
+function invertAlpha(src: HTMLCanvasElement) {
+  const out = newCanvas(src.width, src.height);
+  const ctx = out.getContext("2d")!;
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.globalCompositeOperation = "destination-out";
+  ctx.drawImage(src, 0, 0);
+  return out;
+}
+
+/**
+ * CSS url(...) of the mask as a PNG whose ALPHA is the mask (white = full
+ * effect). Built with canvas compositing: Add = draw over, Subtract =
+ * destination-out, Intersect = destination-in. (Cached on the mask's JSON.)
+ */
+// Same identity fast path for whole masks: every render of the effect layers,
+// overlay and panel thumbnails would otherwise re-serialise every component.
+const urlById = new WeakMap<Component[], Map<string, string>>();
+export function maskUrl(m: Pick<Mask, "components" | "inverted">, aspect: number, invertExtra = false) {
+  const idKey = `${rasterVersion}|${aspect.toFixed(3)}|${invertExtra}|${m.inverted}`;
+  let byId = urlById.get(m.components);
+  const fast = byId?.get(idKey);
+  if (fast) return fast;
+  const key = `${idKey}|${JSON.stringify(m.components)}`;
+  let u = urlCache.get(key);
+  if (!u) {
+    u = `url("${maskCanvas(m, aspect, invertExtra).toDataURL("image/png")}")`;
+    if (urlCache.size > 300) urlCache.clear();
+    urlCache.set(key, u);
+  }
+  if (!byId) urlById.set(m.components, (byId = new Map()));
+  byId.set(idKey, u);
+  return u;
+}
+
+/**
+ * The mask itself as a canvas (alpha = amount), for the WebGL renderer to
+ * upload directly — no PNG round trip. Cached per components array.
+ */
+const canvasById = new WeakMap<Component[], Map<string, HTMLCanvasElement>>();
+export function maskCanvas(m: Pick<Mask, "components" | "inverted">, aspect: number, invertExtra = false) {
+  const idKey = `${rasterVersion}|${aspect.toFixed(3)}|${invertExtra}|${m.inverted}`;
+  let byId = canvasById.get(m.components);
+  const hit = byId?.get(idKey);
+  if (hit) return hit;
+  const W = MASK_W;
+  const H = Math.max(1, Math.round(MASK_W / (aspect || 1.5)));
+  let acc = newCanvas(W, H);
+  const ctx = acc.getContext("2d")!;
+  m.components.forEach((c, i) => {
+    const cov = coverage(c, W, H);
+    ctx.globalCompositeOperation =
+      c.mode === "add" ? "source-over" : c.mode === "subtract" ? "destination-out" : "destination-in";
+    ctx.drawImage(cov, 0, 0);
+  });
+  ctx.globalCompositeOperation = "source-over";
+  if (m.inverted !== invertExtra) acc = invertAlpha(acc);
+  if (!byId) canvasById.set(m.components, (byId = new Map()));
+  byId.set(idKey, acc);
+  return acc;
+}
+
+/* -------------------------------------------------------- effect preview */
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+// The Masking panel's sliders — the proto's own SliderRow / Section, stored in
+// the album history (per image, Undo-able) under a scope per mask.
+export const MASK_SLIDERS: {
+  section: "White Balance" | "Light" | "Presence";
+  label: string;
+  gradient?: "temperature" | "tint" | "rainbow";
+  initial?: number;
+  max?: number;
+}[] = [
+  { section: "White Balance", label: "Temperature", gradient: "temperature", initial: 70, max: 10000 },
+  { section: "White Balance", label: "Tint", gradient: "tint" },
+  { section: "Light", label: "Exposure" },
+  { section: "Light", label: "Contrast" },
+  { section: "Light", label: "Highlights" },
+  { section: "Light", label: "Shadows" },
+  { section: "Light", label: "Whites" },
+  { section: "Light", label: "Blacks" },
+  { section: "Presence", label: "Texture" },
+  { section: "Presence", label: "Clarity" },
+  { section: "Presence", label: "Dehaze" },
+  { section: "Presence", label: "Vibrance", gradient: "rainbow" },
+  { section: "Presence", label: "Saturation", gradient: "rainbow" },
+];
+export const maskScope = (maskId: string, section: string) => `${maskId} · ${section}`;
+
+/** Reads a stored slider position (0–100) — undefined = at default. */
+export type SliderGet = (scope: string, label: string) => number | undefined;
+
+/** Cheap CSS approximation of a mask's local adjustments (like edit-preview). */
+export function maskLook(
+  m: Mask,
+  get: SliderGet,
+): { filter: string; washes: { color: string; opacity: number; blend: string }[] } | null {
+  let moved = false;
+  const d = (label: string) => {
+    const def = MASK_SLIDERS.find((x) => x.label === label)!;
+    const init = def.initial ?? 50;
+    const v = get(maskScope(m.id, def.section), label);
+    if (v === undefined || Math.abs(v - init) < 0.5) return 0;
+    moved = true;
+    return clamp((v - init) / (v > init ? 100 - init : init), -1, 1);
+  };
+  const temp = d("Temperature");
+  const tint = d("Tint");
+  const exposure = d("Exposure");
+  const contrast = d("Contrast");
+  const highlights = d("Highlights");
+  const shadows = d("Shadows");
+  const whites = d("Whites");
+  const blacks = d("Blacks");
+  const texture = d("Texture");
+  const clarity = d("Clarity");
+  const dehaze = d("Dehaze");
+  const vibrance = d("Vibrance");
+  const saturation = d("Saturation");
+  if (!moved) return null;
+  const brightness = clamp(
+    1 + 0.45 * exposure + 0.08 * highlights + 0.12 * shadows + 0.07 * whites + 0.06 * blacks - 0.05 * dehaze,
+    0.2,
+    2.2,
+  );
+  const contrastF = clamp(1 + 0.35 * contrast + 0.12 * clarity + 0.2 * dehaze + 0.06 * texture, 0.4, 1.9);
+  const saturate = clamp(1 + 0.6 * saturation + 0.35 * vibrance + 0.05 * dehaze, 0, 2.5);
+  const soft = Math.max(0, -texture) * 1.2 + Math.max(0, -clarity) * 1;
+  const filter = [
+    `brightness(${brightness.toFixed(3)})`,
+    `contrast(${contrastF.toFixed(3)})`,
+    `saturate(${saturate.toFixed(3)})`,
+    soft > 0.05 ? `blur(${soft.toFixed(2)}px)` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const washes: { color: string; opacity: number; blend: string }[] = [];
+  if (temp)
+    washes.push({ color: temp > 0 ? "rgb(255,150,40)" : "rgb(40,120,255)", opacity: clamp(Math.abs(temp) * 0.4, 0, 0.45), blend: "overlay" });
+  if (tint)
+    washes.push({ color: tint > 0 ? "rgb(200,60,210)" : "rgb(60,200,90)", opacity: clamp(Math.abs(tint) * 0.3, 0, 0.35), blend: "overlay" });
+  if (dehaze < 0) washes.push({ color: "rgb(235,235,240)", opacity: clamp(-dehaze * 0.35, 0, 0.4), blend: "screen" });
+  return { filter, washes };
+}
+
+/** A point to hang the mask's pin on. */
+export function pinOf(m: Mask): P | null {
+  const c = m.components[0];
+  if (!c) return null;
+  const s = c.shape;
+  if (s.t === "linear") return [(s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2];
+  if (s.t === "radial") return [s.cx, s.cy];
+  if (s.t === "brush") return s.strokes[0]?.pts[0] ?? null;
+  if (s.t === "raster") return rasters.get(s.ref)?.center ?? null;
+  const pts = s.blobs[0] ?? [];
+  if (!pts.length) return null;
+  let x = pts.reduce((t, p) => t + p[0], 0) / pts.length;
+  let y = pts.reduce((t, p) => t + p[1], 0) / pts.length;
+  x = clamp(x, 0.03, 0.97);
+  y = clamp(y, 0.03, 0.97);
+  return [x, y];
+}

@@ -41,6 +41,8 @@ export interface Album {
 	action: AlbumAction
 	/** An import that was left part way: opening the tile goes back to the import step it stopped at, not into the album. */
 	isUnfinished?: boolean
+	/** Which bundled sample photo set the album shows (0 = Sample Album). */
+	sampleSet?: number
 }
 
 // ---- Import flow ----

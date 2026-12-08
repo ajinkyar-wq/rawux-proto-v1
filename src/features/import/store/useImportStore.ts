@@ -6,6 +6,16 @@ import type { FileTypeFilter, GroupBy, SortBy } from '../lib/importPhotos'
 import type { AlbumMode, DestinationSettings, ImportFileType, ImportPhoto, ImportSource } from '../types'
 import { useCullStore } from './useCullStore'
 import type { AppScreen, AppSection } from './useCullStore'
+import { registerSampleSet } from '@/components/aftershoot/cull-data'
+
+/** The album's own photos (full-size versions of the imported thumbnails), so it never shows the Sample Album. */
+function sampleSetFor(photos: ImportPhoto[]) {
+	const list = photos.slice(0, 60)
+	return registerSampleSet(
+		list.map((p) => p.thumbnailUrl.replace(/\/\d+\/\d+$/, p.isPortrait ? '/1000/1500' : '/1500/1000')),
+		list.flatMap((p, i) => (p.isPortrait ? [i] : [])),
+	)
+}
 
 // The import flow keeps its own store, apart from useCullStore: it holds a whole in-progress session
 // (sources, selection, destination settings, copy progress) that is thrown away once an album exists.
@@ -261,7 +271,7 @@ export const useImportStore = create<ImportState>((set, get) => {
 		const photos = getAlbumPhotos(state)
 		const cull = useCullStore.getState()
 		const name = state.addToAlbum ?? (state.albumName.trim() || 'Untitled Album')
-		cull.addAlbum({ id: `album-${Date.now()}`, name, photoCount: photos.length, coverUrl: photos[0]?.thumbnailUrl ?? null, action: 'cull' })
+		cull.addAlbum({ id: `album-${Date.now()}`, name, photoCount: photos.length, coverUrl: photos[0]?.thumbnailUrl ?? null, action: 'cull', sampleSet: sampleSetFor(photos) })
 		const mode = options?.mode ?? 'Cull'
 		// Adding to an existing album returns to the tab it was started from; a new album opens where its mode starts.
 		cull.openAlbum(name, state.addToAlbum ? cull.activeSection : MODE_TO_SECTION[mode])
@@ -301,7 +311,7 @@ export const useImportStore = create<ImportState>((set, get) => {
 			const base = addToAlbum ?? (albumName.trim() || 'Untitled Album')
 			if (addToAlbum) {
 				// Photos added to an album that exists simply join it.
-				cull.addAlbum({ id: `album-${Date.now()}`, name: addToAlbum, photoCount: photos.length, coverUrl: photos[0]?.thumbnailUrl ?? null, action: 'cull' })
+				cull.addAlbum({ id: `album-${Date.now()}`, name: addToAlbum, photoCount: photos.length, coverUrl: photos[0]?.thumbnailUrl ?? null, action: 'cull', sampleSet: sampleSetFor(photos) })
 			} else {
 				// A new album never merges into another that happens to share its name; its tile takes you back into the import it came from.
 				let name = base
@@ -309,7 +319,7 @@ export const useImportStore = create<ImportState>((set, get) => {
 				const id = `album-${Date.now()}`
 				const { sources, selectedIds, hiddenIds, fileTypes, sortBy, isSortAscending, groupBy, isInPlace, isEditingDestination, collapsedKeys, destination } = state
 				const saved: SavedImport = { sources, selectedIds, hiddenIds, fileTypes, sortBy, isSortAscending, groupBy, isInPlace, isEditingDestination, collapsedKeys, destination, albumName: name }
-				cull.addAlbum({ id, name, photoCount: photos.length, coverUrl: photos[0]?.thumbnailUrl ?? null, action: 'import', isUnfinished: true })
+				cull.addAlbum({ id, name, photoCount: photos.length, coverUrl: photos[0]?.thumbnailUrl ?? null, action: 'import', isUnfinished: true, sampleSet: sampleSetFor(photos) })
 				set((s) => ({ savedImports: { ...s.savedImports, [id]: saved } }))
 			}
 		}

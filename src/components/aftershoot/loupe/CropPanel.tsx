@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
@@ -11,16 +11,51 @@ import { IconTooltip } from "../IconTooltip";
 import { Section } from "./EditPanel";
 import { GradientSlider, ResetLabel } from "./slider-primitives";
 import { useSliderFocus } from "./slider-focus";
-import { useHistoryChoice, useHistorySlider } from "../history/album-history";
+import { SliderHistoryContext, useAlbumHistoryContext, useHistorySlider } from "../history/album-history";
 
-import { CROP_ASPECTS } from "./crop-config";
+import {
+  CROP_ASPECT_MENU,
+  CROP_OVERLAYS,
+  cropAspectChoice,
+  cropFlipped,
+  recordCropAspect,
+  orientOf,
+  recordOrient,
+  type OrientAction,
+  setCropOverlay,
+  useCropOverlay,
+  type CropAspect,
+  type CropOverlayKind,
+} from "./crop-config";
 
-const ASPECTS: string[] = [...CROP_ASPECTS];
 const toDegrees = (pos: number) => ((pos - 50) / 50) * 45;
+const labelOf = (a: CropAspect) => CROP_ASPECT_MENU.find((m) => m.value === a)?.label ?? a;
+const ASPECT_LABELS = CROP_ASPECT_MENU.map((m) => m.label);
 
 export function CropPanel() {
-  const [aspect, setAspect] = useHistoryChoice("Aspect Ratio", ASPECTS, "Original");
-  const [overlay, setOverlay] = useState("Thirds");
+  // Aspect Ratio + orientation live in the album history (per photo, Undo-able).
+  // Picking one reshapes the crop box in the same step, like Lightroom.
+  const history = useAlbumHistoryContext();
+  const where = useContext(SliderHistoryContext);
+  const image = where?.image ?? 0;
+  const aspectValue = cropAspectChoice(history, image);
+  const aspect = labelOf(aspectValue);
+  const flipped = cropFlipped(history, image);
+  const setAspect = (label: string) => {
+    const next = CROP_ASPECT_MENU.find((m) => m.label === label)?.value;
+    if (!history || !where || !next || next === aspectValue) return;
+    recordCropAspect(history, image, { aspect: next }, label);
+  };
+  const turn = () => {
+    if (history && where) recordCropAspect(history, image, { flipped: !flipped }, "Turned");
+  };
+  const overlay = useCropOverlay();
+  // Rotate 90° / Flip: per photo, Undo-able, the crop box turns with the photo.
+  const orient = orientOf(history, image);
+  const act = (a: OrientAction) => {
+    if (history && where) recordOrient(history, image, a);
+  };
+  const setOverlay = (v: string) => setCropOverlay(v as CropOverlayKind);
   // 0-100; midpoint = 0 deg. One history step per drag.
   const straighten = useHistorySlider("Straightening", 50, (p) => `${toDegrees(p).toFixed(2)}°`);
 
@@ -29,16 +64,25 @@ export function CropPanel() {
 
   return (
     <div className="flex flex-col gap-3">
-      <Section title="Crop" first>
+      {/* Section Reset also clears the ratio, orientation and Straightening
+          (stored outside the section's own scope). */}
+      <Section title="Crop" first scopes={[""]}>
         <Row
           label="Aspect Ratio"
-          reset={{ canReset: aspect !== "Original", onReset: () => setAspect("Original") }}
+          reset={{
+            canReset: aspectValue !== "Original" || flipped,
+            onReset: () => history && where && recordCropAspect(history, image, { aspect: "Original", flipped: false }, "Original"),
+          }}
         >
-          <InlineDropdown value={aspect} onSelect={setAspect} options={ASPECTS} />
-          <IconTooltip label="Switch orientation">
+          <InlineDropdown value={aspect} onSelect={setAspect} options={ASPECT_LABELS} />
+          <IconTooltip label="Switch orientation (X)">
             <button
               type="button"
-              className="ml-2 flex h-5 w-5 items-center justify-center rounded text-neutral-400 hover:text-white"
+              onClick={turn}
+              aria-pressed={flipped}
+              className={`ml-2 flex h-5 w-5 items-center justify-center rounded hover:text-white ${
+                flipped ? "text-white" : "text-neutral-400"
+              }`}
             >
               <DeviceRotate size={16} weight="light" />
             </button>
@@ -56,24 +100,24 @@ export function CropPanel() {
           <InlineDropdown
             value={overlay}
             onSelect={setOverlay}
-            options={["Thirds", "Golden Ratio", "Grid", "Diagonal", "None"]}
+            options={[...CROP_OVERLAYS]}
           />
         </Row>
       </Section>
 
       <Section title="Rotate & Flip">
         <div className="flex w-fit items-center gap-1 rounded-md bg-[#222] p-1">
-          <ToolButton title="Flip horizontal">
+          <ToolButton title="Flip horizontal" active={orient.fh} onClick={() => act("fh")}>
             <FlipHorizontal size={16} weight="light" />
           </ToolButton>
-          <ToolButton title="Flip vertical">
+          <ToolButton title="Flip vertical" active={orient.fv} onClick={() => act("fv")}>
             <FlipVertical size={16} weight="light" />
           </ToolButton>
           <span className="mx-1 h-4 w-px bg-white/10" />
-          <ToolButton title="Rotate left">
+          <ToolButton title="Rotate left" onClick={() => act("ccw")}>
             <ArrowCounterClockwise size={16} weight="light" />
           </ToolButton>
-          <ToolButton title="Rotate right">
+          <ToolButton title="Rotate right" onClick={() => act("cw")}>
             <ArrowClockwise size={16} weight="light" />
           </ToolButton>
         </div>
@@ -106,12 +150,26 @@ function Row({
   );
 }
 
-function ToolButton({ children, title }: { children: React.ReactNode; title: string }) {
+function ToolButton({
+  children,
+  title,
+  onClick,
+  active = false,
+}: {
+  children: React.ReactNode;
+  title: string;
+  onClick?: () => void;
+  active?: boolean;
+}) {
   return (
     <IconTooltip label={title}>
       <button
         type="button"
-        className="flex h-7 w-8 items-center justify-center rounded text-neutral-500 hover:bg-white/5 hover:text-white"
+        onClick={onClick}
+        aria-pressed={active}
+        className={`flex h-7 w-8 items-center justify-center rounded hover:bg-white/5 hover:text-white ${
+          active ? "text-white" : "text-neutral-500"
+        }`}
       >
         {children}
       </button>

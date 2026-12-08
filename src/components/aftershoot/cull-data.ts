@@ -72,24 +72,76 @@ export const CULL_IMAGES: CullImage[] = (() => {
 // The sample album's photos (src/assets/samples), sorted by filename. Every
 // image in the prototype is one of these; ids wrap around when there are more
 // tiles than photos. All are 3:2.
-const SAMPLE_URLS = Object.entries(
-  import.meta.glob("../../assets/samples/*.webp", { eager: true, query: "?url", import: "default" }),
-)
-  .sort(([a], [b]) => a.localeCompare(b))
-  .map(([, url]) => url as string);
+const sorted = (g: Record<string, unknown>) =>
+  Object.entries(g)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, url]) => url as string);
 
-// Samples that are shot in portrait (4:6) — by sorted index; the rest are 3:2 landscape.
-const PORTRAIT_SAMPLES = new Set([5, 10, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 25, 27, 31]);
+// Each album shows one sample set. Portrait samples (2:3) are listed by sorted
+// index; the rest are 3:2 landscape.
+const SAMPLE_SETS: { urls: string[]; portrait: Set<number> }[] = [
+  {
+    // Sample Album: src/assets/samples
+    urls: sorted(import.meta.glob("../../assets/samples/*.webp", { eager: true, query: "?url", import: "default" })),
+    portrait: new Set([5, 10, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 25, 27, 31]),
+  },
+  {
+    // Hong Kong & New Zealand: src/assets/samples-2 — one photographer's trip
+    // (Bernard Spragg, public domain; see CREDITS.json there): harbour, skyline,
+    // streets, ferries, lakes, mountains, coast.
+    urls: sorted(import.meta.glob("../../assets/samples-2/*.jpg", { eager: true, query: "?url", import: "default" })),
+    portrait: new Set(),
+  },
+];
+// Small (512px) copies of the samples for every thumbnail — the originals are
+// 6000×4000, far too big to decode per tile. Regenerate with:
+//   sips -Z 512 -s format jpeg -s formatOptions 82 <photo> --out src/assets/thumbs/<set>/<name>.jpg
+const baseName = (u: string) => /([^/?#]+?)(?:-[A-Za-z0-9_-]{6,})?\.[a-z]+(?:[?#].*)?$/i.exec(u)?.[1] ?? u;
+const THUMBS = new Map<string, string>(
+  Object.entries(
+    import.meta.glob("../../assets/thumbs/*/*.jpg", { eager: true, query: "?url", import: "default" }) as Record<
+      string,
+      string
+    >,
+  ).map(([path, url]) => [`${path.split("/").slice(-2, -1)[0]}/${baseName(path)}`, url]),
+);
+const SET_DIRS = ["samples", "samples-2"];
+const thumbOf = (set: number, url: string) => (SET_DIRS[set] ? THUMBS.get(`${SET_DIRS[set]}/${baseName(url)}`) : undefined);
+
+let active = SAMPLE_SETS[0];
+let activeSet = 0;
+let SAMPLE_URLS = active.urls;
 const sampleIndex = (id: number) => ((id % SAMPLE_URLS.length) + SAMPLE_URLS.length) % SAMPLE_URLS.length;
 
+/** Switches every photo in the app to an album's sample set (call before the album renders). */
+export function setSampleSet(i: number) {
+  active = SAMPLE_SETS[i] ?? SAMPLE_SETS[0];
+  activeSet = SAMPLE_SETS[i] ? i : 0;
+  SAMPLE_URLS = active.urls;
+  SAMPLE_COUNT = SAMPLE_URLS.length;
+}
+
+/** Adds a photo set (e.g. an album made with Import) and returns its index. */
+export function registerSampleSet(urls: string[], portrait: number[] = []): number {
+  SAMPLE_SETS.push({ urls, portrait: new Set(portrait) });
+  return SAMPLE_SETS.length - 1;
+}
+
+/** First photo of a sample set (album covers). */
+export const sampleSetCover = (i: number) => (SAMPLE_SETS[i] ?? SAMPLE_SETS[0]).urls[0];
+
 /** Native width:height of an image's photo (3:2 landscape or 2:3 portrait). */
-export const photoAspect = (id: number) => (PORTRAIT_SAMPLES.has(sampleIndex(imageOf(id))) ? 2 / 3 : 3 / 2);
+export const photoAspect = (id: number) => (active.portrait.has(sampleIndex(imageOf(id))) ? 2 / 3 : 3 / 2);
 
 /** Number of distinct sample photos. */
-export const SAMPLE_COUNT = SAMPLE_URLS.length;
+export let SAMPLE_COUNT = SAMPLE_URLS.length;
 
 export const sampleUrl = (n: number) => SAMPLE_URLS[((n % SAMPLE_URLS.length) + SAMPLE_URLS.length) % SAMPLE_URLS.length];
 
 // Photo for an image: the same picture every time for the same id. `width` is
-// kept for call-site compatibility; the sample files are used at full size.
-export const photoUrl = (id: number, _width = 1200) => sampleUrl(imageOf(id));
+// picks the small thumbnail copy (≤ 480) or the full photo.
+// Thumbnail sizes (≤ 480) get the small copy when there is one.
+export const photoUrl = (id: number, width = 1200) => {
+  const url = sampleUrl(imageOf(id));
+  return (width <= 480 && thumbOf(activeSet, url)) || url;
+};
