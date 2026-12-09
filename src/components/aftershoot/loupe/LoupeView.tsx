@@ -19,6 +19,15 @@ import { useWbPickerActive, wbPicker } from "./wb-picker";
 import { MaskBrushToolbar, MaskLayer } from "./MaskLayer";
 import { RemovalBrushToolbar } from "./RemovalCanvas";
 import { EditedPhotoGL } from "./PhotoGL";
+import { maskKeyFor, masksOf, removalsOf, useMaskStore } from "./mask-store";
+import { toolOfKey } from "../history/edit-state";
+import {
+  COMPARE_DEFAULT,
+  CompareLabel,
+  toggleCompare,
+  type CompareMode,
+  type CompareState,
+} from "./compare";
 import { photoUrl } from "../cull-data";
 import { ImageInfoCard } from "./ImageInfoCard";
 import { faceCount, faceZoomPercent, facePos, takePendingFace } from "../faces";
@@ -203,7 +212,8 @@ export function LoupeView({
   activeZoomRef.current = actualZoom;
   const selectedIndexRef = useRef(selectedIndex);
   selectedIndexRef.current = selectedIndex;
-  const [showAfter, setShowAfter] = useState(true);
+  // Before / After (see compare.tsx): what the canvas shows.
+  const [compareRaw, setCompare] = useState<CompareState>(COMPARE_DEFAULT);
   // WebGL photo renderer: null = not known yet, false = unavailable (CSS fallback).
   const [glOk, setGlOk] = useState<boolean | null>(null);
   // Crops live in the album history (per image, revert on Undo).
@@ -282,6 +292,68 @@ export function LoupeView({
   const maskRail = activeRail === "mask" || activeRail === "patch";
   const brushActiveRef = useRef(maskRail);
   brushActiveRef.current = maskRail;
+
+  // Compare: which kinds of change this photo has. Edits = Edit sliders, AI
+  // edit, masks; retouching = Retouch, Background, Object Removal, AI retouch.
+  // (Crop / straighten aren't compared — they stay on in Before too.)
+  useMaskStore();
+  const photoKey = maskKeyFor(photoUrl(selectedIndex, 1600), photoId);
+  const photoMasks = masksOf(photoKey);
+  // Object Removal's removed areas (applied ones) count as retouching.
+  const removedCount = removalsOf(photoKey).filter((r) => r.done?.length).length;
+  const changeKeys = (history?.imageKeys(photoId) ?? []).filter((k) => toolOfKey(k) !== null);
+  const hasEdits =
+    ai.actionStatuses.edit === "complete" ||
+    photoMasks.some((m) => m.components.length > 0) ||
+    changeKeys.some((k) => toolOfKey(k) === "edit" || toolOfKey(k) === "mask");
+  const hasRetouch =
+    ai.actionStatuses.retouch === "complete" ||
+    removedCount > 0 ||
+    changeKeys.some((k) => ["retouch", "background", "patch"].includes(toolOfKey(k)!));
+  // The Full / Only edits / Only retouch choice exists only with both kinds.
+  const compareSplit = hasEdits && hasRetouch;
+  const compare: CompareState = compareSplit ? compareRaw : { ...compareRaw, mode: "full" };
+  const showAfter = compare.after;
+  // Edits render in After, except in Only retouch.
+  const editsOn = compare.after && compare.mode !== "retouch";
+  // Retouching (removed objects) renders in After, except in Only edits.
+  const retouchOn = compare.after && compare.mode !== "edits";
+  // Back to After · Full changes on any change to the photo, a tool switch or
+  // another photo (leaving the loupe unmounts this, which does the same).
+  const changeSig = changeKeys.map((k) => `${k}=${history?.getValue(photoId, k)}`).join("|");
+  useEffect(() => {
+    setCompare((c) => (c.after && c.mode === "full" ? c : COMPARE_DEFAULT));
+  }, [photoId, activeRail, changeSig, photoMasks.length ? photoMasks : null, removedCount]);
+  const pickCompare = (mode: CompareMode) => setCompare({ after: true, mode });
+  // \ = Before vs Full changes; ⇧\ / ⌥\ = Before vs Only edits / Only retouch
+  // (those two only when the photo has both kinds of change).
+  useShortcuts(
+    () =>
+      tab === "cull"
+        ? []
+        : [
+            {
+              id: "loupe.compare.full",
+              combo: { key: "\\" },
+              label: "Before / After (Full changes)",
+              section: "View",
+              run: () => setCompare((c) => toggleCompare(compareSplit ? c : { ...c, mode: "full" }, "full")),
+            },
+            ...(compareSplit
+              ? ([
+                  ["edits", { key: "\\", shift: true }, "Before / After (Only edits)"],
+                  ["retouch", { key: "\\", alt: true }, "Before / After (Only retouch)"],
+                ] as const).map(([mode, combo, label]) => ({
+                  id: `loupe.compare.${mode}`,
+                  combo,
+                  label,
+                  section: "View",
+                  run: () => setCompare((c) => toggleCompare(c, mode)),
+                }))
+              : []),
+          ],
+    [tab, compareSplit],
+  );
   // The stack's order as the duplicates strip shows it (Sort by Importance).
   const stripPrefs = useDupStripPrefs();
   const orderOf = (image: number) =>
@@ -481,25 +553,21 @@ export function LoupeView({
                 onSelectIndex(Math.max(0, Math.min(selectedIndex + d, ALBUM_LAST)))
               }
               // The applied crop — except while the Crop tool is open (full photo
-              // + crop box to adjust) and in the Before view (the original).
-              crop={
-                activeRail === "crop" || !showAfter
-                  ? undefined
-                  : effectiveCropOf(history, photoId)
-              }
+              // + crop box to adjust). Before keeps it so both views line up.
+              crop={activeRail === "crop" ? undefined : effectiveCropOf(history, photoId)}
               cropBox={activeRail === "crop" ? effectiveCropOf(history, photoId) : undefined}
               // Straightening (Crop panel; 0–100 slider, centre = 0°, ±45°).
-              rotation={showAfter ? straightenOf(history, photoId) : 0}
+              rotation={straightenOf(history, photoId)}
               // Live edit preview — WebGL renders every slider and mask for real;
               // the CSS look is only the fallback when WebGL isn't available.
-              look={showAfter && !glOk ? editLookOf(history, photoId) : null}
+              look={editsOn && !glOk ? editLookOf(history, photoId) : null}
               photoGL={
                 glOk !== false ? (
                   <EditedPhotoGL
                     image={photoId}
                     photoKey={photoId}
                     src={photoUrl(selectedIndex, 1600)}
-                    showAfter={showAfter}
+                    showAfter={editsOn}
                     onStatus={setGlOk}
                   />
                 ) : undefined
@@ -509,13 +577,13 @@ export function LoupeView({
                   photoKey={photoId}
                   historyImage={photoId}
                   src={photoUrl(selectedIndex, 1600)}
-                  baseFilter={showAfter && !glOk ? editLookOf(history, photoId)?.filter : undefined}
+                  baseFilter={editsOn && !glOk ? editLookOf(history, photoId)?.filter : undefined}
                   interactive={maskRail}
                   scope={activeRail === "patch" ? "removal" : "mask"}
                   // WebGL applies the masks' adjustments itself.
-                  showEffects={showAfter && !glOk}
-                  // Removed objects stay gone in After, come back in Before.
-                  showRemovals={showAfter}
+                  showEffects={editsOn && !glOk}
+                  // Removed objects show in After (Full / Only retouch), come back in Before.
+                  showRemovals={retouchOn}
                 />
               }
               actualZoom={actualZoom}
@@ -546,13 +614,12 @@ export function LoupeView({
                 tab === "cull" && ai.actionStatuses.cull === "complete" ? onOpenSurvey : undefined
               }
               badge={
-                <>
-                  {!showAfter && (
-                    <span className="pointer-events-none absolute left-6 top-6 rounded bg-black/60 px-2 py-0.5 text-[11px] font-medium text-white">
-                      Before
-                    </span>
-                  )}
-                </>
+                <CompareLabel
+                  value={compare}
+                  split={tab !== "cull"}
+                  limited={!compareSplit}
+                  onPick={pickCompare}
+                />
               }
               overlay={
                 activeRail === "crop" ? (
@@ -637,7 +704,10 @@ export function LoupeView({
             mode: zoomMode,
           }}
           showAfter={showAfter}
-          onToggleAfter={() => setShowAfter((v) => !v)}
+          onToggleAfter={() => setCompare((c) => ({ ...c, after: !c.after }))}
+          compare={
+            tab === "cull" ? undefined : { mode: compare.mode, split: compareSplit, onPick: pickCompare }
+          }
           showSprayCan={false}
           rating={ratings.ratingOf(photoId)}
           onRate={(v) => ratings.setRating(photoId, v)}

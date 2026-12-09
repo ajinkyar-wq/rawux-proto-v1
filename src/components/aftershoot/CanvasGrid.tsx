@@ -41,7 +41,10 @@ export function CanvasGrid({
   showDuplicates = false,
   activeId,
   onSelectPhoto,
+  before = false,
 }: {
+  /** Before / After: true shows every tile as imported (crop kept). */
+  before?: boolean;
   selected: number;
   /** Multi-selection (⌘-click toggles, ⇧-click selects a range). */
   selection?: Set<number>;
@@ -147,10 +150,11 @@ export function CanvasGrid({
                   <FittedCroppedPhoto
                     src={photoUrl(id, 480)}
                     crop={cropOf(history, id)}
-                    look={editLookOf(history, id)}
+                    look={before ? null : editLookOf(history, id)}
                     frameClassName="bg-[#2a2a2a]"
                     image={image}
                     photoId={id}
+                    before={before}
                   />
 
                   {/* Status footer: rating chip (clickable stars) + flag */}

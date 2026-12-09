@@ -39,6 +39,8 @@ const registry = new Map<string, Shortcut>();
 export function normalizeKey(e: KeyboardEvent): string {
   if (e.code && e.code.startsWith("Digit")) return e.code.slice(5); // 'Digit1' -> '1'
   if (e.code && e.code.startsWith("Key")) return e.code.slice(3).toLowerCase(); // layout-stable letters
+  // \ keeps its name under ⇧ ("|") and ⌥ ("«" on a Mac): Before / After keys.
+  if (e.code === "Backslash") return "\\";
   return e.key.toLowerCase();
 }
 
