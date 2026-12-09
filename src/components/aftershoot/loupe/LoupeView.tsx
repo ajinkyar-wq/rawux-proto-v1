@@ -19,7 +19,7 @@ import { useWbPickerActive, wbPicker } from "./wb-picker";
 import { BrushToolbar } from "./BrushToolbar";
 import { BrushCanvas, useBrush } from "./BrushLayer";
 import { useActiveMask } from "./mask-selection";
-import { MaskLayer } from "./MaskLayer";
+import { MaskBrushToolbar, MaskLayer } from "./MaskLayer";
 import { EditedPhotoGL } from "./PhotoGL";
 import { photoUrl } from "../cull-data";
 import { ImageInfoCard } from "./ImageInfoCard";
@@ -594,6 +594,7 @@ export function LoupeView({
                 <>
                   {/* Brush toolbar for the brush-based tools: Masking and Object Removal. */}
                   {brushActive && <BrushToolbar brush={brush} />}
+                  {activeRail === "mask" && <MaskBrushToolbar />}
                   {activeRail === "patch" && brush.phase === "removing" && (
                     <div className="pointer-events-none absolute bottom-4 right-4 z-30 flex items-center gap-2 rounded-lg bg-black/80 px-3 py-1.5">
                       <div className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-[#ababab] border-t-transparent" />

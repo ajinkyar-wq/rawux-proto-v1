@@ -1,24 +1,28 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  CaretDown,
   Cloud,
   CircleHalf,
-  BoundingBox,
+  CaretDown,
+  Eraser,
+  Intersect as IntersectIcon,
+  Minus,
+  Plus,
+  Subtract as SubtractIcon,
+  Unite as UniteIcon,
   Cube,
   Eye,
   EyeSlash,
-  Eraser,
   Gradient,
   Mountains,
   PaintBrush,
   Palette,
   PlusCircle,
   SelectionInverse,
+  X,
   Stack,
   Sun,
   User,
   UsersThree,
-  X,
 } from "@phosphor-icons/react";
 import { Checkbox } from "../primitives";
 import { IconTooltip } from "../IconTooltip";
@@ -80,6 +84,9 @@ export function MaskingPanel() {
   // A tool picked for a new mask shows its row right away (Lightroom), before
   // anything is painted / dragged / detected. Pickers show their own UI.
   const pendingNew = !!ui.tool && ui.tool.target === "new" && !ui.peoplePicker && !ui.landPicker;
+  // People / Landscape picking takes over the panel: the list, overlay toggle
+  // and sliders step aside instead of being pushed down under it.
+  const picking = ui.peoplePicker || ui.landPicker;
 
   return (
     <div className="flex flex-col gap-3">
@@ -136,7 +143,7 @@ export function MaskingPanel() {
         {ui.peoplePicker && <PeoplePicker />}
         {ui.landPicker && <LandscapePicker />}
 
-        {(masks.length > 0 || pendingNew) && (
+        {!picking && (masks.length > 0 || pendingNew) && (
           <div className="flex flex-col gap-2">
             {masks.map((m) => (
               <MaskRow key={m.id} mask={m} active={!pendingNew && ui.selMask === m.id} />
@@ -146,17 +153,35 @@ export function MaskingPanel() {
         )}
       </section>
 
-      {masks.length > 0 && (
+      {!picking && masks.length > 0 && (
         <label className="flex cursor-pointer items-center gap-2 pb-1 text-[12px] text-neutral-200">
           <Checkbox checked={ui.overlay.show} onChange={(v) => maskActions.overlay({ show: v })} />
           Show Overlay
         </label>
       )}
 
-      <ToolOptions comp={sel.comp} maskId={sel.mask?.id ?? null} />
+      {/* Tool settings section (Brush, Object, Radial, …) — hidden for now; the
+          toolbar on the photo has them. */}
+      {SHOW_TOOL_SETTINGS && !picking && <ToolOptions comp={sel.comp} maskId={sel.mask?.id ?? null} />}
 
       {/* While a new mask is pending, the old one's sliders would edit the wrong mask. */}
-      {sel.mask && !pendingNew && <MaskSliders key={sel.mask.id} mask={sel.mask} />}
+      {sel.mask && !pendingNew && !picking && (
+        <AdjustingArea>
+          <MaskSliders key={sel.mask.id} mask={sel.mask} />
+        </AdjustingArea>
+      )}
+    </div>
+  );
+}
+
+/** The mask's adjustment sliders: while the pointer is on them the overlay
+ *  hides (body.as-mask-adjusting, read by MaskLayer), and shows again after. */
+function AdjustingArea({ children }: { children: ReactNode }) {
+  const set = (on: boolean) => document.body.classList.toggle("as-mask-adjusting", on);
+  useEffect(() => () => set(false), []);
+  return (
+    <div className="flex flex-col gap-3" onPointerEnter={() => set(true)} onPointerLeave={() => set(false)}>
+      {children}
     </div>
   );
 }
@@ -489,20 +514,32 @@ function Thumb({ mask, size }: { mask: Pick<Mask, "components" | "inverted">; si
 
 function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
   const { ui } = useMaskStore();
-  // Add / Subtract / Intersect → tool: its component row shows before it's made.
+  // No layers: a mask is one area. Add / Subtract / Intersect change it in
+  // place (applied in the order you do them); its parts aren't listed.
   const pendingHere = !!ui.tool && ui.tool.target === mask.id && !ui.peoplePicker && !ui.landPicker;
+  // What's being done to this mask right now. Brush on a mask is Brush (adds)
+  // or Eraser (subtracts), whether just picked or carrying on its strokes.
+  const brushing =
+    (pendingHere && ui.tool!.kind === "brush" && ui.tool!.mode !== "intersect") ||
+    (!ui.tool && active && brushArmed());
+  const doing: Mode | null = brushing
+    ? ui.brush.erase
+      ? "subtract"
+      : "add"
+    : pendingHere
+      ? ui.tool!.mode
+      : null;
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  // Selecting a mask selects its first component too, so a gradient's handles show right away.
+  const listed = mask.components;
+  // Accordion (as in the layered checkpoint): clicking the selected mask again,
+  // or its caret, collapses / expands its parts and Add / Subtract / Intersect.
   const [expanded, setExpanded] = useState(true);
-  // Click selects (and expands); clicking the selected mask again collapses / expands it.
+  const open = active && expanded;
   const select = () => {
-    if (active) {
-      setExpanded((v) => !v);
-      return;
-    }
+    if (active) return setExpanded((v) => !v);
     setExpanded(true);
-    maskActions.select(mask.id, mask.components[0]?.id ?? null);
+    maskActions.select(mask.id, null);
   };
 
   return (
@@ -524,7 +561,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
         {/* Same accordion caret as Section headers (filled, rotates when closed). */}
         <button
           type="button"
-          aria-label={active && expanded ? "Collapse" : "Expand"}
+          aria-label={open ? "Collapse" : "Expand"}
           onClick={(e) => {
             e.stopPropagation();
             select();
@@ -534,7 +571,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
           <CaretDown
             size={12}
             weight="fill"
-            className={`text-neutral-400 transition-transform ${active && expanded ? "" : "-rotate-90"}`}
+            className={`text-neutral-400 transition-transform ${open ? "" : "-rotate-90"}`}
           />
         </button>
         <Thumb mask={mask} size={40} />
@@ -581,17 +618,21 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
         </IconTooltip>
       </div>
 
-      {active && expanded && (
-        <div className="ml-[40px] flex flex-col gap-1 border-l border-white/10 pl-3">
-          {mask.components.map((c, i) => (
-            <ComponentRow key={c.id} mask={mask} comp={c} first={i === 0} pending={pendingHere} />
+      {/* Every part of the mask, in the order it's applied. */}
+      {open && listed.length > 0 && (
+        <div className="ml-[58px] flex flex-col gap-1 border-l border-white/10 pl-3">
+          {listed.map((c) => (
+            <ComponentRow key={c.id} mask={mask} comp={c} first={c.id === mask.components[0]?.id} />
           ))}
-          {pendingHere && <PendingComponentRow first={mask.components.length === 0} />}
-          <div className="flex gap-3 pt-0.5">
-            <AddButton mode="add" maskId={mask.id} />
-            <AddButton mode="subtract" maskId={mask.id} />
-            <AddButton mode="intersect" maskId={mask.id} />
-          </div>
+        </div>
+      )}
+
+      {/* Add / Subtract / Intersect stay put; the one being done is highlighted. */}
+      {open && (
+        <div className="ml-[70px] flex gap-0.5 rounded-[4px] bg-white/[0.04] p-0.5">
+          {(["add", "subtract", "intersect"] as const).map((m) => (
+            <AddButton key={m} mode={m} maskId={mask.id} on={doing === m} />
+          ))}
         </div>
       )}
 
@@ -634,58 +675,9 @@ function RenameInput({ mask, onDone }: { mask: Mask; onDone: () => void }) {
   );
 }
 
-const MODE_LABEL: Record<Mode, string> = { add: "Add", subtract: "Subtract", intersect: "Intersect" };
-
-/** The new mask a just-picked tool is about to make: name + its tool, selected. */
-function PendingMaskRow() {
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="-mx-1.5 flex items-center gap-3 rounded bg-white/[0.08] px-1.5 py-1">
-        <CaretDown size={12} weight="fill" className="-mr-1.5 shrink-0 text-neutral-400" />
-        <Thumb mask={{ components: [], inverted: false }} size={40} />
-        <span className="flex-1 truncate text-[12px] text-white">{nextName()}</span>
-      </div>
-      <div className="ml-[40px] flex flex-col gap-1 border-l border-white/10 pl-3">
-        <PendingComponentRow first />
-      </div>
-    </div>
-  );
-}
-
-/** The component the active tool will add, shown selected until it exists. */
-function PendingComponentRow({ first }: { first: boolean }) {
+function ComponentRow({ mask, comp, first }: { mask: Mask; comp: Component; first: boolean }) {
   const { ui } = useMaskStore();
-  const tool = ui.tool;
-  if (!tool) return null;
-  const waitsOnAi =
-    ((tool.kind === "subject" || tool.kind === "background") && aiPending().subject) ||
-    (tool.kind === "sky" && aiPending().land);
-  return (
-    <div className="-mx-1.5 flex items-center gap-2 rounded bg-white/[0.08] px-1.5 py-1">
-      <Thumb mask={{ components: [], inverted: false }} size={24} />
-      <span className="min-w-0 flex-1 truncate text-[12px] text-neutral-200">
-        {!first && tool.mode !== "add" ? `${MODE_LABEL[tool.mode]} · ` : ""}
-        {TOOL_LABEL[tool.kind]}
-        {waitsOnAi && <span className="text-neutral-500"> · Detecting…</span>}
-      </span>
-    </div>
-  );
-}
-
-function ComponentRow({
-  mask,
-  comp,
-  first,
-  pending = false,
-}: {
-  mask: Mask;
-  comp: Component;
-  first: boolean;
-  /** A tool is about to add a component here: that row is the selected one. */
-  pending?: boolean;
-}) {
-  const { ui } = useMaskStore();
-  const active = !pending && ui.selComp === comp.id;
+  const active = !ui.tool && ui.selComp === comp.id;
   return (
     <div
       role="button"
@@ -704,6 +696,7 @@ function ComponentRow({
       <IconTooltip label={comp.invert ? "Un-invert" : "Invert"}>
         <button
           type="button"
+          aria-pressed={comp.invert}
           onClick={(e) => {
             e.stopPropagation();
             maskActions.updateComp(mask.id, comp.id, (c) => ({ ...c, invert: !c.invert }));
@@ -731,9 +724,55 @@ function ComponentRow({
   );
 }
 
+const MODE_LABEL: Record<Mode, string> = { add: "Add", subtract: "Subtract", intersect: "Intersect" };
+const MODE_ICON: Record<Mode, ReactNode> = {
+  add: <UniteIcon size={13} weight="light" />,
+  subtract: <SubtractIcon size={13} weight="light" />,
+  intersect: <IntersectIcon size={13} weight="light" />,
+};
+
+/** The new mask a just-picked tool is about to make, shown selected until it exists. */
+function PendingMaskRow() {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="-mx-1.5 flex items-center gap-3 rounded bg-white/[0.08] px-1.5 py-1">
+        <Thumb mask={{ components: [], inverted: false }} size={40} />
+        <span className="flex-1 truncate text-[12px] text-white">{nextName()}</span>
+      </div>
+      <div className="ml-[52px]">
+        <PendingStatus />
+      </div>
+    </div>
+  );
+}
+
+/** What the active tool is about to do to the mask (e.g. "Subtract · Sky · Detecting…"). */
+function PendingStatus() {
+  const { ui } = useMaskStore();
+  const tool = ui.tool;
+  if (!tool) return null;
+  const waitsOnAi =
+    ((tool.kind === "subject" || tool.kind === "background") && aiPending().subject) ||
+    (tool.kind === "sky" && aiPending().land);
+  return (
+    <span className="text-[12px] text-neutral-400">
+      {tool.kind === "brush" && tool.mode !== "intersect" ? (
+        // Brush on a mask is just Brush (adds) or Eraser (removes).
+        ui.brush.erase ? "Eraser" : "Brush"
+      ) : (
+        <>
+          {tool.target === "new" ? "" : `${MODE_LABEL[tool.mode]} · `}
+          {TOOL_LABEL[tool.kind]}
+        </>
+      )}
+      {waitsOnAi && <span className="text-neutral-500"> · Detecting…</span>}
+    </span>
+  );
+}
+
 const ADD_TOOLS: ToolKind[] = ["subject", "sky", "background", "people", "landscape", "object", "brush", "linear", "radial"];
 
-function AddButton({ mode, maskId }: { mode: Mode; maskId: string }) {
+function AddButton({ mode, maskId, on = false }: { mode: Mode; maskId: string; on?: boolean }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   return (
     <>
@@ -743,8 +782,12 @@ function AddButton({ mode, maskId }: { mode: Mode; maskId: string }) {
           const r = e.currentTarget.getBoundingClientRect();
           setAt({ x: r.left, y: r.bottom + 4 });
         }}
-        className="text-[12px] text-neutral-400 hover:text-white"
+        aria-pressed={on}
+        className={`flex h-6 flex-1 items-center justify-center gap-1.5 rounded-[3px] text-[12px] ${
+          on || at ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
+        }`}
       >
+        {MODE_ICON[mode]}
         {MODE_LABEL[mode]}
       </button>
       {at && (
@@ -766,51 +809,168 @@ function AddButton({ mode, maskId }: { mode: Mode; maskId: string }) {
 
 // Brush / Radial / Range settings. Same SliderRow as everywhere, but local
 // (not album history) — these are tool settings, not edits.
+// These sliders keep their own value; the floating toolbar changes the same
+// settings, so a slider re-mounts (with the new value) when it changed there.
+function useOutsideKey(value: number) {
+  const own = useRef(value);
+  const ver = useRef(0);
+  if (Math.abs(value - own.current) > 0.01) {
+    own.current = value;
+    ver.current++;
+  }
+  return [ver.current, (v: number) => (own.current = v)] as const;
+}
+
+// Two-way switch (Box | Brush, Brush | Eraser): same look in both sections.
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: { id: T; label: string; icon: ReactNode; disabled?: boolean }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="flex gap-0.5 rounded-[4px] bg-white/[0.04] p-0.5">
+      {options.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          aria-pressed={value === o.id}
+          disabled={o.disabled}
+          onClick={() => onChange(o.id)}
+          className={`flex h-6 flex-1 items-center justify-center gap-1.5 rounded-[3px] text-[12px] disabled:pointer-events-none disabled:opacity-30 ${
+            value === o.id ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
+          }`}
+        >
+          {o.icon}
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Edge is −100…100; a signed slider's position is 0…100 with 0 at 50.
+const edgePos = (edge: number) => edge / 2 + 50;
+const posEdge = (pos: number) => Math.round((pos - 50) * 2);
+
+// Brush size readout on the toolbar's 1–200 scale (size is a photo-width fraction).
+const sizePos = (size: number) => (size / 0.4) * 100;
+const setSizePos = (v: number) => maskActions.brush({ size: Math.max(0.004, Math.min(0.4, (v / 100) * 0.4)) });
+
+/** Brush: the same settings as its floating toolbar. */
+function BrushOptions() {
+  const { ui } = useMaskStore();
+  const b = ui.brush;
+  const [kSize, ownSize] = useOutsideKey(sizePos(b.size));
+  const [kFeather, ownFeather] = useOutsideKey(b.feather * 100);
+  const [kFlow, ownFlow] = useOutsideKey(b.flow * 100);
+  return (
+    <SliderHistoryContext.Provider value={null}>
+      <Section title="Brush">
+        <Segmented
+          value={b.erase ? "erase" : "paint"}
+          options={[
+            { id: "paint", label: "Brush", icon: <PaintBrush size={13} weight="light" /> },
+            { id: "erase", label: "Eraser", icon: <Eraser size={13} weight="light" /> },
+          ]}
+          onChange={(v) => maskActions.brush({ erase: v === "erase" })}
+        />
+        <SliderRow
+          key={`b-size-${kSize}`}
+          label="Size"
+          signed={false}
+          max={200}
+          initial={sizePos(b.size)}
+          onChange={(v) => {
+            ownSize(v);
+            setSizePos(v);
+          }}
+        />
+        <SliderRow
+          key={`b-feather-${kFeather}`}
+          label="Feather"
+          signed={false}
+          initial={b.feather * 100}
+          onChange={(v) => {
+            ownFeather(v);
+            maskActions.brush({ feather: v / 100 });
+          }}
+        />
+        <SliderRow
+          key={`b-flow-${kFlow}`}
+          label="Opacity"
+          signed={false}
+          initial={b.flow * 100}
+          onChange={(v) => {
+            ownFlow(v);
+            maskActions.brush({ flow: Math.max(0.01, v / 100) });
+          }}
+        />
+      </Section>
+    </SliderHistoryContext.Provider>
+  );
+}
+
 /** Select Object: draw a box, or paint over the object. */
 function ObjectOptions() {
   const { ui } = useMaskStore();
-  const opt = (m: "box" | "brush", label: string, icon: ReactNode) => (
-    <button
-      type="button"
-      aria-pressed={ui.objectMode === m}
-      onClick={() => maskActions.objectMode(m)}
-      className={`flex h-6 flex-1 items-center justify-center gap-1.5 rounded-[3px] text-[12px] ${
-        ui.objectMode === m ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
-      }`}
-    >
-      {icon}
-      {label}
-    </button>
-  );
+  const [kSize, ownSize] = useOutsideKey(sizePos(ui.brush.size));
+  const [kFeather, ownFeather] = useOutsideKey(ui.objectOpts.feather);
+  const [kEdge, ownEdge] = useOutsideKey(ui.objectOpts.edge);
   return (
     <SliderHistoryContext.Provider value={null}>
-      <Section title="Select Object">
-        <div className="flex gap-0.5 rounded-[4px] bg-white/[0.04] p-0.5">
-          {opt("box", "Box", <BoundingBox size={13} weight="light" />)}
-          {opt("brush", "Brush", <PaintBrush size={13} weight="light" />)}
-        </div>
+      {/* Box vs Brush is picked on the toolbar's tool pill; here, Add / Subtract. */}
+      <Section title={ui.objectMode === "box" ? "Object Box" : "Object Brush"}>
+        <Segmented
+          value={ui.tool?.mode === "subtract" ? "subtract" : "add"}
+          options={[
+            { id: "add", label: "Add", icon: <Plus size={13} weight="light" /> },
+            {
+              id: "subtract",
+              label: "Subtract",
+              icon: <Minus size={13} weight="light" />,
+              disabled: !ui.tool || ui.tool.target === "new",
+            },
+          ]}
+          onChange={(m) => {
+            const t = ui.tool;
+            if (t && t.mode !== m) void startTool("object", m, t.target);
+          }}
+        />
         {ui.objectMode === "brush" && (
           <SliderRow
-            key="obj-size"
+            key={`obj-size-${kSize}`}
             label="Size"
             signed={false}
-            initial={(ui.brush.size / 0.4) * 100}
-            max={100}
-            onChange={(v) => maskActions.brush({ size: Math.max(0.004, (v / 100) * 0.4) })}
+            max={200}
+            initial={sizePos(ui.brush.size)}
+            onChange={(v) => {
+              ownSize(v);
+              setSizePos(v);
+            }}
           />
         )}
         <SliderRow
-          key="obj-feather"
+          key={`obj-feather-${kFeather}`}
           label="Feather"
           signed={false}
           initial={ui.objectOpts.feather}
-          onChange={(v) => maskActions.objectOpts({ feather: v })}
+          onChange={(v) => {
+            ownFeather(v);
+            maskActions.objectOpts({ feather: v });
+          }}
         />
         <SliderRow
-          key="obj-edge"
+          key={`obj-edge-${kEdge}`}
           label="Edge"
-          initial={ui.objectOpts.edge}
-          onChange={(v) => maskActions.objectOpts({ edge: v })}
+          initial={edgePos(ui.objectOpts.edge)}
+          onChange={(v) => {
+            ownEdge(posEdge(v));
+            maskActions.objectOpts({ edge: posEdge(v) });
+          }}
         />
       </Section>
     </SliderHistoryContext.Provider>
@@ -830,66 +990,31 @@ function ObjectEdgeOptions({ comp, maskId }: { comp: Component; maskId: string }
           initial={comp.feather ?? 0}
           onChange={(v) => upd({ feather: v })}
         />
-        <SliderRow key={`edge-${comp.id}`} label="Edge" initial={comp.edge ?? 0} onChange={(v) => upd({ edge: v })} />
+        <SliderRow
+          key={`edge-${comp.id}`}
+          label="Edge"
+          initial={edgePos(comp.edge ?? 0)}
+          onChange={(v) => upd({ edge: posEdge(v) })}
+        />
       </Section>
     </SliderHistoryContext.Provider>
   );
 }
+
+const SHOW_TOOL_SETTINGS = false;
 
 function ToolOptions({ comp, maskId }: { comp: Component | null; maskId: string | null }) {
   const { ui } = useMaskStore();
   const brush = brushArmed();
   if (ui.tool?.kind === "object") return <ObjectOptions />;
   if (comp?.kind === "object" && maskId) return <ObjectEdgeOptions comp={comp} maskId={maskId} />;
-  if (!brush && comp?.shape.t !== "radial" && comp?.refine === undefined) return null;
+  // Brush: here and on its floating toolbar (MaskBrushToolbar), like Object.
+  if (brush) return <BrushOptions />;
+  if ((comp?.shape.t !== "radial" && comp?.refine === undefined)) return null;
   const upd = (fn: (c: Component) => Component) => comp && maskId && maskActions.updateComp(maskId, comp.id, fn);
   return (
     <SliderHistoryContext.Provider value={null}>
-      <Section title={brush ? "Brush" : comp ? comp.label : "Tool"}>
-        {brush && (
-          <>
-            <div className="flex items-center gap-1">
-              {([false, true] as const).map((erase) => (
-                <IconTooltip key={String(erase)} label={erase ? "Eraser (hold ⌥)" : "Brush"}>
-                  <button
-                    type="button"
-                    aria-pressed={ui.brush.erase === erase}
-                    onClick={() => maskActions.brush({ erase })}
-                    className={`rounded border p-1.5 hover:text-white ${
-                      ui.brush.erase === erase
-                        ? "border-white/30 bg-white/[0.08] text-white"
-                        : "border-transparent text-neutral-500 hover:bg-white/5"
-                    }`}
-                  >
-                    {erase ? <Eraser size={18} weight="light" /> : <PaintBrush size={18} weight="light" />}
-                  </button>
-                </IconTooltip>
-              ))}
-            </div>
-            <SliderRow
-              key={`size-${comp?.id}`}
-              label="Size"
-              signed={false}
-              initial={(ui.brush.size / 0.4) * 100}
-              max={100}
-              onChange={(v) => maskActions.brush({ size: Math.max(0.004, (v / 100) * 0.4) })}
-            />
-            <SliderRow
-              key={`feather-${comp?.id}`}
-              label="Feather"
-              signed={false}
-              initial={ui.brush.feather * 100}
-              onChange={(v) => maskActions.brush({ feather: v / 100 })}
-            />
-            <SliderRow
-              key={`flow-${comp?.id}`}
-              label="Flow"
-              signed={false}
-              initial={ui.brush.flow * 100}
-              onChange={(v) => maskActions.brush({ flow: Math.max(0.01, v / 100) })}
-            />
-          </>
-        )}
+      <Section title={comp ? comp.label : "Tool"}>
         {!brush && comp?.shape.t === "radial" && (
           <SliderRow
             key={`rfeather-${comp.id}`}

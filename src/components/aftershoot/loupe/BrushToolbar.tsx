@@ -3,13 +3,62 @@ import {
   ArrowCounterClockwise,
   ArrowsInSimple,
   ArrowsOutSimple,
+  CaretDown,
   Circle,
+  SlidersHorizontal,
   Eraser,
   PaintBrush,
   Plus,
 } from "@phosphor-icons/react";
 import { IconTooltip } from "../IconTooltip";
 import type { BrushState } from "./BrushLayer";
+
+/** What the toolbar needs from a brush — the Remove tool's state, or Masking's. */
+export type ToolbarBrush = Pick<
+  BrushState,
+  | "mode"
+  | "off"
+  | "toggleMode"
+  | "size"
+  | "setSize"
+  | "feather"
+  | "setFeather"
+  | "opacity"
+  | "setOpacity"
+  | "defaultOpacity"
+  | "menu"
+  | "setMenu"
+  | "clear"
+> & {
+  /** Greyed out (ai-region-select): tools, size and reset off; collapse and drag still work. */
+  disabled?: boolean;
+  /** Tooltips for the two tools (default: Brush Add / Brush Subtract). */
+  labels?: { add: string; subtract: string };
+  /** Icons for the Add / Subtract pair (default: brush + / eraser). */
+  icons?: { add: React.ReactNode; subtract: React.ReactNode };
+  /** Subtract greyed out (nothing to subtract from). */
+  disableSubtract?: boolean;
+  /** No brush size (e.g. Object Box): the size slot becomes a settings button. */
+  hideSize?: boolean;
+  /** Settings panel rows in place of Brush Size / Feather / Opacity. */
+  rows?: ToolbarRow[];
+  /** Tool switcher (ai-region-select): a pill above the bar with a dropdown. */
+  tools?: ToolbarPick[];
+  activeToolId?: string;
+};
+
+export type ToolbarRow = {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  initial: number;
+  onChange: (v: number) => void;
+  /** Signed: fills from the middle. */
+  centered?: boolean;
+};
+
+export type ToolbarPick = { id: string; label: string; icon: React.ReactNode; onSelect: () => void };
 import { GradientSlider, ResetLabel } from "./slider-primitives";
 
 // One controlled row in the brush settings: label · slider · readout. Same
@@ -21,6 +70,7 @@ function BrushSliderRow({
   max,
   initial,
   onChange,
+  centered = false,
 }: {
   label: string;
   value: number;
@@ -28,6 +78,7 @@ function BrushSliderRow({
   max: number;
   initial: number;
   onChange: (v: number) => void;
+  centered?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
   const toPos = (v: number) => ((v - min) / (max - min)) * 100;
@@ -50,7 +101,7 @@ function BrushSliderRow({
         <GradientSlider
           value={toPos(value)}
           onChange={(p) => onChange(fromPos(p))}
-          centered={false}
+          centered={centered}
           focused={focused}
           onReset={reset}
           isDefault={value === initial}
@@ -72,7 +123,7 @@ function SettingsPanel({
   className,
   style,
 }: {
-  brush: BrushState;
+  brush: ToolbarBrush;
   className?: string;
   style?: React.CSSProperties;
 }) {
@@ -83,6 +134,10 @@ function SettingsPanel({
       style={style}
       onContextMenu={(e) => e.preventDefault()}
     >
+      {brush.rows ? (
+        brush.rows.map((r) => <BrushSliderRow key={r.label} {...r} />)
+      ) : (
+        <>
       <BrushSliderRow
         label="Brush Size"
         value={brush.size}
@@ -107,23 +162,179 @@ function SettingsPanel({
         initial={brush.defaultOpacity}
         onChange={brush.setOpacity}
       />
+        </>
+      )}
     </div>
   );
 }
 
-// Visual-only floating brush toolbar for the Remove tool. State is local;
-// the brush itself is wired up later.
-export function BrushToolbar({ brush }: { brush: BrushState }) {
+// Floating brush toolbar (Object Removal and Masking). Drag it by its frame:
+// it snaps to the nearest edge of the photo area and slides along it —
+// vertical on the left / right edges, horizontal on the top / bottom — with
+// its settings panel opening on the inner side. Dragging copied from the
+// ai-region-select prototype's DraggableToolbar.
+export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
   const { mode, off, toggleMode, size, clear, menu, setMenu } = brush;
   const [showSize, setShowSize] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
 
+  // Exact position once dragged; null = docked top-right (the default).
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [orientation, setOrientation] = useState<"vertical" | "horizontal">("vertical");
+  const [edge, setEdge] = useState<"left" | "right" | "top" | "bottom">("right");
+  const [isDragging, setIsDragging] = useState(false);
+  const vertical = orientation === "vertical";
+
+  // Tool switcher pill — a separate floating element sitting just outside the
+  // bar on its leading edge (above it vertical, left of it horizontal).
+  const tools = brush.tools?.length ? brush.tools : null;
+  const activeTool = tools?.find((t) => t.id === brush.activeToolId) ?? tools?.[0];
+  const [toolMenuOpen, setToolMenuOpen] = useState(false);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const PILL = 46; // same as the bar's width: 32px button + padding + border
+  const PILL_GAP = 8;
+  const reserve = tools ? PILL + PILL_GAP : 0;
+  const DOCK_TOP = 16 + reserve;
+
+  // Handle dragging
+  useEffect(() => {
+    const container = barRef.current?.offsetParent as HTMLElement | null;
+    if (!isDragging || !barRef.current || !container) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+
+      const toolbarRect = barRef.current!.getBoundingClientRect();
+      const tbWidth = toolbarRect.width;
+      const tbHeight = toolbarRect.height;
+
+      // Margins (the photo area here already ends above the filmstrip).
+      const MARGIN = 16;
+      const BOTTOM_MARGIN = 16;
+
+      const bounds = {
+        left: MARGIN,
+        right: rect.width - MARGIN - tbWidth,
+        top: MARGIN,
+        bottom: rect.height - BOTTOM_MARGIN - tbHeight,
+      };
+
+      // SNAP to the closest edge, SLIDE along it: the snapped position for
+      // each of the 4 edges, and whichever is closest to the mouse wins.
+      // The pill needs room on the bar's leading side.
+      const leftPos = {
+        x: MARGIN,
+        y: Math.max(bounds.top + reserve, Math.min(bounds.bottom, mouseY - tbHeight / 2)),
+      };
+      const distLeft = Math.abs(mouseX - leftPos.x);
+
+      const rightPos = {
+        x: rect.width - MARGIN - tbWidth,
+        y: Math.max(bounds.top + reserve, Math.min(bounds.bottom, mouseY - tbHeight / 2)),
+      };
+      const distRight = Math.abs(mouseX - (rightPos.x + tbWidth));
+
+      const topPos = {
+        x: Math.max(bounds.left + reserve, Math.min(bounds.right, mouseX - tbWidth / 2)),
+        y: MARGIN,
+      };
+      const distTop = Math.abs(mouseY - topPos.y);
+
+      const bottomPos = {
+        x: Math.max(bounds.left + reserve, Math.min(bounds.right, mouseX - tbWidth / 2)),
+        y: rect.height - BOTTOM_MARGIN - tbHeight,
+      };
+      const distBottom = Math.abs(mouseY - (bottomPos.y + tbHeight));
+
+      const minDist = Math.min(distLeft, distRight, distTop, distBottom);
+
+      if (minDist === distLeft) {
+        setPos(leftPos);
+        setOrientation("vertical");
+        setEdge("left");
+      } else if (minDist === distRight) {
+        setPos(rightPos);
+        setOrientation("vertical");
+        setEdge("right");
+      } else if (minDist === distTop) {
+        setPos(topPos);
+        setOrientation("horizontal");
+        setEdge("top");
+      } else {
+        setPos(bottomPos);
+        setOrientation("horizontal");
+        setEdge("bottom");
+      }
+    };
+
+    const handleMouseUp = () => setIsDragging(false);
+
+    document.addEventListener("mousemove", handleMouseMove);
+    document.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      document.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [isDragging, reserve]);
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    // Drag from the frame, never from a button.
+    const isButton = (e.target as HTMLElement).closest("button");
+    if (!isButton && e.button === 0) {
+      setIsDragging(true);
+      e.preventDefault(); // no text selection
+      e.stopPropagation(); // and no paint stroke underneath
+    }
+  };
+
+  const getPositionStyle = (): React.CSSProperties => {
+    const cursor = isDragging ? "grabbing" : "grab";
+    if (!pos) return { right: 16, top: DOCK_TOP, cursor };
+    return { left: pos.x, top: pos.y, cursor };
+  };
+
+  const getPillStyle = (): React.CSSProperties => {
+    if (!pos) return { right: 16, top: 16 };
+    return vertical ? { left: pos.x, top: pos.y - reserve } : { left: pos.x - reserve, top: pos.y };
+  };
+
+  // Settings panel: on the inner side of whichever edge the bar is on.
+  // Settings panel: on the inner side of whichever edge the bar is on,
+  // centred on the button that opened it.
+  const sizeBtnRef = useRef<HTMLButtonElement>(null);
+  const getSettingsStyle = (): React.CSSProperties => {
+    const GAP = 8;
+    const PANEL_WIDTH = 260;
+    const bar = barRef.current;
+    const trig = sizeBtnRef.current;
+    if (!bar || !trig) return { right: 16 + 46 + GAP, top: DOCK_TOP };
+    const b = bar.getBoundingClientRect();
+    const t = trig.getBoundingClientRect();
+    const x = bar.offsetLeft;
+    const y = bar.offsetTop;
+    const cx = x + (t.left - b.left) + t.width / 2;
+    const cy = y + (t.top - b.top) + t.height / 2;
+    switch (pos ? edge : "right") {
+      case "left":
+        return { left: x + bar.offsetWidth + GAP, top: cy, transform: "translateY(-50%)" };
+      case "right":
+        return { left: x - PANEL_WIDTH - GAP, top: cy, transform: "translateY(-50%)" };
+      case "top":
+        return { left: cx, top: y + bar.offsetHeight + GAP, transform: "translateX(-50%)" };
+      default:
+        return { left: cx, top: y - GAP, transform: "translate(-50%, -100%)" };
+    }
+  };
+
   // Right-click menu: the same settings, placed at the cursor inside the canvas.
   useLayoutEffect(() => {
-    const parent = wrapRef.current?.offsetParent as HTMLElement | null;
+    const parent = barRef.current?.offsetParent as HTMLElement | null;
     if (!menu || !parent) {
       setMenuPos(null);
       return;
@@ -153,82 +364,224 @@ export function BrushToolbar({ brush }: { brush: BrushState }) {
 
   useEffect(() => {
     if (!showSize) return;
-    const onDown = (e: MouseEvent) => {
+    // pointerdown (capture): the canvas cancels pointerdown, so no mousedown follows.
+    const onDown = (e: PointerEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setShowSize(false);
     };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
   }, [showSize]);
 
+  // Drawing on the photo (a brush stroke, a box drag): the toolbar gets out of
+  // the way until the pointer comes back up.
+  const [drawing, setDrawing] = useState(false);
+  const armedTool = !off && !brush.disabled;
+  useEffect(() => {
+    if (!armedTool) return setDrawing(false);
+    const onDown = (e: PointerEvent) => {
+      const area = barRef.current?.offsetParent;
+      const t = e.target as Node;
+      if (e.button !== 0 || !area?.contains(t) || wrapRef.current?.contains(t)) return;
+      if (menuRef.current?.contains(t)) return;
+      setDrawing(true);
+    };
+    const onUp = () => setDrawing(false);
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onUp, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+    };
+  }, [armedTool]);
+  const hiddenWhileDrawing = drawing ? "pointer-events-none opacity-0" : "";
+
+  const dis = !!brush.disabled;
+  const dimmed = dis ? "pointer-events-none opacity-30" : "";
+  // Disabling closes the size panel (ai-region-select).
+  useEffect(() => {
+    if (dis) setShowSize(false);
+  }, [dis]);
+  // The tool menu closes when the bar is put away, or on a click elsewhere.
+  useEffect(() => {
+    if (dis || collapsed) setToolMenuOpen(false);
+  }, [dis, collapsed]);
+  useEffect(() => {
+    if (!toolMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (pillRef.current && !pillRef.current.contains(e.target as Node)) setToolMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
+  }, [toolMenuOpen]);
   const btn = (active: boolean) =>
     `flex h-8 w-8 items-center justify-center rounded-sm border transition-colors ${
       active ? "border-[#5e5e5e] bg-white/10" : "border-transparent bg-transparent hover:bg-white/5"
     }`;
+  // Tooltips open away from the edge the bar sits on.
+  const tip = edge === "left" ? "right" : edge === "top" ? "bottom" : edge === "bottom" ? "top" : "left";
 
   return (
     <>
-      <div
-        ref={wrapRef}
-        data-loupe-ui
-        className="absolute right-4 top-4 z-30 flex items-start gap-2 text-[#e2e2e2]"
-      >
-        {showSize && !collapsed && <SettingsPanel brush={brush} className="mt-[88px]" />}
+      <div ref={wrapRef} data-loupe-ui className="contents text-[#e2e2e2]">
+        {showSize && !collapsed && (
+          <div className="absolute z-30" style={getSettingsStyle()} onMouseDown={(e) => e.stopPropagation()}>
+            <SettingsPanel brush={brush} />
+          </div>
+        )}
 
-        <div className="flex flex-col gap-2 rounded border border-[#303030] bg-[#1c1c1c] p-1.5 shadow-xl">
-          <div className="flex flex-col gap-0.5">
-            <IconTooltip label="Brush Add" side="left">
+        {tools && activeTool && !collapsed && (
+          <div
+            ref={pillRef}
+            data-loupe-ui
+            className={`absolute z-40 select-none transition-opacity duration-150 ${hiddenWhileDrawing}`}
+            style={getPillStyle()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="relative">
+              <IconTooltip label={activeTool.label} side={tip}>
+                <button
+                  type="button"
+                  disabled={dis}
+                  onClick={() => setToolMenuOpen((v) => !v)}
+                  style={{ width: PILL, height: PILL }}
+                  className={`flex items-center justify-center rounded border border-[#303030] bg-[#1c1c1c] shadow-xl transition-colors ${
+                    // Caret under the icon on a vertical bar, beside it on a horizontal one.
+                    vertical ? "flex-col gap-px" : "flex-row gap-1"
+                  } ${
+                    toolMenuOpen ? "text-white" : "text-[#ababab] hover:text-white"
+                  } ${dimmed}`}
+                >
+                  <span className="flex h-[20px] items-center justify-center">{activeTool.icon}</span>
+                  <CaretDown
+                    size={8}
+                    weight="bold"
+                    className={`opacity-60 transition-transform duration-200 ${
+                      vertical ? (toolMenuOpen ? "rotate-180" : "") : toolMenuOpen ? "rotate-90" : "-rotate-90"
+                    }`}
+                  />
+                </button>
+              </IconTooltip>
+
+              {/* Always mounted so it animates both ways, growing from the pill. */}
+              <div
+                className={`absolute z-50 flex items-center gap-0.5 rounded border border-[#303030] bg-[#1c1c1c] p-1.5 shadow-xl transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.4,0,0.2,1)] ${
+                  // Opens the way the bar runs: down a vertical bar, sideways
+                  // (over the folded bar) along a horizontal one.
+                  vertical
+                    ? `left-0 right-0 top-[calc(100%+6px)] origin-top flex-col ${toolMenuOpen ? "scale-y-100" : "scale-y-[0.12]"}`
+                    : `bottom-0 left-[calc(100%+6px)] top-0 origin-left flex-row ${toolMenuOpen ? "scale-x-100" : "scale-x-[0.12]"}`
+                } ${toolMenuOpen ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"}`}
+              >
+                {tools.map((t) => (
+                  <IconTooltip key={t.id} label={t.label} side={tip}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolMenuOpen(false);
+                        t.onSelect();
+                      }}
+                      className={`${btn(t.id === activeTool.id)} transition-opacity delay-[40ms] duration-150 ${
+                        toolMenuOpen ? "opacity-100" : "opacity-0"
+                      }`}
+                    >
+                      {t.icon}
+                    </button>
+                  </IconTooltip>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div
+          ref={barRef}
+          data-loupe-ui
+          onMouseDown={handleMouseDown}
+          style={getPositionStyle()}
+          className={`absolute z-30 flex select-none rounded border border-[#303030] bg-[#1c1c1c] p-1.5 text-[#e2e2e2] shadow-xl transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.4,0,0.2,1)] ${
+            vertical ? "flex-col gap-2 origin-top" : "flex-row items-center gap-1 origin-left"
+          } ${
+            // While the tool menu is open the bar folds away (ai-region-select).
+            toolMenuOpen ? (vertical ? "pointer-events-none scale-y-[0.14] opacity-0" : "pointer-events-none scale-x-[0.14] opacity-0") : hiddenWhileDrawing
+          }`}
+        >
+          <div className={`flex ${vertical ? "flex-col gap-0.5" : "flex-row gap-1"}`}>
+            <IconTooltip label={brush.labels?.add ?? "Brush Add"} side={tip}>
               <button
                 type="button"
                 aria-pressed={!off && mode === "add"}
+                disabled={dis}
                 onClick={() => toggleMode("add")}
-                className={btn(!off && mode === "add")}
+                className={`${btn(!off && mode === "add")} ${dimmed}`}
               >
-                <span className="relative">
-                  <PaintBrush size={16} />
-                  <Plus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
-                </span>
+                {brush.icons?.add ?? (
+                  <span className="relative">
+                    <PaintBrush size={16} />
+                    <Plus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
+                  </span>
+                )}
               </button>
             </IconTooltip>
-            <IconTooltip label="Brush Subtract" side="left">
+            <IconTooltip label={brush.labels?.subtract ?? "Brush Subtract"} side={tip}>
               <button
                 type="button"
                 aria-pressed={!off && mode === "subtract"}
+                disabled={dis || brush.disableSubtract}
                 onClick={() => toggleMode("subtract")}
-                className={btn(!off && mode === "subtract")}
+                className={`${btn(!off && mode === "subtract")} ${
+                  dis || brush.disableSubtract ? "pointer-events-none opacity-30" : ""
+                }`}
               >
-                <Eraser size={16} />
+                {brush.icons?.subtract ?? <Eraser size={16} />}
               </button>
             </IconTooltip>
           </div>
 
           {!collapsed && (
             <>
-              <IconTooltip label="Brush size" side="left">
+              {brush.hideSize ? (
+                <IconTooltip label="Settings" side={tip}>
+                  <button
+                    type="button"
+                    disabled={dis}
+                    ref={sizeBtnRef}
+                    onClick={() => setShowSize((v) => !v)}
+                    className={`${btn(showSize)} ${dimmed}`}
+                  >
+                    <SlidersHorizontal size={18} />
+                  </button>
+                </IconTooltip>
+              ) : (
+              <IconTooltip label="Brush size" side={tip}>
                 <button
                   type="button"
+                  disabled={dis}
+                  ref={sizeBtnRef}
                   onClick={() => setShowSize((v) => !v)}
-                  className={`flex flex-col items-center gap-1 rounded-sm border px-1.5 py-2 transition-colors ${
-                    showSize
-                      ? "border-[#5e5e5e] bg-white/10"
-                      : "border-transparent hover:bg-white/5"
+                  className={`${dimmed} flex items-center rounded-sm border transition-colors ${
+                    // Vertical: number under the circle; horizontal: beside it, one row high.
+                    vertical ? "flex-col gap-1 px-1.5 py-2" : "h-8 flex-row gap-1.5 px-2"
+                  } ${
+                    showSize ? "border-[#5e5e5e] bg-white/10" : "border-transparent hover:bg-white/5"
                   }`}
                 >
                   <Circle size={16} className="text-[#ababab]" />
-                  <span className="text-[10px] font-medium leading-none tabular-nums text-[#ababab]">
-                    {size}
-                  </span>
+                  <span className="text-[10px] font-medium leading-none tabular-nums text-[#ababab]">{size}</span>
                 </button>
               </IconTooltip>
-              <IconTooltip label="Reset" side="left">
-                <button type="button" onClick={clear} className={btn(false)}>
+              )}
+              <IconTooltip label="Reset" side={tip}>
+                <button type="button" disabled={dis} onClick={clear} className={`${btn(false)} ${dimmed}`}>
                   <ArrowCounterClockwise size={20} />
                 </button>
               </IconTooltip>
-              <div className="mx-1 h-px bg-[#303030]" />
+              <div className={vertical ? "mx-1 h-px bg-[#303030]" : "mx-1 h-5 w-px bg-[#303030]"} />
             </>
           )}
 
-          <IconTooltip label={collapsed ? "Expand toolbar" : "Collapse toolbar"} side="left">
+          <IconTooltip label={collapsed ? "Expand toolbar" : "Collapse toolbar"} side={tip}>
             <button
               type="button"
               onClick={() => {
