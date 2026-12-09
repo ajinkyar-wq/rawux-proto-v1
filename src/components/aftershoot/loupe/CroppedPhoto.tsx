@@ -15,9 +15,12 @@ export function CroppedPhoto({
   look,
   image,
   photoId,
+  before = false,
 }: {
   src: string;
   crop: CropRect;
+  /** Before / After: show the photo as imported (no edit render or look). */
+  before?: boolean;
   className?: string;
   style?: React.CSSProperties;
   /** Live edit preview (see edit-preview) — the CSS stand-in until the real render is ready. */
@@ -27,7 +30,8 @@ export function CroppedPhoto({
   photoId?: number | string;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const edited = useEditedThumb(image, photoId, src, boxRef);
+  const editedThumb = useEditedThumb(image, photoId, src, boxRef);
+  const edited = before ? null : editedThumb;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // Paint the GPU render straight into the canvas (no encode / decode).
   useLayoutEffect(() => {
@@ -44,7 +48,7 @@ export function CroppedPhoto({
     left: `${(-crop.x / crop.w) * 100}%`,
     top: `${(-crop.y / crop.h) * 100}%`,
   };
-  const filter = edited ? undefined : look?.filter;
+  const filter = edited || before ? undefined : look?.filter;
   if (hasOrient(crop.o)) {
     // Rotate 90° / Flip: the oriented photo is placed by the crop, and the
     // photo as shot is turned / flipped inside it.
@@ -63,7 +67,7 @@ export function CroppedPhoto({
             {edited && <canvas ref={canvasRef} aria-hidden className="absolute inset-0 h-full w-full max-w-none" />}
           </div>
         </div>
-        {!edited && <EditWashes look={look} />}
+        {!edited && !before && <EditWashes look={look} />}
       </div>
     );
   }
@@ -77,7 +81,7 @@ export function CroppedPhoto({
         className="absolute max-w-none"
         style={{ ...place, filter }}
       />
-      {!edited && <EditWashes look={look} />}
+      {!edited && !before && <EditWashes look={look} />}
       {edited && <canvas ref={canvasRef} aria-hidden className="absolute max-w-none" style={place} />}
     </div>
   );
@@ -94,10 +98,12 @@ export function FittedCroppedPhoto({
   image,
   photoId,
   look,
+  before,
 }: {
   src: string;
   crop: CropRect;
   look?: EditLook | null;
+  before?: boolean;
   photoId?: number | string;
   /** The outer 3:2 box. */
   className?: string;
@@ -122,6 +128,7 @@ export function FittedCroppedPhoto({
         look={look}
         image={image}
         photoId={photoId}
+        before={before}
       />
     </div>
   );

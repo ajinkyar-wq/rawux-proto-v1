@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditedThumbsSync } from "@/components/aftershoot/loupe/edited-thumbs";
 
 import { BottomBar } from "@/components/aftershoot/BottomBar";
+import { useShortcuts } from "@/components/aftershoot/shortcuts/shortcutRegistry";
 import { CanvasGrid, zoomToCols } from "@/components/aftershoot/CanvasGrid";
 import { Rail } from "@/components/aftershoot/Rail";
 import {
@@ -1058,11 +1059,37 @@ function GridView({
   // Cull filters only exist for an Automated cull (AI made the ratings). An
   // Assisted cull groups duplicates / key faces but adds no AI ratings.
   const cullFiltersVisible = actionStatuses.cull === "complete" && cullMode === "automated";
+  // Before / After in the Editing and Retouching grids (\ or the bottom-bar
+  // toggle): every tile as imported, crop kept. Back to After on a tab / tool switch.
+  const compareOn = tab !== "cull";
+  const [gridAfter, setGridAfter] = useState(true);
+  useEffect(() => setGridAfter(true), [tab, activeRail]);
+  useShortcuts(
+    () =>
+      compareOn
+        ? [
+            {
+              id: "grid.compare",
+              combo: { key: "\\" },
+              label: "Before / After",
+              section: "View",
+              run: () => setGridAfter((v) => !v),
+            },
+          ]
+        : [],
+    [compareOn],
+  );
   return (
     <>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {viewBar}
+        {compareOn && !gridAfter && (
+          <span className="pointer-events-none absolute left-1/2 top-12 z-10 -translate-x-1/2 rounded bg-black/60 px-2 py-0.5 text-[11px] font-medium text-white">
+            Before
+          </span>
+        )}
         <CanvasGrid
+          before={compareOn && !gridAfter}
           selected={selectedGridTile}
           selection={gridSelection}
           onSelect={onSelectInGrid}
@@ -1082,7 +1109,9 @@ function GridView({
             gridSelection.size > 1 ? `Images · ${gridSelection.size} selected` : "Images"
           }
           showSprayCan={false}
-          showCompare={false}
+          showCompare={compareOn}
+          showAfter={gridAfter}
+          onToggleAfter={() => setGridAfter((v) => !v)}
         />
       </div>
 

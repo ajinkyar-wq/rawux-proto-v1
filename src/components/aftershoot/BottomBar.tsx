@@ -6,6 +6,7 @@ import { IconTooltip } from "./IconTooltip";
 import { RatingChip } from "./RatingChip";
 import { GradientSlider } from "./loupe/slider-primitives";
 import { persistZoomKey, setZoomPrefs, useZoomPrefs, ZOOM_PRESETS, type ZoomMode } from "./zoom-prefs";
+import { CompareMenu, useDismiss, type CompareMode } from "./loupe/compare";
 
 // Before/after glyphs from Figma (Compare-Before-Custom / Compare-After-Custom).
 function CompareIcon({ after, className }: { after: boolean; className?: string }) {
@@ -28,16 +29,18 @@ function CompareIcon({ after, className }: { after: boolean; className?: string 
   );
 }
 
-function ZoomRow({
+export function ZoomRow({
   selected,
   onClick,
   children,
   role = "option",
+  disabled = false,
 }: {
   selected: boolean;
   onClick: () => void;
   children: React.ReactNode;
   role?: string;
+  disabled?: boolean;
 }) {
   return (
     <button
@@ -45,9 +48,14 @@ function ZoomRow({
       role={role}
       aria-selected={role === "option" ? selected : undefined}
       aria-checked={role === "menuitemcheckbox" ? selected : undefined}
+      disabled={disabled}
       onClick={onClick}
-      className={`flex w-full items-center justify-between gap-4 whitespace-nowrap px-3 py-1.5 text-left text-[12px] hover:bg-white/10 ${
-        selected ? "text-white" : "text-[#ababab] hover:text-white"
+      className={`flex w-full items-center justify-between gap-4 whitespace-nowrap px-3 py-1.5 text-left text-[12px] ${
+        disabled
+          ? "cursor-default text-[#5a5a5a]"
+          : selected
+            ? "text-white hover:bg-white/10"
+            : "text-[#ababab] hover:bg-white/10 hover:text-white"
       }`}
     >
       <span className="tabular-nums">{children}</span>
@@ -218,6 +226,7 @@ export function BottomBar({
   cycle,
   showAfter = true,
   onToggleAfter,
+  compare,
   infoOpen,
   onToggleInfo,
 }: {
@@ -269,6 +278,9 @@ export function BottomBar({
   showAfter?: boolean;
   /** When given, Before/After is controlled by the parent. */
   onToggleAfter?: () => void;
+  /** Loupe: what After shows. `split` (the photo has edits and retouching)
+   *  turns the toggle into a split button whose menu picks it. */
+  compare?: { mode: CompareMode; split: boolean; onPick: (m: CompareMode) => void };
 }) {
   return (
     <div className="relative flex h-10 shrink-0 items-center justify-between border-t border-white/[0.05] bg-[#1c1c1c] px-2">
@@ -381,7 +393,7 @@ export function BottomBar({
             {(showCompare || showSprayCan || onToggleFilmstrip) && (
               <div className="h-4 w-px bg-[#474747]" />
             )}
-            {showCompare && <CompareToggle after={showAfter} onToggle={onToggleAfter} />}
+            {showCompare && <CompareToggle after={showAfter} onToggle={onToggleAfter} compare={compare} />}
           </>
         )}
         {!imageZoom && showZoom && (
@@ -416,7 +428,7 @@ export function BottomBar({
           <FilmstripToggle open={!!filmstripOpen} onToggle={onToggleFilmstrip} />
         )}
         {showSprayCan && <SprayCanToggle />}
-        {!imageZoom && showCompare && <CompareToggle after={showAfter} onToggle={onToggleAfter} />}
+        {!imageZoom && showCompare && <CompareToggle after={showAfter} onToggle={onToggleAfter} compare={compare} />}
       </div>
     </div>
   );
@@ -480,19 +492,67 @@ function SprayCanToggle() {
 
 // Before/After toggle. Shows the Before glyph first; clicking switches to the
 // After glyph (and back). Controlled by the parent when `onToggle` is given.
-function CompareToggle({ after, onToggle }: { after: boolean; onToggle?: () => void }) {
+// With `compare.split` it is a split button: the glyph toggles Before / After,
+// the chevron opens what After shows (Full changes / Only edits / Only retouch).
+function CompareToggle({
+  after,
+  onToggle,
+  compare,
+}: {
+  after: boolean;
+  onToggle?: () => void;
+  compare?: { mode: CompareMode; split: boolean; onPick: (m: CompareMode) => void };
+}) {
   const [localAfter, setLocalAfter] = useState(false);
   const isAfter = onToggle ? after : localAfter;
-  return (
-    <IconTooltip label={isAfter ? "After" : "Before"} side="top">
+  const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, setOpen);
+  const mode = compare?.split ? compare.mode : "full";
+  const afterLabel =
+    mode === "edits" ? "After · Only edits" : mode === "retouch" ? "After · Only retouch" : "After";
+  const toggle = (
+    <IconTooltip label={isAfter ? afterLabel : "Before"} shortcut={"\\"} side="top">
       <button
         type="button"
-        aria-label={isAfter ? "Showing After" : "Showing Before"}
+        aria-label={isAfter ? `Showing ${afterLabel}` : "Showing Before"}
         onClick={onToggle ?? (() => setLocalAfter((v) => !v))}
-        className="flex h-6 w-6 items-center justify-center rounded text-[#777] hover:bg-white/5 hover:text-white"
+        className={`flex h-6 w-6 items-center justify-center text-[#777] hover:bg-white/5 hover:text-white ${
+          compare ? "rounded-l" : "rounded"
+        }`}
       >
         <CompareIcon after={isAfter} className="h-5 w-5" />
       </button>
     </IconTooltip>
+  );
+  if (!compare) return toggle;
+  return (
+    <div ref={ref} className="relative flex items-center">
+      {toggle}
+      <IconTooltip label="Compare options" side="top">
+        <button
+          type="button"
+          aria-label="Compare options"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className={`flex h-6 w-4 items-center justify-center rounded-r hover:bg-white/5 hover:text-white ${
+            open ? "bg-white/10 text-white" : "text-[#777]"
+          }`}
+        >
+          <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
+        </button>
+      </IconTooltip>
+      {open && (
+        <CompareMenu
+          value={{ after: isAfter, mode }}
+          limited={!compare.split}
+          className="absolute bottom-full right-0 mb-2"
+          onPick={(m) => {
+            compare.onPick(m);
+            setOpen(false);
+          }}
+        />
+      )}
+    </div>
   );
 }
