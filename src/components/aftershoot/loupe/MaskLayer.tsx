@@ -5,6 +5,9 @@ import { prefetchAnalyses } from "./ai-masks";
 import { SAMPLE_COUNT, sampleUrl } from "../cull-data";
 import { RemovalActionBar, RemovedFills, scanPreviewOf } from "./RemovalCanvas";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
+import { BrushToolbar, type ToolbarBrush } from "./BrushToolbar";
+import { useMaskHistory } from "./mask-history";
+import { BoundingBox, Minus, PaintBrush, Plus, ScribbleLoop } from "@phosphor-icons/react";
 import {
   brushArmed,
   cancelTool,
@@ -31,10 +34,13 @@ import {
   removalPending,
   removalsOf,
   removeArea,
+  selected,
   selectedLayer,
   startTool,
   useMaskStore,
   type MaskLike,
+  type Mask,
+  type Shape,
   type P,
   type Scope,
 } from "./mask-store";
@@ -67,7 +73,7 @@ const TOOL_HINT: Record<string, string> = {
 
 export function MaskLayer({
   photoKey,
-  src,
+  src: nextSrc,
   baseFilter,
   interactive,
   scope = "mask",
@@ -87,7 +93,30 @@ export function MaskLayer({
   interactive: boolean;
   showEffects: boolean;
 }) {
-  const key = maskKeyFor(src, photoKey);
+  // Moving to another photo: keep showing this photo's masks (and the panel's)
+  // until the next photo has decoded and is on screen — the WebGL photo holds
+  // the old frame until then too — and then swap both together, so the next
+  // photo's masks never appear over the previous photo.
+  const nextKey = maskKeyFor(nextSrc, photoKey);
+  const [shown, setShown] = useState({ key: nextKey, src: nextSrc });
+  useEffect(() => {
+    if (shown.key === nextKey && shown.src === nextSrc) return;
+    let dead = false;
+    const im = new Image();
+    im.src = nextSrc;
+    im.decode()
+      .catch(() => undefined)
+      .then(() => {
+        if (!dead) setShown({ key: nextKey, src: nextSrc });
+      });
+    return () => {
+      dead = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextKey, nextSrc]);
+  const { key, src } = shown;
+  // Mask operations are history steps (⌘Z / ⇧⌘Z undo / redo them).
+  useMaskHistory(historyImage, nextKey);
   const { ui } = useMaskStore();
   const history = useAlbumHistoryContext();
   const getSlider = (scope: string, label: string) =>
@@ -237,8 +266,17 @@ export function MaskLayer({
         return;
       }
       if (k === "Delete" || k === "Backspace") {
-        const s = selectedLayer();
-        if (s.mask && s.comp) maskActions.deleteComp(s.mask.id, s.comp.id);
+        // Object Removal: the selected part, else the removal. Masking (no
+        // layers): the mask — or, while a gradient's handles are up, just that gradient.
+        if (getUi().scope === "removal") {
+          const r = selectedLayer();
+          if (r.mask && r.comp) maskActions.deleteComp(r.mask.id, r.comp.id);
+          else if (r.mask) maskActions.deleteMask(r.mask.id);
+          return stop();
+        }
+        const s = selected();
+        if (s.mask && s.comp && (s.comp.shape.t === "linear" || s.comp.shape.t === "radial"))
+          maskActions.deleteComp(s.mask.id, s.comp.id);
         else if (s.mask) maskActions.deleteMask(s.mask.id);
         return stop();
       }
@@ -493,8 +531,9 @@ export function MaskLayer({
   };
 
   /* ---------------------------------------------------------- rendering */
-  // While the people picker is open, the photo previews what's ticked. In
-  // Object Removal, the scan's ticked types preview their objects the same way.
+  // While a picker is open, the photo previews what's ticked — or, while the
+  // mouse is over a row, just that row's mask. In Object Removal, the scan's
+  // ticked types preview their objects the same way.
   const scanPreview: MaskLike | null = removing && ui.overlay.show ? scanPreviewOf(key, ui.removalPicks) : null;
   const pickPreview: MaskLike | null = ui.peoplePicker
     ? ({
@@ -504,7 +543,7 @@ export function MaskLayer({
         inverted: false,
         components: peopleOf()
           .flatMap((p) => [{ key: p.id, ref: p.ref }, ...p.parts.map((x) => ({ key: `${p.id}:${x.key}`, ref: x.ref }))])
-          .filter((x) => ui.peopleSel.includes(x.key))
+          .filter((x) => (ui.pickHover ? x.key === ui.pickHover : ui.peopleSel.includes(x.key)))
           .map((x) => ({ id: x.key, kind: "people", label: "", mode: "add", invert: false, shape: { t: "raster", ref: x.ref } })),
       } as unknown as MaskLike)
     : ui.landPicker
@@ -514,7 +553,7 @@ export function MaskLayer({
           hidden: false,
           inverted: false,
           components: landOf()
-            .filter((x) => ui.landSel.includes(x.key))
+            .filter((x) => (ui.pickHover ? x.key === ui.pickHover : ui.landSel.includes(x.key)))
             .map((x) => ({ id: x.key, kind: "landscape", label: "", mode: "add", invert: false, shape: { t: "raster", ref: x.ref } })),
         } as unknown as MaskLike)
       : removing
@@ -530,7 +569,13 @@ export function MaskLayer({
     null;
   const objBrush = interactive && ui.tool?.kind === "object" && objectVariant() === "brush" && !space;
   const brushOn = (interactive && brushArmed() && !space) || objBrush;
-  const erasing = brushOn && !objBrush && (altDown || ui.brush.erase);
+  const erasing = brushOn && !objBrush && (altDown !== ui.brush.erase);
+  // A Subtract brush (Subtract → Brush) takes area away when it paints, so its
+  // cursor shows "−"; its eraser gives area back, so that shows "+".
+  const subtractBrush = ui.tool
+    ? ui.tool.kind === "brush" && ui.tool.mode === "subtract"
+    : sel.comp?.shape.t === "brush" && sel.comp.mode === "subtract";
+  const takesAway = erasing !== subtractBrush;
   const cursorPx = ui.brush.size * (box.w || 1);
 
   return (
@@ -574,8 +619,16 @@ export function MaskLayer({
           );
         })}
 
+      {/* Hidden while the pointer is on the mask's adjustment sliders (the
+          panel sets body.as-mask-adjusting), so you see the edit itself. */}
       {interactive && overlayMask && overlayMask.components.length > 0 && (
-        <MaskOverlay mask={overlayMask} aspect={aspect} src={src} />
+        <div
+          className={`pointer-events-none absolute inset-0 transition-opacity duration-150 ${
+            pickPreview ? "" : "[body.as-mask-adjusting_&]:opacity-0"
+          }`}
+        >
+          <MaskOverlay mask={overlayMask} aspect={aspect} src={src} />
+        </div>
       )}
 
       {interactive && (
@@ -675,9 +728,34 @@ export function MaskLayer({
               if (!pin) return null;
               const active = m.id === ui.selMask;
               const first = m.components[0];
-              // The gradient being edited shows its own handles instead of a pin.
-              if (active && sel.comp && first && sel.comp.id === first.id && (first.shape.t === "linear" || first.shape.t === "radial") && !ui.tool)
-                return null;
+              // No layers: the selected mask shows a pin on EVERY gradient in it,
+              // so each stays editable (click → its handles) without a parts list.
+              if (active) {
+                const grads = m.components.filter((c) => c.shape.t === "linear" || c.shape.t === "radial");
+                const gradPins = grads
+                  .filter((c) => c.id !== sel.comp?.id)
+                  .map((c) => {
+                    const sh = c.shape as Extract<Shape, { t: "linear" | "radial" }>;
+                    const [x, y] = sh.t === "linear" ? [(sh.x1 + sh.x2) / 2, (sh.y1 + sh.y2) / 2] : [sh.cx, sh.cy];
+                    return (
+                      <GradientPin key={c.id} kind={sh.t} x={x} y={y} selected onSelect={() => maskActions.select(m.id, c.id)} />
+                    );
+                  });
+                if (first && (first.shape.t === "linear" || first.shape.t === "radial")) return gradPins;
+                return [
+                  ...gradPins,
+                  <button
+                    key={m.id}
+                    type="button"
+                    title={m.name}
+                    data-loupe-ui="brush"
+                    onPointerDown={stopDown}
+                    onClick={() => maskActions.select(m.id, null)}
+                    className="absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
+                    style={{ left: `${pin[0] * 100}%`, top: `${pin[1] * 100}%`, background: "#3b82f6", zIndex: 3, opacity: m.hidden ? 0.5 : 1, ...unscale() }}
+                  />,
+                ];
+              }
               if (first && (first.shape.t === "linear" || first.shape.t === "radial"))
                 return (
                   <GradientPin
@@ -696,7 +774,7 @@ export function MaskLayer({
                   title={m.name}
                   data-loupe-ui="brush"
                   onPointerDown={stopDown}
-                  onClick={() => maskActions.select(m.id, m.components[0]?.id ?? null)}
+                  onClick={() => maskActions.select(m.id, null)}
                   className="absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
                   style={{
                     left: `${pin[0] * 100}%`,
@@ -738,7 +816,7 @@ export function MaskLayer({
               )}
               <div className="absolute left-0 top-0" style={unscale("0 0")}>
                 <div className="absolute -left-[6px] -top-[1px] h-[2px] w-[12px] bg-white" />
-                {!erasing && <div className="absolute -left-[1px] -top-[6px] h-[12px] w-[2px] bg-white" />}
+                {!takesAway && <div className="absolute -left-[1px] -top-[6px] h-[12px] w-[2px] bg-white" />}
               </div>
             </div>
           )}
@@ -746,7 +824,7 @@ export function MaskLayer({
           {/* Tool hint */}
           {(ui.tool && TOOL_HINT[ui.tool.kind]) || brushOn ? (
             <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/75 px-3 py-1 text-[11px] text-white/90" style={{ zIndex: 5 }}>
-              {objBrush ? TOOL_HINT.objectBrush : ui.tool ? TOOL_HINT[ui.tool.kind] : erasing ? "Erasing  ·  release Alt to paint" : TOOL_HINT.brush}
+              {objBrush ? TOOL_HINT.objectBrush : ui.tool ? TOOL_HINT[ui.tool.kind] : erasing ? (altDown ? "Eraser  ·  release Alt for Brush" : "Eraser  ·  hold Alt for Brush") : TOOL_HINT.brush}
               {ui.tool && <span className="ml-2 text-white/50">Esc to cancel</span>}
             </div>
           ) : null}
@@ -841,4 +919,124 @@ function orientAt(el: Element): Orient | undefined {
 function screenScale(el: HTMLElement) {
   const r = el.getBoundingClientRect();
   return Math.sqrt((r.width * r.height) / Math.max(1, el.offsetWidth * el.offsetHeight));
+}
+
+/**
+ * Masking's brush as the proto's floating brush toolbar (same one as Object
+ * Removal, like the main app): Brush / Eraser, size + settings, reset,
+ * collapse. Shown while the brush is armed on the Masking tab.
+ */
+// Always on the photo while Masking is open (ai-region-select's toolbar):
+// disabled until a mask is selected. The pill above it picks the tool — Brush,
+// Object Brush or Object Box — and the bar holds that tool's Add / Subtract;
+// clicking the pressed one puts the tool down.
+type BarTool = "brush" | "objBrush" | "objBox";
+// The tool-switcher pill above the toolbar.
+const SHOW_TOOL_PILL = true;
+const plusMinus = (icon: React.ReactNode, sign: "add" | "subtract") => (
+  <span className="relative">
+    {icon}
+    {sign === "add" ? (
+      <Plus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
+    ) : (
+      <Minus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
+    )}
+  </span>
+);
+
+export function MaskBrushToolbar() {
+  const { ui } = useMaskStore();
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [picked, setPicked] = useState<BarTool>("brush");
+  const armed = brushArmed();
+  const b = ui.brush;
+  const objTool = ui.tool?.kind === "object" ? ui.tool : null;
+  // The tool in hand wins; otherwise the one last picked in the pill.
+  const current: BarTool = objTool ? (ui.objectMode === "brush" ? "objBrush" : "objBox") : armed ? "brush" : picked;
+  const isObj = current !== "brush";
+  // Where a tool picked here goes: the tool in hand's mask, else the selected one.
+  const target = ui.tool ? ui.tool.target : (ui.selMask ?? "new");
+  // Size: the photo-width fraction shown on the proto's 1–200 scale.
+  const size = Math.max(1, Math.round(b.size / 0.002));
+  const putDown = () => (ui.tool ? cancelTool() : maskActions.select(ui.selMask, null));
+
+  const startObject = (tool: BarTool, mode: "add" | "subtract") => {
+    maskActions.objectMode(tool === "objBrush" ? "brush" : "box");
+    void startTool("object", mode, target);
+  };
+  const startBrush = (erase: boolean) => {
+    if (objTool) cancelTool();
+    void startTool("brush", "add", target).then(() => maskActions.brush({ erase }));
+  };
+  const pick = (t: BarTool) => {
+    setPicked(t);
+    if (t === current) return;
+    if (t === "brush") startBrush(false);
+    else startObject(t, "add");
+  };
+
+  const objIcon = current === "objBrush" ? <ScribbleLoop size={16} /> : <BoundingBox size={16} />;
+  const brush: ToolbarBrush = {
+    mode: isObj ? (objTool?.mode === "subtract" ? "subtract" : "add") : b.erase ? "subtract" : "add",
+    off: isObj ? !objTool : !armed,
+    toggleMode: (m) => {
+      if (isObj) {
+        if (objTool && objTool.mode === m) return cancelTool();
+        return startObject(current, m);
+      }
+      const erase = m === "subtract";
+      if (armed && erase === b.erase) return putDown();
+      if (armed) return maskActions.brush({ erase });
+      startBrush(erase);
+    },
+    icons: isObj ? { add: plusMinus(objIcon, "add"), subtract: plusMinus(objIcon, "subtract") } : undefined,
+    labels: isObj
+      ? { add: `${current === "objBrush" ? "Object Brush" : "Object Box"} · Add`, subtract: `${current === "objBrush" ? "Object Brush" : "Object Box"} · Subtract` }
+      : { add: "Brush", subtract: "Eraser (hold ⌥)" },
+    disableSubtract: isObj && target === "new",
+    hideSize: current === "objBox",
+    // Object tools: the panel's Select Object settings (Feather / Edge), plus
+    // Size for Object Brush.
+    rows: isObj
+      ? [
+          ...(current === "objBrush"
+            ? [{ label: "Brush Size", value: size, min: 1, max: 200, initial: 50, onChange: (n: number) => maskActions.brush({ size: Math.max(0.004, Math.min(0.4, n * 0.002)) }) }]
+            : []),
+          { label: "Feather", value: ui.objectOpts.feather, min: 0, max: 100, initial: 0, onChange: (v: number) => maskActions.objectOpts({ feather: v }) },
+          { label: "Edge", value: ui.objectOpts.edge, min: -100, max: 100, initial: 0, centered: true, onChange: (v: number) => maskActions.objectOpts({ edge: v }) },
+        ]
+      : undefined,
+    tools: SHOW_TOOL_PILL ? [
+      { id: "brush", label: "Brush", icon: <PaintBrush size={20} />, onSelect: () => pick("brush") },
+      { id: "objBrush", label: "Object Brush", icon: <ScribbleLoop size={20} />, onSelect: () => pick("objBrush") },
+      { id: "objBox", label: "Object Box", icon: <BoundingBox size={20} />, onSelect: () => pick("objBox") },
+    ] : undefined,
+    activeToolId: current,
+    // ai-region-select: the whole bar greys out with no paintable mask selected
+    // (none, a gradient, or another tool in hand). Collapse and drag still work.
+    disabled:
+      !armed && !objTool && (!ui.selMask || !!ui.tool || ["linear", "radial"].includes(selected().comp?.shape.t ?? "")),
+    size,
+    setSize: (v) => {
+      const n = typeof v === "function" ? v(size) : v;
+      maskActions.brush({ size: Math.max(0.004, Math.min(0.4, n * 0.002)) });
+    },
+    feather: Math.round(b.feather * 100),
+    setFeather: (n) => maskActions.brush({ feather: n / 100 }),
+    opacity: Math.round(b.flow * 100),
+    setOpacity: (n) => maskActions.brush({ flow: Math.max(0.01, n / 100) }),
+    defaultOpacity: 100,
+    menu,
+    setMenu,
+    // Reset: clears the brush strokes on this mask (the rest of it stays).
+    clear: () => {
+      const s = selected();
+      if (s.mask && s.comp?.shape.t === "brush") return maskActions.deleteComp(s.mask.id, s.comp.id);
+      const id = ui.tool ? (ui.tool.target !== "new" ? ui.tool.target : null) : ui.selMask;
+      const m = id ? masksOf(ui.photo).find((x) => x.id === id) : undefined;
+      const last = m?.components[m.components.length - 1];
+      if (m && last && last.kind === "brush" && last.mode === "add") maskActions.deleteComp(m.id, last.id);
+    },
+  };
+  return <BrushToolbar brush={brush} />;
 }

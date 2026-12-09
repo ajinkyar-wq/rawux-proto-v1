@@ -16,7 +16,8 @@ import {
 } from "../history/album-history";
 import { effectiveCropOf, straightenOf } from "./crop-config";
 import { useWbPickerActive, wbPicker } from "./wb-picker";
-import { MaskLayer } from "./MaskLayer";
+import { MaskBrushToolbar, MaskLayer } from "./MaskLayer";
+import { RemovalBrushToolbar } from "./RemovalCanvas";
 import { EditedPhotoGL } from "./PhotoGL";
 import { photoUrl } from "../cull-data";
 import { ImageInfoCard } from "./ImageInfoCard";
@@ -572,6 +573,9 @@ export function LoupeView({
               }
               canvasOverlay={
                 <>
+                  {/* Brush toolbar: Masking's, and Object Removal's own (same toolbar, its own settings). */}
+                  {activeRail === "mask" && <MaskBrushToolbar />}
+                  {activeRail === "patch" && <RemovalBrushToolbar />}
                   {/* Image info floats over the canvas (ⓘ in the bottom bar). */}
                   {infoOpen && (
                     <ImageInfoCard
