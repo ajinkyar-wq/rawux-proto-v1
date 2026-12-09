@@ -3,7 +3,8 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { sliderKey, useAlbumHistoryContext } from "../history/album-history";
 import { prefetchAnalyses } from "./ai-masks";
 import { SAMPLE_COUNT, sampleUrl } from "../cull-data";
-import { RemovalActionBar, RemovedFills, scanPreviewOf } from "./RemovalCanvas";
+import { RemovalActionBar, RemovedFills } from "./RemovalCanvas";
+import { scanPreviewOf } from "./removal-tools";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
 import { BrushToolbar, type ToolbarBrush } from "./BrushToolbar";
 import { useMaskHistory } from "./mask-history";
@@ -34,6 +35,7 @@ import {
   removalPending,
   removalsOf,
   removeArea,
+  deleteRemoval,
   selected,
   selectedLayer,
   startTool,
@@ -253,14 +255,15 @@ export function MaskLayer({
           removeDraft();
           return stop();
         }
-        // Editing a removed area: Enter is Done (its changes already apply).
-        if (u.editing) {
-          maskActions.doneEditing();
-          return stop();
-        }
-        const r = removalsOf(u.photo).find((x) => x.id === u.selMask);
+        // A removed area with changes: Enter is Save Changes. Editing with
+        // nothing changed: Enter closes it.
+        const r = removalsOf(u.photo).find((x) => x.id === (u.editing ?? u.selMask));
         if (r && removalPending(r)) {
           removeArea(r.id);
+          return stop();
+        }
+        if (u.editing) {
+          maskActions.doneEditing();
           return stop();
         }
         return;
@@ -271,6 +274,7 @@ export function MaskLayer({
         if (getUi().scope === "removal") {
           const r = selectedLayer();
           if (r.mask && r.comp) maskActions.deleteComp(r.mask.id, r.comp.id);
+          else if (r.mask && removalsOf(getUi().photo).some((x) => x.id === r.mask!.id)) deleteRemoval(r.mask.id);
           else if (r.mask) maskActions.deleteMask(r.mask.id);
           return stop();
         }
@@ -824,7 +828,24 @@ export function MaskLayer({
           {/* Tool hint */}
           {(ui.tool && TOOL_HINT[ui.tool.kind]) || brushOn ? (
             <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/75 px-3 py-1 text-[11px] text-white/90" style={{ zIndex: 5 }}>
-              {objBrush ? TOOL_HINT.objectBrush : ui.tool ? TOOL_HINT[ui.tool.kind] : erasing ? (altDown ? "Eraser  ·  release Alt for Brush" : "Eraser  ·  hold Alt for Brush") : TOOL_HINT.brush}
+              {objBrush
+                ? TOOL_HINT.objectBrush
+                : removing && brushOn
+                  ? // Object Removal: Brush · Add / Subtract, as on its toolbar.
+                    erasing
+                    ? altDown
+                      ? "Brush · Subtract  ·  release ⌥ to add"
+                      : "Brush · Subtract  ·  hold ⌥ to add  ·  [ ] size"
+                    : altDown
+                      ? "Brush · Add  ·  release ⌥ to subtract"
+                      : "Brush · Add  ·  hold ⌥ to subtract  ·  [ ] size"
+                  : ui.tool
+                    ? TOOL_HINT[ui.tool.kind]
+                    : erasing
+                      ? altDown
+                        ? "Eraser  ·  release Alt for Brush"
+                        : "Eraser  ·  hold Alt for Brush"
+                      : TOOL_HINT.brush}
               {ui.tool && <span className="ml-2 text-white/50">Esc to cancel</span>}
             </div>
           ) : null}

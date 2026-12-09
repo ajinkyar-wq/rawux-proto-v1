@@ -49,6 +49,8 @@ export type ToolbarBrush = {
   /** Tool switcher (ai-region-select): a pill above the bar with a dropdown. */
   tools?: ToolbarPick[];
   activeToolId?: string;
+  /** Hold the tool list open (no tool picked yet): the bar stays folded until one is. */
+  toolsOpen?: boolean;
 };
 
 export type ToolbarRow = {
@@ -196,8 +198,11 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
   // Tool switcher pill — a separate floating element sitting just outside the
   // bar on its leading edge (above it vertical, left of it horizontal).
   const tools = brush.tools?.length ? brush.tools : null;
+  // A tool with nothing to set (empty rows, e.g. Lasso): no settings button or panel.
+  const noSettings = !!brush.rows && brush.rows.length === 0;
   const activeTool = tools?.find((t) => t.id === brush.activeToolId) ?? tools?.[0];
-  const [toolMenuOpen, setToolMenuOpen] = useState(false);
+  const [menuToggled, setToolMenuOpen] = useState(false);
+  const toolMenuOpen = menuToggled || !!brush.toolsOpen;
   const pillRef = useRef<HTMLDivElement>(null);
   const PILL = 46; // same as the bar's width: 32px button + padding + border
   const PILL_GAP = 8;
@@ -429,7 +434,7 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
   return (
     <>
       <div ref={wrapRef} data-loupe-ui className="contents text-[#e2e2e2]">
-        {showSize && !collapsed && (
+        {showSize && !collapsed && !noSettings && (
           <div className="absolute z-30" style={getSettingsStyle()} onMouseDown={(e) => e.stopPropagation()}>
             <SettingsPanel brush={brush} />
           </div>
@@ -486,7 +491,7 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
                         setToolMenuOpen(false);
                         t.onSelect();
                       }}
-                      className={`${btn(t.id === activeTool.id)} transition-opacity delay-[40ms] duration-150 ${
+                      className={`${btn(t.id === brush.activeToolId)} transition-opacity delay-[40ms] duration-150 ${
                         toolMenuOpen ? "opacity-100" : "opacity-0"
                       }`}
                     >
@@ -545,7 +550,7 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
 
           {!collapsed && (
             <>
-              {brush.hideSize ? (
+              {noSettings ? null : brush.hideSize ? (
                 <IconTooltip label="Settings" side={tip}>
                   <button
                     type="button"
@@ -599,7 +604,7 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
           </IconTooltip>
         </div>
       </div>
-      {menu && menuPos && (
+      {menu && menuPos && !noSettings && (
         <div ref={menuRef} className="absolute z-40" style={menuPos}>
           <SettingsPanel brush={brush} />
         </div>

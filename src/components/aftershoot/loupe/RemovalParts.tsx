@@ -1,18 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { CaretDown, Eye, EyeSlash, X } from "@phosphor-icons/react";
-import { Checkbox } from "../primitives";
+import { Eye, EyeSlash, X } from "@phosphor-icons/react";
 import { IconTooltip } from "../IconTooltip";
 import { SliderHistoryContext } from "../history/album-history";
 import { SliderRow } from "./slider-primitives";
 import { Section } from "./EditPanel";
 import {
-  cancelTool,
-  commitLandscape,
-  commitPeople,
-  landOf,
+  deleteRemoval,
   maskActions,
   maskUrl,
-  peopleOf,
   useMaskStore,
   type Component,
   type Layer,
@@ -22,8 +17,7 @@ import {
 import { maskImageStyle } from "./MaskLayer";
 
 // Object Removal's own panel pieces: the removal row (with its sub-masks and
-// Add / Subtract), the People / Landscape pickers, Select Object and Brush
-// options, and the menu. They started as copies of Masking's (MaskingPanel)
+// Add / Subtract), a selected object's Feather / Edge, and the menu. They started as copies of Masking's (MaskingPanel)
 // and are kept apart on purpose: change them here for Object Removal only.
 // What drawing does (mask-store) and the canvas (MaskLayer) stay shared.
 
@@ -102,83 +96,6 @@ export function RemovalMenu({
   );
 }
 
-/* --------------------------------------------------------------- pickers */
-
-const pickRow = "flex cursor-pointer items-center gap-2 text-[12px] text-neutral-200";
-
-/** The picker's button: what it does to the removal it was opened from. */
-function commitLabel(mode: Mode | undefined) {
-  return mode === "subtract" ? "Subtract from removal" : "Add to removal";
-}
-
-function PickerButtons({ disabled, onCommit }: { disabled: boolean; onCommit: () => void }) {
-  const { ui } = useMaskStore();
-  return (
-    <div className="flex gap-2">
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={onCommit}
-        className="rounded bg-white/[0.08] px-2 py-1 text-[12px] text-white hover:bg-white/[0.12] disabled:opacity-40"
-      >
-        {commitLabel(ui.tool?.mode)}
-      </button>
-      <button type="button" onClick={cancelTool} className="px-2 py-1 text-[12px] text-neutral-400 hover:text-white">
-        Cancel
-      </button>
-    </div>
-  );
-}
-
-export function RemovalPeoplePicker() {
-  const { ui } = useMaskStore();
-  const people = peopleOf().filter((p) => !ui.peopleOnly || p.id === ui.peopleOnly);
-  return (
-    <div className="flex flex-col gap-3">
-      {people.length === 0 && <span className="text-[12px] text-neutral-400">No people detected</span>}
-      {people.map((p) => (
-        <div key={p.id} className="flex flex-col gap-2">
-          <span className="text-[12px] text-neutral-400">{p.name}</span>
-          <label className={pickRow}>
-            <Checkbox checked={ui.peopleSel.includes(p.id)} onChange={() => maskActions.togglePerson(p.id)} />
-            Entire Person
-          </label>
-          {p.parts.map((x) => {
-            const key = `${p.id}:${x.key}`;
-            return (
-              <label key={key} className={pickRow}>
-                <Checkbox checked={ui.peopleSel.includes(key)} onChange={() => maskActions.togglePerson(key)} />
-                {x.label}
-              </label>
-            );
-          })}
-        </div>
-      ))}
-      <PickerButtons disabled={!ui.peopleSel.length} onCommit={() => commitPeople(ui.peopleSel, false)} />
-    </div>
-  );
-}
-
-export function RemovalLandscapePicker() {
-  const { ui } = useMaskStore();
-  const land = landOf();
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-2">
-        <span className="text-[12px] text-neutral-400">Landscape</span>
-        {land.length === 0 && <span className="text-[12px] text-neutral-400">No landscape detected</span>}
-        {land.map((x) => (
-          <label key={x.key} className={pickRow}>
-            <Checkbox checked={ui.landSel.includes(x.key)} onChange={() => maskActions.toggleLand(x.key)} />
-            {x.label}
-          </label>
-        ))}
-      </div>
-      <PickerButtons disabled={!ui.landSel.length} onCommit={() => commitLandscape(ui.landSel, false)} />
-    </div>
-  );
-}
-
 /* ----------------------------------------------------------- removal row */
 
 export function RemovalThumb({ mask, size }: { mask: MaskLike; size: number }) {
@@ -198,7 +115,10 @@ export function RemovalThumb({ mask, size }: { mask: MaskLike; size: number }) {
   );
 }
 
-/** A removal (or the draft) as an accordion row: its sub-masks, then Add / Subtract. */
+/**
+ * A removal (or the draft) as one row: thumbnail, name, eye. No list of the
+ * strokes / objects it's made of; selected, it shows Add / Subtract under it.
+ */
 export function RemovalRow({
   removal,
   active,
@@ -214,15 +134,9 @@ export function RemovalRow({
 }) {
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const [expanded, setExpanded] = useState(true);
-  // Click selects (and expands); clicking the selected row again collapses / expands it.
+  // Selects the removal itself (no part), so nothing gets armed by it.
   const select = () => {
-    if (active) {
-      setExpanded((v) => !v);
-      return;
-    }
-    setExpanded(true);
-    maskActions.select(removal.id, removal.components[0]?.id ?? null);
+    if (!active) maskActions.select(removal.id, null);
   };
 
   return (
@@ -241,21 +155,6 @@ export function RemovalRow({
           active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
         }`}
       >
-        <button
-          type="button"
-          aria-label={active && expanded ? "Collapse" : "Expand"}
-          onClick={(e) => {
-            e.stopPropagation();
-            select();
-          }}
-          className="-mr-1.5 shrink-0"
-        >
-          <CaretDown
-            size={12}
-            weight="fill"
-            className={`text-neutral-400 transition-transform ${active && expanded ? "" : "-rotate-90"}`}
-          />
-        </button>
         <RemovalThumb mask={removal} size={40} />
         {renaming ? (
           <RenameInput layer={removal} onDone={() => setRenaming(false)} />
@@ -271,6 +170,7 @@ export function RemovalRow({
           </span>
         )}
         {!draft && (
+          <>
           <IconTooltip label={removal.hidden ? "Show removal" : "Hide removal"}>
             <button
               type="button"
@@ -284,18 +184,26 @@ export function RemovalRow({
               {removal.hidden ? <EyeSlash size={16} weight="light" /> : <Eye size={16} weight="light" />}
             </button>
           </IconTooltip>
+          <IconTooltip label="Delete removal">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                deleteRemoval(removal.id);
+              }}
+              className="rounded p-0.5 text-neutral-500 hover:bg-white/5 hover:text-white"
+            >
+              <X size={16} weight="light" />
+            </button>
+          </IconTooltip>
+          </>
         )}
       </div>
 
-      {active && expanded && (
-        <div className="ml-[40px] flex flex-col gap-1 border-l border-white/10 pl-3">
-          {removal.components.map((c, i) => (
-            <PartRow key={c.id} layer={removal} comp={c} first={i === 0} />
-          ))}
-          <div className="flex gap-3 pt-0.5">
-            <AddButton mode="add" items={addItems("add")} />
-            <AddButton mode="subtract" items={addItems("subtract")} />
-          </div>
+      {active && (
+        <div className="ml-[52px] flex gap-3">
+          <AddButton mode="add" items={addItems("add")} />
+          <AddButton mode="subtract" items={addItems("subtract")} />
         </div>
       )}
 
@@ -305,7 +213,7 @@ export function RemovalRow({
           onClose={() => setMenu(null)}
           items={[
             { label: "Rename", onClick: () => setRenaming(true) },
-            { label: "Delete", onClick: () => maskActions.deleteMask(removal.id) },
+            { label: "Delete", onClick: () => deleteRemoval(removal.id) },
           ]}
         />
       )}
@@ -338,41 +246,6 @@ function RenameInput({ layer, onDone }: { layer: Layer; onDone: () => void }) {
 
 const MODE_LABEL: Record<Mode, string> = { add: "Add", subtract: "Subtract", intersect: "Intersect" };
 
-/** One sub-mask of a removal: select it, or ✕ to take it out. */
-function PartRow({ layer, comp, first }: { layer: Layer; comp: Component; first: boolean }) {
-  const { ui } = useMaskStore();
-  const active = ui.selComp === comp.id;
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={() => maskActions.select(layer.id, comp.id)}
-      onKeyDown={(e) => e.key === "Enter" && maskActions.select(layer.id, comp.id)}
-      className={`-mx-1.5 flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 ${
-        active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
-      }`}
-    >
-      <RemovalThumb mask={{ components: [{ ...comp, mode: "add" }], inverted: false }} size={24} />
-      <span className="min-w-0 flex-1 truncate text-[12px] text-neutral-200">
-        {!first && comp.mode !== "add" ? `${MODE_LABEL[comp.mode]} · ` : ""}
-        {comp.label}
-      </span>
-      <IconTooltip label="Remove">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            maskActions.deleteComp(layer.id, comp.id);
-          }}
-          className="rounded p-0.5 text-neutral-500 hover:bg-white/5 hover:text-white"
-        >
-          <X size={14} weight="light" />
-        </button>
-      </IconTooltip>
-    </div>
-  );
-}
-
 function AddButton({ mode, items }: { mode: Mode; items: RemovalMenuItem[] }) {
   const [at, setAt] = useState<{ x: number; y: number; top: number } | null>(null);
   return (
@@ -394,40 +267,6 @@ function AddButton({ mode, items }: { mode: Mode; items: RemovalMenuItem[] }) {
 
 /* ------------------------------------------------------------ tool options */
 
-/** Rectangle select / Object Brush: Feather / Edge for the next object (and Size for the brush). */
-export function RemovalObjectOptions({ title, size = false }: { title: string; size?: boolean }) {
-  const { ui } = useMaskStore();
-  return (
-    <SliderHistoryContext.Provider value={null}>
-      <Section title={title}>
-        {size && (
-          <SliderRow
-            key="obj-size"
-            label="Size"
-            signed={false}
-            initial={(ui.brush.size / 0.4) * 100}
-            max={100}
-            onChange={(v) => maskActions.brush({ size: Math.max(0.004, (v / 100) * 0.4) })}
-          />
-        )}
-        <SliderRow
-          key="obj-feather"
-          label="Feather"
-          signed={false}
-          initial={ui.objectOpts.feather}
-          onChange={(v) => maskActions.objectOpts({ feather: v })}
-        />
-        <SliderRow
-          key="obj-edge"
-          label="Edge"
-          initial={ui.objectOpts.edge}
-          onChange={(v) => maskActions.objectOpts({ edge: v })}
-        />
-      </Section>
-    </SliderHistoryContext.Provider>
-  );
-}
-
 /** A selected object in a removal: tune its Feather / Edge after it's made. */
 export function RemovalObjectEdgeOptions({ comp, layerId }: { comp: Component; layerId: string }) {
   const upd = (patch: Partial<Component>) => maskActions.updateComp(layerId, comp.id, (c) => ({ ...c, ...patch }));
@@ -444,36 +283,5 @@ export function RemovalObjectEdgeOptions({ comp, layerId }: { comp: Component; l
         <SliderRow key={`edge-${comp.id}`} label="Edge" initial={comp.edge ?? 0} onChange={(v) => upd({ edge: v })} />
       </Section>
     </SliderHistoryContext.Provider>
-  );
-}
-
-/** The removal brush's Size / Feather / Flow. */
-export function RemovalBrushSliders({ compId }: { compId?: string }) {
-  const { ui } = useMaskStore();
-  return (
-    <>
-      <SliderRow
-        key={`size-${compId}`}
-        label="Size"
-        signed={false}
-        initial={(ui.brush.size / 0.4) * 100}
-        max={100}
-        onChange={(v) => maskActions.brush({ size: Math.max(0.004, (v / 100) * 0.4) })}
-      />
-      <SliderRow
-        key={`feather-${compId}`}
-        label="Feather"
-        signed={false}
-        initial={ui.brush.feather * 100}
-        onChange={(v) => maskActions.brush({ feather: v / 100 })}
-      />
-      <SliderRow
-        key={`flow-${compId}`}
-        label="Flow"
-        signed={false}
-        initial={ui.brush.flow * 100}
-        onChange={(v) => maskActions.brush({ flow: Math.max(0.01, v / 100) })}
-      />
-    </>
   );
 }

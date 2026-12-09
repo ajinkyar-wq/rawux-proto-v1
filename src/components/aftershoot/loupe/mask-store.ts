@@ -227,7 +227,7 @@ type SavedSettings = Partial<Pick<ScopeSettings, "overlay" | "brush" | "pins">>;
 // Mask settings stay at the top level (the shape saved before removal had its own).
 const savedUi = load(LS_UI, {} as SavedSettings & { removal?: SavedSettings });
 
-function settingsFrom(saved: SavedSettings | undefined): ScopeSettings {
+function settingsFrom(saved: SavedSettings | undefined, keepOpacity = false): ScopeSettings {
   return {
     overlay: {
       show: true,
@@ -235,10 +235,10 @@ function settingsFrom(saved: SavedSettings | undefined): ScopeSettings {
       mode: "color",
       color: "#ff3b30",
       opacity: 50,
-      // Show Overlay and opacity are remembered; colour / mode are fixed (no UI for them).
-      ...(saved?.overlay
-        ? { show: saved.overlay.show, opacity: saved.overlay.opacity ?? 50 }
-        : {}),
+      // Show Overlay is remembered (Object Removal also keeps its opacity);
+      // colour / mode are fixed (no UI for them).
+      ...(saved?.overlay ? { show: saved.overlay.show } : {}),
+      ...(saved?.overlay && keepOpacity ? { opacity: saved.overlay.opacity ?? 50 } : {}),
     },
     pins: saved?.pins ?? true,
     brush: {
@@ -255,8 +255,10 @@ function settingsFrom(saved: SavedSettings | undefined): ScopeSettings {
 /** The settings of the rail NOT in view (the one in view lives in `ui`). */
 const stash: Record<Scope, ScopeSettings> = {
   mask: settingsFrom(savedUi),
-  removal: settingsFrom(savedUi.removal),
+  removal: settingsFrom(savedUi.removal, true),
 };
+/** Each rail's selection when it was left (per photo), to come back to. */
+const selStash: Partial<Record<Scope, { photo: string; selMask: string | null; selComp: string | null }>> = {};
 function settingsOf(scope: Scope): ScopeSettings {
   return scope === ui.scope
     ? { overlay: ui.overlay, brush: ui.brush, pins: ui.pins, objectOpts: ui.objectOpts }
@@ -461,6 +463,25 @@ export function removeDraft() {
     });
   }, REMOVE_MS);
 }
+/** Deletes a removed area: the photo comes back there (Undo in the toast puts it back). */
+export function deleteRemoval(id: string) {
+  const photo = ui.photo;
+  const rs = removalsOf(photo);
+  const at = rs.findIndex((x) => x.id === id);
+  if (at < 0) return;
+  // Unsaved edits go; Undo brings back what was removed.
+  const r = rs[at].done ? { ...rs[at], components: rs[at].done! } : rs[at];
+  if (ui.editing === id) ui = { ...ui, editing: null };
+  setRemovals((xs) => xs.filter((x) => x.id !== id), photo);
+  if (ui.selMask === id) setUi({ selMask: null, selComp: null, tool: null });
+  useCullStore.getState().showToast(`${r.name} deleted`, {
+    label: "Undo",
+    onClick: () => {
+      setRemovals((xs) => (xs.some((x) => x.id === r.id) ? xs : [...xs.slice(0, at), r, ...xs.slice(at)]), photo);
+      if (ui.photo === photo && ui.scope === "removal") setUi({ selMask: r.id, selComp: null });
+    },
+  });
+}
 export function getUi() {
   return ui;
 }
@@ -496,12 +517,9 @@ function setLayer(id: string, fn: (l: Layer) => Layer | null, photo = ui.photo, 
     });
   if (masksOf(photo).some((m) => m.id === id)) setMasks(one, photo);
   else if (removalsOf(photo).some((r) => r.id === id)) {
-    // A removed area applies its changes right away (what's removed follows
-    // its components), and changing it opens its Editing section.
-    setRemovals(
-      (rs) => one(rs).map((r) => (r.id === id && reshaped ? { ...r, done: r.components } : r)),
-      photo,
-    );
+    // Changing a removed area opens its Editing section; the change waits
+    // for Save Changes (Clear takes it back to what was removed).
+    setRemovals(one, photo);
     if (reshaped && photo === ui.photo && ui.editing !== id) setUi({ editing: id });
   }
 }
@@ -943,8 +961,11 @@ export async function startTool(
   // No layers: the brush is just Brush (adds) / Eraser (removes) on the mask.
   // Add → Brush starts on Brush, Subtract → Brush starts on Eraser; both paint
   // into the mask's latest brush (see beginStroke). Intersect → Brush stays its own.
-  if (kind === "brush" && !isRemovalTarget(target)) {
-    const erase = mode === "subtract" && target !== "new";
+  // Object Removal works the same (a removal not started yet counts as new), so
+  // the floating toolbar's Brush / Eraser always shows what the panel picked.
+  if (kind === "brush") {
+    const fresh = target === "new" || (target === "removal" && !draftLayer());
+    const erase = mode === "subtract" && !fresh;
     if (erase) mode = "add";
     if (ui.brush.erase !== erase) ui = { ...ui, brush: { ...ui.brush, erase } };
   }
@@ -1158,21 +1179,30 @@ export function removalPending(r: Removal) {
 /** Removes what a removal covers now (mocked: a short busy state). */
 export function removeArea(id: string) {
   const photo = ui.photo;
-  if (ui.busy || !removalsOf(photo).some((r) => r.id === id)) return;
-  setUi({ busy: "Removing object…", tool: null });
+  const r = removalsOf(photo).find((x) => x.id === id);
+  if (ui.busy || !r) return;
+  // Save Changes on a removed area, or Remove on a new one.
+  setUi({ busy: r.done ? "Saving changes…" : "Removing object…", tool: null });
   setTimeout(() => {
-    ui = { ...ui, busy: null };
+    ui = { ...ui, busy: null, editing: ui.editing === id ? null : ui.editing };
     setRemovals((rs) => rs.map((r) => (r.id === id ? { ...r, done: r.components } : r)), photo);
   }, REMOVE_MS);
 }
 
-/** Cancel: back to what was last removed — or, never removed, drop the removal. */
+/** Clear: back to what was last removed (ends editing) — or, never removed, drop the removal. */
 export function cancelArea(id: string) {
   const r = removalsOf(ui.photo).find((x) => x.id === id);
   if (!r) return;
   if (!r.done) return maskActions.deleteMask(id);
+  if (ui.editing === id) ui = { ...ui, editing: null };
   setRemovals((rs) => rs.map((x) => (x.id === id ? { ...x, components: x.done! } : x)));
-  setUi({ selComp: r.done[0]?.id ?? null });
+  setUi({ selComp: null, tool: null });
+}
+
+/** Leaving a photo or Object Removal: unsaved changes to removed areas are dropped (like the draft). */
+function dropUnsavedEdits(photo: string) {
+  if (!removalsOf(photo).some((r) => r.done && removalPending(r))) return;
+  setRemovals((rs) => rs.map((r) => (r.done && removalPending(r) ? { ...r, components: r.done } : r)), photo);
 }
 
 /** Rough box [x1, y1, x2, y2] of what a removal covers (for the Remove / Cancel bar). */
@@ -1205,6 +1235,30 @@ export function boundsOf(l: Pick<Layer, "components">): [number, number, number,
   return [c(x1), c(y1), c(x2), c(y2)];
 }
 
+/**
+ * Rough box of what changed on a removed area since it was last removed: new
+ * parts and new strokes, added or subtracted (so the Clear / Save Changes bar
+ * sits under the edit, like Remove under a new drawing). Null = no change to
+ * place it by (e.g. a part taken out); then the whole area is used.
+ */
+export function changeBoundsOf(r: Removal): [number, number, number, number] | null {
+  const before = new Map((r.done ?? []).map((c) => [c.id, c]));
+  const changed: Component[] = [];
+  for (const c of r.components) {
+    const old = before.get(c.id);
+    if (!old) changed.push(c);
+    else if (c.shape.t === "brush" && old.shape.t === "brush" && c.shape.strokes.length > old.shape.strokes.length)
+      changed.push({ ...c, shape: { ...c.shape, strokes: c.shape.strokes.slice(old.shape.strokes.length) } });
+  }
+  // Placed by where the edit is, whether it adds or takes away.
+  const asAdd = changed.map((c) => ({
+    ...c,
+    mode: "add" as const,
+    shape: c.shape.t === "brush" ? { ...c.shape, strokes: c.shape.strokes.map((st) => ({ ...st, erase: false })) } : c.shape,
+  }));
+  return boundsOf({ components: asAdd });
+}
+
 export const maskActions = {
   /** Object Removal: the ticked result types, previewed on the photo. */
   removalPicks(types: string[]) {
@@ -1220,14 +1274,23 @@ export const maskActions = {
   setScope(scope: Scope) {
     if (scope === ui.scope) return;
     if (scope !== "removal") draft = null;
+    if (ui.scope === "removal") dropUnsavedEdits(ui.photo);
     stash[ui.scope] = settingsOf(ui.scope);
+    // Each rail comes back to what it had selected on this photo (else its last entry).
+    selStash[ui.scope] = { photo: ui.photo, selMask: ui.selMask, selComp: ui.selComp };
     ui = { ...ui, editing: null, ...stash[scope] };
     const ls = layersOf(ui.photo, scope);
+    const back = selStash[scope];
+    const kept = back?.photo === ui.photo ? ls.find((m) => m.id === back.selMask) : undefined;
     const last = ls[ls.length - 1];
     setUi({
       scope,
-      selMask: last?.id ?? null,
-      selComp: last?.components[0]?.id ?? null,
+      selMask: kept?.id ?? last?.id ?? null,
+      selComp: kept
+        ? (kept.components.some((c) => c.id === back!.selComp) ? back!.selComp : null)
+        : scope === "removal"
+          ? null // a removal is selected as a whole (no part, so nothing gets armed)
+          : (last?.components[0]?.id ?? null),
       hoverMask: null,
       tool: null,
       peoplePicker: false,
@@ -1238,6 +1301,7 @@ export const maskActions = {
     if (photo === ui.photo && src === ui.src) return;
     if (photo !== ui.photo) {
       draft = null;
+      if (ui.photo) dropUnsavedEdits(ui.photo);
       ui = { ...ui, editing: null };
     }
     const ms = layersOf(photo);
@@ -1246,7 +1310,8 @@ export const maskActions = {
       photo,
       src,
       selMask: ms[ms.length - 1]?.id ?? null,
-      selComp: ms[ms.length - 1]?.components[0]?.id ?? null,
+      // A removal is selected as a whole (no part, so nothing gets armed).
+      selComp: ui.scope === "removal" ? null : (ms[ms.length - 1]?.components[0]?.id ?? null),
       hoverMask: null,
       pickHover: null,
       tool: null,
@@ -1294,7 +1359,7 @@ export const maskActions = {
       record,
     );
   },
-  /** Done: closes a removed area's Editing section (its changes are already applied). */
+  /** Closes a removed area's Editing section (nothing unsaved in it). */
   doneEditing() {
     if (ui.editing) setUi({ editing: null, tool: null, peoplePicker: false, landPicker: false });
   },
@@ -1304,7 +1369,7 @@ export const maskActions = {
     setLayer(id, () => null);
     const ls = layersOf(ui.photo, scope);
     const last = ls[ls.length - 1];
-    setUi({ selMask: last?.id ?? null, selComp: last?.components[0]?.id ?? null });
+    setUi({ selMask: last?.id ?? null, selComp: scope === "removal" ? null : (last?.components[0]?.id ?? null) });
   },
   deleteComp(maskId: string, compId: string) {
     const m = layersOf(ui.photo, scopeOfLayer(maskId) ?? ui.scope).find((x) => x.id === maskId);

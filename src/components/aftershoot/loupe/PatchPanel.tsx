@@ -1,21 +1,11 @@
 import { useEffect, useState } from "react";
 import {
-  BoundingBox,
   CaretDown,
-  Mountains,
-  PaintBrush,
-  User,
-  UsersThree,
   Warning,
 } from "@phosphor-icons/react";
-import { SliderHistoryContext, useHistoryToggle, useHistoryValues } from "../history/album-history";
-import { Section } from "./EditPanel";
+import { useHistoryToggle, useHistoryValues } from "../history/album-history";
 import {
-  RemovalBrushSliders,
-  RemovalLandscapePicker,
   RemovalObjectEdgeOptions,
-  RemovalObjectOptions,
-  RemovalPeoplePicker,
   RemovalRow,
   type RemovalMenuItem,
 } from "./RemovalParts";
@@ -23,14 +13,9 @@ import {
   Button,
   Checkbox,
   IconButton,
-  Lasso,
-  PaintBrush as BrushIcon,
-  Selection,
-  type Icon,
 } from "@/features/import/ui-kit";
-import { type as dsType } from "@/features/import/ui-kit/tokens";
+import { activeRemovalTool, REMOVAL_TOOLS } from "./removal-tools";
 import {
-  brushArmed,
   cancelTool,
   DRAFT_ID,
   draftActions,
@@ -40,6 +25,9 @@ import {
   REMOVAL_TYPES,
   removalsOf,
   removeDetected,
+  removalPending,
+  removeArea,
+  cancelArea,
   removeDraft,
   scanPhoto,
   scanResultsOf,
@@ -47,7 +35,6 @@ import {
   useMaskStore,
   type Mode,
   type Removal,
-  type ToolKind,
 } from "./mask-store";
 
 // Object Removal. Same interactions as Masking, on the photo's removals
@@ -55,19 +42,6 @@ import {
 // Manual Patch tools draw like Masking's Brush / Select Object. The rows,
 // pickers and options are Object Removal's own (RemovalParts), so they can
 // change without touching Masking. The canvas side is MaskLayer (scope "removal").
-
-type PatchTool = "brush" | "rect" | "lasso";
-const PATCH_TOOLS: {
-  id: PatchTool;
-  label: string;
-  icon: Icon;
-  kind: ToolKind;
-  variant?: "box" | "brush";
-}[] = [
-  { id: "brush", label: "Brush", icon: BrushIcon, kind: "brush" },
-  { id: "rect", label: "Rectangle select", icon: Selection, kind: "object", variant: "box" },
-  { id: "lasso", label: "Lasso", icon: Lasso, kind: "lasso" },
-];
 
 const NO_OBJECTS = Object.fromEntries(REMOVAL_TYPES.map((r) => [r.type, 0])) as Record<
   string,
@@ -142,7 +116,7 @@ export function PatchPanel() {
   );
 
   const smartSection = (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col">
       {/* Title row — an accordion like the Edit panel's sections. Folded while a
           manual removal is going on (open it again any time). */}
       <div className="flex h-6 items-center gap-2">
@@ -155,7 +129,7 @@ export function PatchPanel() {
           <CaretDown
             size={12}
             weight="fill"
-            className={`text-neutral-400 transition-transform ${smartOpen ? "" : "-rotate-90"}`}
+            className={`text-neutral-400 transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${smartOpen ? "" : "-rotate-90"}`}
           />
           <SectionTitle>Smart Object Removal</SectionTitle>
         </button>
@@ -163,8 +137,17 @@ export function PatchPanel() {
           Beta
         </span>
       </div>
-      {smartOpen && (
-        <>
+      {/* Height animates (grid rows 0fr ⇄ 1fr) with a fade, so folding and
+          opening glide instead of jumping. Kept mounted; inert while folded. */}
+      <div
+        inert={!smartOpen}
+        aria-hidden={!smartOpen}
+        className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${
+          smartOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+        }`}
+      >
+        <div className="min-h-0 overflow-hidden">
+        <div className="flex flex-col gap-2 pt-2">
           {!scanned ? (
             <>
               <img
@@ -243,8 +226,9 @@ export function PatchPanel() {
               </div>
             </>
           )}
-        </>
-      )}
+        </div>
+        </div>
+      </div>
     </div>
   );
   const manualSection = (
@@ -253,8 +237,8 @@ export function PatchPanel() {
       <section className="flex flex-col gap-3">
         <SectionTitle>Manual Patch</SectionTitle>
         <div className="flex items-center gap-2">
-          {PATCH_TOOLS.map((t) => {
-            const active = t.kind === "brush" ? brushArmed() : ui.tool?.kind === t.kind;
+          {REMOVAL_TOOLS.map((t) => {
+            const active = activeRemovalTool() === t.id;
             return (
               <IconButton
                 key={t.id}
@@ -274,14 +258,8 @@ export function PatchPanel() {
         </div>
       </section>
 
-      {/* With a draft or an Editing section, its tool options and pickers sit there. */}
-      {!draftLayer() && !editingRemoval && (
-        <>
-          <PatchToolOptions />
-          {ui.peoplePicker && <RemovalPeoplePicker />}
-          {ui.landPicker && <RemovalLandscapePicker />}
-        </>
-      )}
+      {/* With a draft or an Editing section, its options sit there. */}
+      {!draftLayer() && !editingRemoval && <PatchToolOptions />}
 
       {/* The ongoing removal (not saved yet). */}
       <DraftEntry />
@@ -332,110 +310,78 @@ export function PatchPanel() {
   );
 }
 
-/** Brush: Size / Feather / Flow. Rectangle select: Feather / Edge (and after, per object). */
+/**
+ * A selected object in a removal: its Feather / Edge. The tools' own settings
+ * (brush Size / Feather / Flow, Select Object Feather / Edge) are on the
+ * floating toolbar only.
+ */
 function PatchToolOptions() {
   const { ui } = useMaskStore();
   const mask = layersOf(ui.photo, "removal").find((r) => r.id === ui.selMask) ?? null;
-  const sel = { mask, comp: mask?.components.find((c) => c.id === ui.selComp) ?? null };
-  if (ui.tool?.kind === "object")
-    return ui.tool.variant === "brush" ? (
-      <RemovalObjectOptions title="Object Brush" size />
-    ) : (
-      <RemovalObjectOptions title="Rectangle select" />
-    );
-  if (!ui.tool && sel.mask && sel.comp?.kind === "object" && sel.comp.shape.t === "raster")
-    return <RemovalObjectEdgeOptions comp={sel.comp} layerId={sel.mask.id} />;
-  if (!brushArmed()) return null;
-  return (
-    <SliderHistoryContext.Provider value={null}>
-      <Section title="Brush">
-        <RemovalBrushSliders compId={sel.comp?.id} />
-      </Section>
-    </SliderHistoryContext.Provider>
-  );
+  const comp = mask?.components.find((c) => c.id === ui.selComp) ?? null;
+  if (ui.tool || !mask || comp?.kind !== "object" || comp.shape.t !== "raster") return null;
+  return <RemovalObjectEdgeOptions comp={comp} layerId={mask.id} />;
 }
 
 /* ---------------------------------------------------------- removal draft */
 
-type DraftItem = {
-  label: string;
-  kind: ToolKind;
-  variant?: "box" | "brush";
-  icon: React.ReactNode;
-};
-const ic = (I: typeof User) => <I size={16} weight="light" />;
-const OBJECT_BOX: DraftItem = {
-  label: "Object Box",
-  kind: "object",
-  variant: "box",
-  icon: ic(BoundingBox),
-};
-const OBJECT_BRUSH: DraftItem = {
-  label: "Object Brush",
-  kind: "object",
-  variant: "brush",
-  icon: ic(PaintBrush),
-};
-const BRUSH: DraftItem = { label: "Brush", kind: "brush", icon: ic(PaintBrush) };
-const PEOPLE: DraftItem = { label: "People…", kind: "people", icon: ic(UsersThree) };
-// No Subject / Sky / Landscape under Add: those take whole regions, not objects.
-const DRAFT_ADD: DraftItem[] = [PEOPLE, OBJECT_BOX, OBJECT_BRUSH, BRUSH];
-// Subtract = keep these out of the removal.
-const DRAFT_SUBTRACT: DraftItem[] = [
-  { label: "Subject", kind: "subject", icon: ic(User) },
-  PEOPLE,
-  { label: "Landscape…", kind: "landscape", icon: ic(Mountains) },
-  OBJECT_BOX,
-  OBJECT_BRUSH,
-  BRUSH,
-];
-
-/** Add / Subtract menus for the draft ("removal") or a removed area (its id). */
+/**
+ * Add / Subtract menus for the draft ("removal") or a removed area (its id):
+ * Retouch's own tools only (no Subject / People / Landscape), same as the
+ * Manual Patch row and the toolbar.
+ */
 function removalMenus(target: string) {
-  return (mode: Mode): RemovalMenuItem[] => [
-    ...(mode === "subtract" ? [{ label: "Keep", heading: true, onClick: () => undefined }] : []),
-    ...(mode === "add" ? DRAFT_ADD : DRAFT_SUBTRACT).map((it) => ({
-      label: it.label,
-      icon: it.icon,
-      onClick: () => void startTool(it.kind, mode, target, it.variant),
-    })),
-  ];
+  return (mode: Mode): RemovalMenuItem[] =>
+    REMOVAL_TOOLS.map((t) => {
+      const I = t.icon;
+      return {
+        label: t.label,
+        icon: <I size={16} weight="light" />,
+        onClick: () => void startTool(t.kind, mode, target, t.variant),
+      };
+    });
 }
 
 /**
  * A removed area being changed (Add / Subtract on it, or painting into it):
- * "Editing “Removal 2”" (Applied) at the top like the draft, its row, then
- * Delete removal · Done. Changes apply right away, so there's nothing to save.
+ * "Editing “Removal 2”" at the top like the draft, its row, then Clear · Save
+ * Changes — the same pair as the bar on the photo. Changes wait for Save
+ * Changes; Clear takes it back to what was removed.
  */
 function EditingEntry({ removal }: { removal: Removal }) {
   const { ui } = useMaskStore();
+  const changed = removalPending(removal);
   return (
     <>
       <section className="flex flex-col gap-3">
         <div className="flex h-6 items-center gap-2">
           <SectionTitle>Editing “{removal.name}”</SectionTitle>
-          <span className="rounded bg-emerald-500/15 px-1.5 py-px text-[10px] font-medium text-emerald-300">
-            Applied
-          </span>
+          {changed ? (
+            <span className="rounded border border-white/15 px-1.5 py-px text-[10px] font-medium text-neutral-200">
+              Unsaved
+            </span>
+          ) : (
+            <span className="rounded bg-emerald-500/15 px-1.5 py-px text-[10px] font-medium text-emerald-300">
+              Applied
+            </span>
+          )}
         </div>
         <RemovalRow
           removal={removal}
           active={ui.selMask === removal.id}
           addItems={removalMenus(removal.id)}
         />
-        {ui.peoplePicker && <RemovalPeoplePicker />}
-        {ui.landPicker && <RemovalLandscapePicker />}
         <p className="text-[11px] leading-4 text-neutral-500">
-          Changes apply right away. Draw to add, hold ⌥ to subtract.
+          Draw to add, hold ⌥ to subtract. Save Changes to apply.
         </p>
         <div className="flex gap-2">
           <div className="flex-1">
-            <SecondaryButton danger onClick={() => maskActions.deleteMask(removal.id)}>
-              Delete removal
-            </SecondaryButton>
+            <SecondaryButton onClick={() => cancelArea(removal.id)}>Clear</SecondaryButton>
           </div>
           <div className="flex-1">
-            <PrimaryButton onClick={maskActions.doneEditing}>Done</PrimaryButton>
+            <PrimaryButton disabled={!changed || !!ui.busy} onClick={() => removeArea(removal.id)}>
+              Save Changes <span className="ml-1.5 text-white/60">↵</span>
+            </PrimaryButton>
           </div>
         </div>
       </section>
@@ -445,10 +391,9 @@ function EditingEntry({ removal }: { removal: Removal }) {
 }
 
 /**
- * The removal being drawn: a "New removal" section (Draft) holding it as an
- * accordion row like a mask in Masking — its sub-masks and Add / Subtract open
- * under it — then Clear · Remove. The picked tool's options and pickers sit
- * outside the row, below, as in Masking.
+ * The removal being drawn: a "New removal" section (Draft) holding it as one
+ * row (no list of its strokes / objects) with Add / Subtract under it, then
+ * Clear · Remove. A just-made object's Feather / Edge sit below.
  */
 function DraftEntry() {
   const { ui } = useMaskStore();
@@ -469,8 +414,6 @@ function DraftEntry() {
           draft
           addItems={removalMenus("removal")}
         />
-        {ui.peoplePicker && <RemovalPeoplePicker />}
-        {ui.landPicker && <RemovalLandscapePicker />}
         <div className="flex gap-2">
           <div className="flex-1">
             <SecondaryButton onClick={draftActions.clear}>Clear</SecondaryButton>
@@ -520,23 +463,9 @@ function PrimaryButton({
   );
 }
 
-function SecondaryButton({
-  children,
-  onClick,
-  danger = false,
-}: {
-  children: React.ReactNode;
-  onClick?: () => void;
-  /** Destructive action (Delete removal): the DS error text colour. */
-  danger?: boolean;
-}) {
+function SecondaryButton({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) {
   return (
-    <Button
-      variant="secondary"
-      size="md"
-      onClick={onClick}
-      style={{ width: "100%", ...(danger ? { color: dsType.error } : {}) }}
-    >
+    <Button variant="secondary" size="md" onClick={onClick} style={{ width: "100%" }}>
       {children}
     </Button>
   );

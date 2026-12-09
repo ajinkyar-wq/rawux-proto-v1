@@ -1,11 +1,13 @@
-import { useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { BoundingBox, Minus, PaintBrush, Plus, ScribbleLoop } from "@phosphor-icons/react";
+import { useEffect, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Minus, Plus } from "@phosphor-icons/react";
 import { BrushToolbar, type ToolbarBrush } from "./BrushToolbar";
+import { activeRemovalTool, REMOVAL_TOOLS, removalTool, type RemovalToolId } from "./removal-tools";
 import {
   boundsOf,
   brushArmed,
   cancelTool,
   cancelArea,
+  changeBoundsOf,
   DRAFT_ID,
   draftActions,
   draftLayer,
@@ -16,9 +18,7 @@ import {
   removalsOf,
   removeArea,
   removeDraft,
-  scanResultsOf,
   useMaskStore,
-  type MaskLike,
 } from "./mask-store";
 import { maskImageStyle } from "./MaskLayer";
 
@@ -69,26 +69,9 @@ export function RemovedFills({
   );
 }
 
-/** The scan's ticked result types, previewed on the photo like a mask. */
-export function scanPreviewOf(photo: string, picks: string[]): MaskLike | null {
-  if (!picks.length) return null;
-  const picked = (scanResultsOf(photo) ?? []).filter((o) => picks.includes(o.type));
-  if (!picked.length) return null;
-  return {
-    components: picked.map((o, i) => ({
-      id: `pick${i}`,
-      kind: "object",
-      label: o.label,
-      mode: "add",
-      invert: false,
-      shape: { t: "blobs", blobs: [o.blob], feather: 0.004 },
-    })),
-  };
-}
-
 /**
  * A drawn removal waiting: a bar under it. The draft: Clear / Remove. A removed
- * area that was changed: Cancel / Remove.
+ * area that was changed: Clear (back to what was removed) / Save Changes.
  */
 export function RemovalActionBar({
   photo,
@@ -105,7 +88,8 @@ export function RemovalActionBar({
   const { ui } = useMaskStore();
   const isDraft = ui.selMask === DRAFT_ID;
   const r = isDraft ? draftLayer() : removalsOf(photo).find((x) => x.id === ui.selMask);
-  const b = r && removalPending(r) ? boundsOf(r) : null;
+  // Under what was drawn: the whole draft, or just the change on a removed area.
+  const b = r && removalPending(r) ? ((!isDraft && changeBoundsOf(r)) || boundsOf(r)) : null;
   if (!r || !b) return null;
   return (
     <div
@@ -127,14 +111,14 @@ export function RemovalActionBar({
         onClick={() => (isDraft ? draftActions.clear() : cancelArea(r.id))}
         className="rounded-[5px] px-2.5 py-1 text-[12px] text-[#ababab] transition-colors hover:bg-white/10 hover:text-white"
       >
-        {isDraft ? "Clear" : "Cancel"}
+        Clear
       </button>
       <button
         type="button"
         onClick={() => (isDraft ? removeDraft() : removeArea(r.id))}
         className="rounded-[5px] bg-blue-500/80 px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-blue-500"
       >
-        Remove
+        {isDraft ? "Remove" : "Save Changes"}
       </button>
     </div>
   );
@@ -143,10 +127,11 @@ export function RemovalActionBar({
 /* --------------------------------------------------------------- toolbar */
 
 // The shared floating toolbar (BrushToolbar, Masking's look), driven by Object
-// Removal's own brush / Select Object settings. The pill picks Brush, Object
-// Brush or Object Box; the bar holds that tool's Add / Subtract; clicking the
-// pressed one puts the tool down. With nothing selected it starts a new removal.
-type BarTool = "brush" | "objBrush" | "objBox";
+// Removal's own brush / Select Object settings. The pill picks the same tools
+// as the Manual Patch row (removal-tools): Brush, Object Brush, Object Box,
+// Lasso. The bar holds that tool's Add / Subtract; clicking the pressed one
+// puts the tool down. With nothing selected it starts a new removal. Until a
+// tool is picked, the tool list stays open (no tool chosen for you).
 
 const plusMinus = (icon: ReactNode, sign: "add" | "subtract") => (
   <span className="relative">
@@ -162,12 +147,19 @@ const plusMinus = (icon: ReactNode, sign: "add" | "subtract") => (
 export function RemovalBrushToolbar() {
   const { ui } = useMaskStore();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const [picked, setPicked] = useState<BarTool>("brush");
+  // Last tool picked here or in the panel; none yet = the tool list stays open.
+  const [picked, setPicked] = useState<RemovalToolId | null>(null);
   const armed = brushArmed();
   const b = ui.brush;
-  const objTool = ui.tool?.kind === "object" ? ui.tool : null;
-  const current: BarTool = objTool ? (objTool.variant === "brush" ? "objBrush" : "objBox") : armed ? "brush" : picked;
-  const isObj = current !== "brush";
+  // The tool in hand wins; otherwise the one last picked in the pill.
+  const inHand = activeRemovalTool();
+  useEffect(() => {
+    if (inHand) setPicked(inHand);
+  }, [inHand]);
+  const chosen = inHand ?? picked;
+  const current = chosen ?? "brush";
+  const tool = removalTool(current);
+  const shapeTool = current !== "brush" && ui.tool?.kind === tool.kind ? ui.tool : null;
   // Where a tool picked here goes: the tool in hand's removal, else the
   // selected removed area, else the draft / a new removal.
   const saved = ui.selMask && ui.selMask !== DRAFT_ID && removalsOf(ui.photo).some((r) => r.id === ui.selMask);
@@ -175,57 +167,66 @@ export function RemovalBrushToolbar() {
   const size = Math.max(1, Math.round(b.size / 0.002));
   const setBrushSize = (n: number) => maskActions.brush({ size: Math.max(0.004, Math.min(0.4, n * 0.002)) });
 
-  const startObject = (tool: BarTool, mode: "add" | "subtract") =>
-    void startTool("object", mode, target, tool === "objBrush" ? "brush" : "box");
+  const startShape = (id: RemovalToolId, mode: "add" | "subtract") => {
+    const t = removalTool(id);
+    void startTool(t.kind, mode, target, t.variant);
+  };
   const startBrush = (erase: boolean) => {
-    if (objTool) cancelTool();
+    if (ui.tool) cancelTool();
     void startTool("brush", "add", target).then(() => maskActions.brush({ erase }));
   };
-  const pick = (t: BarTool) => {
-    setPicked(t);
-    if (t === current) return;
-    if (t === "brush") startBrush(false);
-    else startObject(t, "add");
+  const pick = (id: RemovalToolId) => {
+    setPicked(id);
+    if (id === inHand) return;
+    if (id === "brush") startBrush(false);
+    else startShape(id, "add");
   };
 
-  const objIcon = current === "objBrush" ? <ScribbleLoop size={16} /> : <BoundingBox size={16} />;
-  const objName = current === "objBrush" ? "Object Brush" : "Object Box";
+  const Ico = tool.icon;
+  const objectRows = [
+    { label: "Feather", value: ui.objectOpts.feather, min: 0, max: 100, initial: 0, onChange: (v: number) => maskActions.objectOpts({ feather: v }) },
+    { label: "Edge", value: ui.objectOpts.edge, min: -100, max: 100, initial: 0, centered: true, onChange: (v: number) => maskActions.objectOpts({ edge: v }) },
+  ];
   // Nothing to subtract from until there's a draft or a removed area.
   const empty = target === "removal" && !draftLayer();
   const brush: ToolbarBrush = {
-    mode: isObj ? (objTool?.mode === "subtract" ? "subtract" : "add") : b.erase ? "subtract" : "add",
-    off: isObj ? !objTool : !armed,
+    mode: current === "brush" ? (b.erase ? "subtract" : "add") : shapeTool?.mode === "subtract" ? "subtract" : "add",
+    off: current === "brush" ? !armed : !shapeTool,
     toggleMode: (m) => {
-      if (isObj) {
-        if (objTool && objTool.mode === m) return cancelTool();
-        return startObject(current, m);
+      if (current !== "brush") {
+        if (shapeTool && shapeTool.mode === m) return cancelTool();
+        return startShape(current, m);
       }
       const erase = m === "subtract";
       if (armed && erase === b.erase) return cancelTool();
       if (armed) return maskActions.brush({ erase });
       startBrush(erase);
     },
-    icons: isObj ? { add: plusMinus(objIcon, "add"), subtract: plusMinus(objIcon, "subtract") } : undefined,
-    labels: isObj
-      ? { add: `${objName} · Add`, subtract: `${objName} · Subtract` }
-      : { add: "Brush", subtract: "Eraser (hold ⌥)" },
+    icons:
+      current === "brush"
+        ? undefined
+        : { add: plusMinus(<Ico size={16} />, "add"), subtract: plusMinus(<Ico size={16} />, "subtract") },
+    labels:
+      current === "brush"
+        ? { add: "Brush · Add", subtract: "Brush · Subtract (hold ⌥)" }
+        : { add: `${tool.label} · Add`, subtract: `${tool.label} · Subtract` },
     disableSubtract: empty,
-    hideSize: current === "objBox",
-    rows: isObj
-      ? [
-          ...(current === "objBrush"
-            ? [{ label: "Brush Size", value: size, min: 1, max: 200, initial: 50, onChange: setBrushSize }]
-            : []),
-          { label: "Feather", value: ui.objectOpts.feather, min: 0, max: 100, initial: 0, onChange: (v: number) => maskActions.objectOpts({ feather: v }) },
-          { label: "Edge", value: ui.objectOpts.edge, min: -100, max: 100, initial: 0, centered: true, onChange: (v: number) => maskActions.objectOpts({ edge: v }) },
-        ]
-      : undefined,
-    tools: [
-      { id: "brush", label: "Brush", icon: <PaintBrush size={20} />, onSelect: () => pick("brush") },
-      { id: "objBrush", label: "Object Brush", icon: <ScribbleLoop size={20} />, onSelect: () => pick("objBrush") },
-      { id: "objBox", label: "Object Box", icon: <BoundingBox size={20} />, onSelect: () => pick("objBox") },
-    ],
-    activeToolId: current,
+    // Object Box and Lasso have no brush size; Lasso has no settings at all.
+    hideSize: current === "objBox" || current === "lasso",
+    rows:
+      current === "objBrush"
+        ? [{ label: "Brush Size", value: size, min: 1, max: 200, initial: 50, onChange: setBrushSize }, ...objectRows]
+        : current === "objBox"
+          ? objectRows
+          : current === "lasso"
+            ? []
+            : undefined,
+    tools: REMOVAL_TOOLS.map((t) => {
+      const I = t.icon;
+      return { id: t.id, label: t.label, icon: <I size={20} />, onSelect: () => pick(t.id) };
+    }),
+    activeToolId: chosen ?? undefined,
+    toolsOpen: !chosen,
     disabled: !!ui.busy,
     size,
     setSize: (v) => setBrushSize(typeof v === "function" ? v(size) : v),
