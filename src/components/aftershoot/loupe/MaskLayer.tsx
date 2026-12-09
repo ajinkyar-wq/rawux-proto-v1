@@ -54,7 +54,7 @@ const TOOL_HINT: Record<string, string> = {
 
 export function MaskLayer({
   photoKey,
-  src,
+  src: nextSrc,
   baseFilter,
   interactive,
   showEffects,
@@ -68,7 +68,28 @@ export function MaskLayer({
   interactive: boolean;
   showEffects: boolean;
 }) {
-  const key = maskKeyFor(src, photoKey);
+  // Moving to another photo: keep showing this photo's masks (and the panel's)
+  // until the next photo has decoded and is on screen — the WebGL photo holds
+  // the old frame until then too — and then swap both together, so the next
+  // photo's masks never appear over the previous photo.
+  const nextKey = maskKeyFor(nextSrc, photoKey);
+  const [shown, setShown] = useState({ key: nextKey, src: nextSrc });
+  useEffect(() => {
+    if (shown.key === nextKey && shown.src === nextSrc) return;
+    let dead = false;
+    const im = new Image();
+    im.src = nextSrc;
+    im.decode()
+      .catch(() => undefined)
+      .then(() => {
+        if (!dead) setShown({ key: nextKey, src: nextSrc });
+      });
+    return () => {
+      dead = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextKey, nextSrc]);
+  const { key, src } = shown;
   const { ui } = useMaskStore();
   const history = useAlbumHistoryContext();
   const getSlider = (scope: string, label: string) =>
@@ -388,7 +409,8 @@ export function MaskLayer({
   };
 
   /* ---------------------------------------------------------- rendering */
-  // While the people picker is open, the photo previews what's ticked.
+  // While a picker is open, the photo previews what's ticked — or, while the
+  // mouse is over a row, just that row's mask.
   const pickPreview: Mask | null = ui.peoplePicker
     ? ({
         id: "people-preview",
@@ -397,7 +419,7 @@ export function MaskLayer({
         inverted: false,
         components: peopleOf()
           .flatMap((p) => [{ key: p.id, ref: p.ref }, ...p.parts.map((x) => ({ key: `${p.id}:${x.key}`, ref: x.ref }))])
-          .filter((x) => ui.peopleSel.includes(x.key))
+          .filter((x) => (ui.pickHover ? x.key === ui.pickHover : ui.peopleSel.includes(x.key)))
           .map((x) => ({ id: x.key, kind: "people", label: "", mode: "add", invert: false, shape: { t: "raster", ref: x.ref } })),
       } as unknown as Mask)
     : ui.landPicker
@@ -407,7 +429,7 @@ export function MaskLayer({
           hidden: false,
           inverted: false,
           components: landOf()
-            .filter((x) => ui.landSel.includes(x.key))
+            .filter((x) => (ui.pickHover ? x.key === ui.pickHover : ui.landSel.includes(x.key)))
             .map((x) => ({ id: x.key, kind: "landscape", label: "", mode: "add", invert: false, shape: { t: "raster", ref: x.ref } })),
         } as unknown as Mask)
       : null;
@@ -419,7 +441,13 @@ export function MaskLayer({
     null;
   const objBrush = interactive && ui.tool?.kind === "object" && ui.objectMode === "brush" && !space;
   const brushOn = (interactive && brushArmed() && !space) || objBrush;
-  const erasing = brushOn && !objBrush && (altDown || ui.brush.erase);
+  const erasing = brushOn && !objBrush && (altDown !== ui.brush.erase);
+  // A Subtract brush (Subtract → Brush) takes area away when it paints, so its
+  // cursor shows "−"; its eraser gives area back, so that shows "+".
+  const subtractBrush = ui.tool
+    ? ui.tool.kind === "brush" && ui.tool.mode === "subtract"
+    : sel.comp?.shape.t === "brush" && sel.comp.mode === "subtract";
+  const removing = erasing !== subtractBrush;
   const cursorPx = ui.brush.size * (box.w || 1);
 
   return (
@@ -605,7 +633,7 @@ export function MaskLayer({
               )}
               <div className="absolute left-0 top-0" style={unscale("0 0")}>
                 <div className="absolute -left-[6px] -top-[1px] h-[2px] w-[12px] bg-white" />
-                {!erasing && <div className="absolute -left-[1px] -top-[6px] h-[12px] w-[2px] bg-white" />}
+                {!removing && <div className="absolute -left-[1px] -top-[6px] h-[12px] w-[2px] bg-white" />}
               </div>
             </div>
           )}
@@ -613,7 +641,7 @@ export function MaskLayer({
           {/* Tool hint */}
           {(ui.tool && TOOL_HINT[ui.tool.kind]) || brushOn ? (
             <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/75 px-3 py-1 text-[11px] text-white/90" style={{ zIndex: 5 }}>
-              {objBrush ? TOOL_HINT.objectBrush : ui.tool ? TOOL_HINT[ui.tool.kind] : erasing ? "Erasing  ·  release Alt to paint" : TOOL_HINT.brush}
+              {objBrush ? TOOL_HINT.objectBrush : ui.tool ? TOOL_HINT[ui.tool.kind] : erasing ? (altDown ? "Eraser  ·  release Alt for Brush" : "Eraser  ·  hold Alt for Brush") : TOOL_HINT.brush}
               {ui.tool && <span className="ml-2 text-white/50">Esc to cancel</span>}
             </div>
           ) : null}

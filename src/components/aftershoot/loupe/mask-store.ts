@@ -126,6 +126,8 @@ export type UiState = {
   selMask: string | null;
   selComp: string | null;
   hoverMask: string | null;
+  /** People / Landscape picker row under the mouse: the photo previews just that mask. */
+  pickHover: string | null;
   tool: ActiveTool;
   busy: string | null;
   /** Non-blocking status while the photo's AI masks are still coming in. */
@@ -186,6 +188,7 @@ let ui: UiState = {
   selMask: null,
   selComp: null,
   hoverMask: null,
+  pickHover: null,
   tool: null,
   busy: null,
   analyzing: null,
@@ -295,6 +298,10 @@ let rasterVersion = 0;
 // Decoded images for canvas compositing (see maskUrl).
 const rasterImgs = new Map<string, HTMLImageElement>();
 function addRaster(ref: string, r: AiMaskOut) {
+  // Already loaded (e.g. coming back to a photo): keep it. Re-adding would
+  // re-decode the image and bump rasterVersion, which throws away every cached
+  // mask render — that was the freeze when moving between photos.
+  if (rasters.get(ref)?.url === r.url) return;
   rasters.set(ref, { url: r.url, center: r.center, box: r.box });
   rasterVersion++;
   const img = new Image();
@@ -548,7 +555,8 @@ export const TOOL_LABEL: Record<ToolKind, string> = {
 
 /* -------------------------------------------------------- mask operations */
 
-function nextName() {
+/** Name the next new mask will get (Mask 1, Mask 2, …). */
+export function nextName() {
   const pm = photoMasks();
   const used = new Set(pm.masks.map((m) => m.name));
   let i = 1;
@@ -615,7 +623,7 @@ export async function startTool(kind: ToolKind, mode: Mode = "add", target: "new
   // Only Select Object's own run blocks other tools; the AI analysis never does.
   if (ui.busy && kind === "object") return;
   if (kind === "sky") {
-    ui = { ...ui, tool: { kind, mode, target } };
+    setUi({ tool: { kind, mode, target } });
     if (!(await waitFor("land"))) {
       setUi({ tool: null });
       return;
@@ -637,7 +645,7 @@ export async function startTool(kind: ToolKind, mode: Mode = "add", target: "new
     return;
   }
   if (kind === "subject" || kind === "background") {
-    ui = { ...ui, tool: { kind, mode, target } };
+    setUi({ tool: { kind, mode, target } });
     if (!(await waitFor("subject"))) {
       setUi({ tool: null });
       return;
@@ -657,6 +665,8 @@ export async function startTool(kind: ToolKind, mode: Mode = "add", target: "new
     return;
   }
   // Interactive tools wait for the photo: drag (linear / radial / object), click (color), paint (brush).
+  // A new brush always starts in Brush mode, never Eraser (there's nothing to erase yet).
+  if (kind === "brush" && ui.brush.erase) ui = { ...ui, brush: { ...ui.brush, erase: false } };
   setUi({ tool: { kind, mode, target }, peoplePicker: false, landPicker: false });
 }
 
@@ -787,6 +797,7 @@ export const maskActions = {
       selMask: ms[ms.length - 1]?.id ?? null,
       selComp: ms[ms.length - 1]?.components[0]?.id ?? null,
       hoverMask: null,
+      pickHover: null,
       tool: null,
       peoplePicker: false,
       landPicker: false,
@@ -810,6 +821,9 @@ export const maskActions = {
   togglePerson(id: string) {
     const s = ui.peopleSel.includes(id) ? ui.peopleSel.filter((x) => x !== id) : [...ui.peopleSel, id];
     setUi({ peopleSel: s });
+  },
+  pickHover(key: string | null) {
+    if (ui.pickHover !== key) setUi({ pickHover: key });
   },
   hover(maskId: string | null) {
     if (ui.hoverMask !== maskId) setUi({ hoverMask: maskId });
@@ -904,7 +918,8 @@ export const maskActions = {
       size: b.size,
       feather: b.feather,
       flow: b.flow,
-      erase: eraseOverride || b.erase,
+      // Alt flips to the other mode while held (Lightroom): brush ⇄ eraser.
+      erase: eraseOverride !== b.erase,
     };
     const sel = selected();
     const append = (mId: string, cId: string, st: Stroke) => {
@@ -913,22 +928,16 @@ export const maskActions = {
       );
       return { maskId: mId, compId: cId };
     };
-    // Erasing (Alt / Erase) subtracts from the WHOLE mask — Subject, Sky,
-    // gradients, other brushes — not just this brush's own paint: it paints
-    // into a Subtract brush at the end of the mask (reused while it's last).
-    const eraseIntoMask = !ui.tool && stroke.erase && sel.mask && !(sel.comp?.shape.t === "brush" && sel.comp.mode === "subtract");
-    if (eraseIntoMask) {
-      const m = sel.mask!;
-      const last = m.components[m.components.length - 1];
-      const paint = { ...stroke, erase: false };
-      if (last && last.shape.t === "brush" && last.mode === "subtract") return append(m.id, last.id, paint);
-      const comp = commitComponent("brush", { t: "brush", strokes: [paint] }, { mode: "subtract", target: m.id });
-      return { maskId: m.id, compId: comp.id };
-    }
+    // Brush and Eraser strokes both go into the selected brush component —
+    // never a new one. Brush does the component's own operation, Eraser the
+    // opposite (Add brush: adds / removes; Subtract brush: removes / adds),
+    // on the whole mask — see maskCanvas. Add → Brush / Subtract → Brush /
+    // Intersect → Brush always start a new component of that mode.
     if (!ui.tool && sel.comp?.shape.t === "brush" && sel.mask) return append(sel.mask.id, sel.comp.id, stroke);
-    if (stroke.erase) return null; // no mask to erase from yet
-    // A Subtract brush (Subtract → Brush) paints what it removes.
-    const comp = commitComponent("brush", { t: "brush", strokes: [{ ...stroke, erase: false }] });
+    // A brand-new mask has nothing for an eraser to act on yet; Add / Subtract
+    // → Brush on an existing mask can start with the eraser (e.g. ⌥ held).
+    if (stroke.erase && (!ui.tool || ui.tool.target === "new")) return null;
+    const comp = commitComponent("brush", { t: "brush", strokes: [stroke] });
     return { maskId: ui.selMask!, compId: comp.id };
   },
   extendStroke(ref: { maskId: string; compId: string }, pts: P[]) {
@@ -1266,6 +1275,23 @@ export function maskCanvas(m: Pick<Mask, "components" | "inverted">, aspect: num
   let acc = newCanvas(W, H);
   const ctx = acc.getContext("2d")!;
   m.components.forEach((c, i) => {
+    // Brushes apply their strokes in order, straight onto the mask built so
+    // far, all inside the one brush component:
+    //   Add brush (new mask / Add → Brush): Brush adds,    Eraser removes.
+    //   Subtract brush (Subtract → Brush):  Brush removes, Eraser adds.
+    // The eraser works on the whole mask (Subject, Sky, gradients, …), not
+    // just the brush's own paint. Intersect brushes keep their own coverage
+    // (Brush grows the kept area, Eraser shrinks it) — handled below.
+    if (c.shape.t === "brush" && c.mode !== "intersect" && !c.invert) {
+      const paint = c.mode === "add" ? "source-over" : "destination-out";
+      const erase = c.mode === "add" ? "destination-out" : "source-over";
+      for (const st of c.shape.strokes) {
+        const one: Component = { ...c, mode: "add", shape: { t: "brush", strokes: [{ ...st, erase: false }] } };
+        ctx.globalCompositeOperation = st.erase ? erase : paint;
+        ctx.drawImage(coverage(one, W, H), 0, 0);
+      }
+      return;
+    }
     const cov = coverage(c, W, H);
     ctx.globalCompositeOperation =
       c.mode === "add" ? "source-over" : c.mode === "subtract" ? "destination-out" : "destination-in";

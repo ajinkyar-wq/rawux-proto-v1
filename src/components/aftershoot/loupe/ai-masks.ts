@@ -88,6 +88,10 @@ type Job = {
   reject: (e: Error) => void;
   /** Background prefetch only: skip it if a saved result exists. */
   prefetch: boolean;
+  /** Resolved already (e.g. straight from the saved result): the queue skips it. */
+  settled?: boolean;
+  /** The saved-result lookup has been started for this job. */
+  looked?: boolean;
 };
 
 const jobs = new Map<string, Job>();
@@ -169,15 +173,18 @@ function publish(job: Job, patch: AnalysisProgress) {
 /** Runs one photo: each stage is published as soon as it's ready. */
 async function run(job: Job) {
   const { src, file } = job;
-  if (job.prefetch && (await hasSaved(file))) {
+  if (job.settled) return;
+  // (A real request may have claimed the job while we checked: then it's served below.)
+  if (job.prefetch && (await hasSaved(file)) && job.prefetch && !job.settled) {
+    job.settled = true;
     jobs.delete(file); // nothing to do; a real request will load it later
     job.resolve(undefined as unknown as AnalyzeResult);
     return;
   }
   const hit = await cachedAnalysis(src);
+  if (job.settled) return;
   if (hit) {
-    publish(job, { ...hit, done: true });
-    job.resolve(hit);
+    settleFromSaved(job, hit);
     return;
   }
   const fw = bigWorker();
@@ -198,6 +205,7 @@ async function run(job: Job) {
     landscape: job.partial.landscape ?? {},
   };
   publish(job, { ...r, done: true });
+  job.settled = true;
   job.resolve(r);
   await idbSet(`analysis:v4:${file}`, r);
   // Save into the project so it never has to run again (dev server only).
@@ -226,11 +234,38 @@ async function pump() {
   }
 }
 
+function settleFromSaved(job: Job, hit: AnalyzeResult) {
+  if (job.settled) return;
+  job.settled = true;
+  const i = queue.indexOf(job);
+  if (i >= 0) queue.splice(i, 1);
+  publish(job, { ...hit, done: true });
+  job.resolve(hit);
+}
+
+/**
+ * A photo the user is looking at never waits in the queue for masks that are
+ * already saved: its saved result is loaded straight away, alongside whatever
+ * model run is in progress for another photo. Only photos with nothing saved
+ * wait their turn for the models.
+ */
+function lookupSaved(job: Job) {
+  if (job.looked || job.settled) return;
+  job.looked = true;
+  void cachedAnalysis(job.src).then(
+    (hit) => hit && settleFromSaved(job, hit),
+    () => undefined,
+  );
+}
+
 function enqueue(src: string, front: boolean, prefetch: boolean): Job {
   const file = photoFileKey(src);
   let job = jobs.get(file);
   if (job) {
-    if (!prefetch) job.prefetch = false;
+    if (!prefetch) {
+      job.prefetch = false;
+      lookupSaved(job);
+    }
     // The photo on screen jumps the queue.
     if (front) {
       const i = queue.indexOf(job);
@@ -248,6 +283,7 @@ function enqueue(src: string, front: boolean, prefetch: boolean): Job {
   jobs.set(file, job);
   if (front) queue.unshift(job);
   else queue.push(job);
+  if (!prefetch) lookupSaved(job);
   void pump();
   return job;
 }
