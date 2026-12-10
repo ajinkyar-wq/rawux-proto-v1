@@ -6,15 +6,17 @@ import { SAMPLE_COUNT, sampleUrl } from "../cull-data";
 import { RemovalActionBar, RemovedFills } from "./RemovalCanvas";
 import { scanPreviewOf } from "./removal-tools";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
-import { BrushToolbar, type ToolbarBrush } from "./BrushToolbar";
+import { BrushToolbar, BrushToolbarDocked, type ToolbarBrush } from "./BrushToolbar";
 import { useMaskHistory } from "./mask-history";
-import { BoundingBox, Minus, PaintBrush, Plus, ScribbleLoop } from "@phosphor-icons/react";
+import { BoundingBox, PaintBrush, ScribbleLoop } from "@phosphor-icons/react";
 import {
   brushArmed,
   cancelTool,
   commitColorAt,
   commitComponent,
   commitObjectRect,
+  maskFocused,
+  objectArmed,
   commitObjectStroke,
   landOf,
   ensureAnalysis,
@@ -283,10 +285,17 @@ export function MaskLayer({
           else if (r.mask) maskActions.deleteMask(r.mask.id);
           return stop();
         }
+        // Masking: same as the Delete button — the mask if the mask itself was
+        // selected (its row / dot), else the selected part (Subject, Brush,
+        // gradient, …), then carry on with the mask's first remaining part.
         const s = selected();
-        if (s.mask && s.comp && (s.comp.shape.t === "linear" || s.comp.shape.t === "radial"))
+        if (!s.mask) return;
+        if (u.tool) cancelTool();
+        if (s.comp && !maskFocused()) {
+          const rest = s.mask.components.filter((c) => c.id !== s.comp!.id);
           maskActions.deleteComp(s.mask.id, s.comp.id);
-        else if (s.mask) maskActions.deleteMask(s.mask.id);
+          if (rest.length) maskActions.select(s.mask.id, rest[0].id);
+        } else maskActions.deleteMask(s.mask.id);
         return stop();
       }
       if (k === "o" || k === "O") {
@@ -457,7 +466,9 @@ export function MaskLayer({
       );
       return;
     }
-    if (tool?.kind === "object" && objectVariant() === "brush") {
+    // Object: picked from Add / Subtract, or (Masking) an Object part selected —
+    // then the pick refines that part (see commitObjectRect).
+    if (objectArmed() && objectVariant() === "brush") {
       const pts: P[] = [p];
       setObjStroke([p]);
       let frame = 0;
@@ -479,7 +490,7 @@ export function MaskLayer({
       );
       return;
     }
-    if (tool?.kind === "object") {
+    if (objectArmed()) {
       setDraft({ x1: p[0], y1: p[1], x2: p[0], y2: p[1] });
       track(
         (q) => setDraft({ x1: p[0], y1: p[1], x2: q[0], y2: q[1] }),
@@ -576,7 +587,8 @@ export function MaskLayer({
     // A drawn area waiting for Remove / Cancel always shows, overlay on or off.
     (removing && sel.mask && removalPending(sel.mask) && sel.mask) ||
     null;
-  const objBrush = interactive && ui.tool?.kind === "object" && objectVariant() === "brush" && !space;
+  const objArmed = interactive && objectArmed();
+  const objBrush = objArmed && objectVariant() === "brush" && !space;
   const brushOn = (interactive && brushArmed() && !space) || objBrush;
   const erasing = brushOn && !objBrush && (altDown !== ui.brush.erase);
   // A Subtract brush (Subtract → Brush) takes area away when it paints, so its
@@ -645,12 +657,14 @@ export function MaskLayer({
           {/* Pointer surface */}
           <div
             className="absolute inset-0"
+            // Marks the drawing surface (the Add / Subtract bar hides while you draw on it).
+            data-mask-surface
             // While a tool or the brush takes the drag, the zoomed photo must not
             // pan under it (Cmd-drag zoom and Space-pan still pass through).
-            data-loupe-ui={brushOn || ui.tool ? "brush" : undefined}
+            data-loupe-ui={brushOn || ui.tool || objArmed ? "brush" : undefined}
             style={{
               pointerEvents: space ? "none" : "auto",
-              cursor: brushOn ? "none" : ui.tool ? "crosshair" : "default",
+              cursor: brushOn ? "none" : ui.tool || objArmed ? "crosshair" : "default",
             }}
             onPointerDown={onSurfaceDown}
             onPointerMove={onSurfaceMove}
@@ -758,8 +772,10 @@ export function MaskLayer({
                     type="button"
                     title={m.name}
                     data-loupe-ui="brush"
+                    data-mask-pin={m.id}
+                    data-mask-indicator
                     onPointerDown={stopDown}
-                    onClick={() => maskActions.select(m.id, null)}
+                    onClick={() => maskActions.select(m.id, m.components[0]?.id ?? null, "mask")}
                     className="absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
                     style={{ left: `${pin[0] * 100}%`, top: `${pin[1] * 100}%`, background: "#3b82f6", zIndex: 3, opacity: m.hidden ? 0.5 : 1, ...unscale() }}
                   />,
@@ -782,8 +798,10 @@ export function MaskLayer({
                   type="button"
                   title={m.name}
                   data-loupe-ui="brush"
+                  data-mask-pin={m.id}
+                  data-mask-indicator
                   onPointerDown={stopDown}
-                  onClick={() => maskActions.select(m.id, null)}
+                  onClick={() => maskActions.select(m.id, m.components[0]?.id ?? null, "mask")}
                   className="absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
                   style={{
                     left: `${pin[0] * 100}%`,
@@ -959,26 +977,34 @@ function screenScale(el: HTMLElement) {
 type BarTool = "brush" | "objBrush" | "objBox";
 // The tool-switcher pill above the toolbar.
 const SHOW_TOOL_PILL = true;
-const plusMinus = (icon: React.ReactNode, sign: "add" | "subtract") => (
-  <span className="relative">
-    {icon}
-    {sign === "add" ? (
-      <Plus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
-    ) : (
-      <Minus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
-    )}
-  </span>
-);
 
-export function MaskBrushToolbar() {
+/** `docked`: laid out flat in the Masking side panel instead of floating on the photo. */
+export function MaskBrushToolbar({
+  docked = false,
+  noTools = false,
+  title,
+}: { docked?: boolean; noTools?: boolean; title?: string } = {}) {
+  // noTools: no Brush / Object tool picks (Version 2 picks tools from Add / Subtract).
+  const brush = useMaskBrush(docked || noTools);
+  return docked ? <BrushToolbarDocked brush={brush} title={title} /> : <BrushToolbar brush={brush} />;
+}
+
+/** Masking's brush / object tool state as the toolbars need it (also used by
+ *  Version 2's canvas bar for its size and settings). `docked`: no tool picks. */
+export function useMaskBrush(docked = false): ToolbarBrush {
   const { ui } = useMaskStore();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [picked, setPicked] = useState<BarTool>("brush");
   const armed = brushArmed();
   const b = ui.brush;
   const objTool = ui.tool?.kind === "object" ? ui.tool : null;
+  // Object works like Brush: picked from Add / Subtract it makes a new object
+  // part; with an Object part selected, its add / subtract refine that part
+  // only (subtract = erase from it, never Subtract on the mask).
+  const objArmed = objectArmed();
+  const objPart = objArmed && !ui.tool;
   // The tool in hand wins; otherwise the one last picked in the pill.
-  const current: BarTool = objTool ? (ui.objectMode === "brush" ? "objBrush" : "objBox") : armed ? "brush" : picked;
+  const current: BarTool = objArmed ? (ui.objectMode === "brush" ? "objBrush" : "objBox") : armed ? "brush" : picked;
   const isObj = current !== "brush";
   // Where a tool picked here goes: the tool in hand's mask, else the selected one.
   const target = ui.tool ? ui.tool.target : (ui.selMask ?? "new");
@@ -997,29 +1023,34 @@ export function MaskBrushToolbar() {
   const pick = (t: BarTool) => {
     setPicked(t);
     if (t === current) return;
+    // Box ⇄ Brush on a selected object part: same part, just how you pick.
+    if (t !== "brush" && objPart) return maskActions.objectMode(t === "objBrush" ? "brush" : "box");
     if (t === "brush") startBrush(false);
     else startObject(t, "add");
   };
 
-  const objIcon = current === "objBrush" ? <ScribbleLoop size={16} /> : <BoundingBox size={16} />;
   const brush: ToolbarBrush = {
-    mode: isObj ? (objTool?.mode === "subtract" ? "subtract" : "add") : b.erase ? "subtract" : "add",
-    off: isObj ? !objTool : !armed,
+    // Object tools: the pair is Object Box / Object Brush (how you pick), not
+    // + / −. Every pick adds to the object part; whether that part adds to or
+    // subtracts from the mask is set by the Add / Subtract it was picked from.
+    mode: isObj ? (current === "objBox" ? "add" : "subtract") : b.erase ? "subtract" : "add",
+    off: isObj ? !objArmed : !armed,
     toggleMode: (m) => {
       if (isObj) {
-        if (objTool && objTool.mode === m) return cancelTool();
-        return startObject(current, m);
+        const variant = m === "add" ? "box" : "brush";
+        if (objArmed && variant === ui.objectMode) return putDown();
+        maskActions.objectMode(variant);
+        if (!objArmed) startObject(variant === "box" ? "objBox" : "objBrush", "add");
+        return;
       }
       const erase = m === "subtract";
       if (armed && erase === b.erase) return putDown();
       if (armed) return maskActions.brush({ erase });
       startBrush(erase);
     },
-    icons: isObj ? { add: plusMinus(objIcon, "add"), subtract: plusMinus(objIcon, "subtract") } : undefined,
-    labels: isObj
-      ? { add: `${current === "objBrush" ? "Object Brush" : "Object Box"} · Add`, subtract: `${current === "objBrush" ? "Object Brush" : "Object Box"} · Subtract` }
-      : { add: "Brush", subtract: "Eraser (hold ⌥)" },
-    disableSubtract: isObj && target === "new",
+    icons: isObj ? { add: <BoundingBox size={16} />, subtract: <ScribbleLoop size={16} /> } : undefined,
+    labels: isObj ? { add: "Object Box", subtract: "Object Brush" } : { add: "Brush", subtract: "Eraser (hold ⌥)" },
+    names: isObj ? { add: "Box", subtract: "Brush" } : { add: "Brush", subtract: "Eraser" },
     hideSize: current === "objBox",
     // Object tools: the panel's Select Object settings (Feather / Edge), plus
     // Size for Object Brush.
@@ -1032,7 +1063,8 @@ export function MaskBrushToolbar() {
           { label: "Edge", value: ui.objectOpts.edge, min: -100, max: 100, initial: 0, centered: true, onChange: (v: number) => maskActions.objectOpts({ edge: v }) },
         ]
       : undefined,
-    tools: SHOW_TOOL_PILL ? [
+    // Docked (side panel): only the tool in hand's own controls, no tool picks.
+    tools: SHOW_TOOL_PILL && !docked ? [
       { id: "brush", label: "Brush", icon: <PaintBrush size={20} />, onSelect: () => pick("brush") },
       { id: "objBrush", label: "Object Brush", icon: <ScribbleLoop size={20} />, onSelect: () => pick("objBrush") },
       { id: "objBox", label: "Object Box", icon: <BoundingBox size={20} />, onSelect: () => pick("objBox") },
@@ -1041,7 +1073,7 @@ export function MaskBrushToolbar() {
     // ai-region-select: the whole bar greys out with no paintable mask selected
     // (none, a gradient, or another tool in hand). Collapse and drag still work.
     disabled:
-      !armed && !objTool && (!ui.selMask || !!ui.tool || ["linear", "radial"].includes(selected().comp?.shape.t ?? "")),
+      !armed && !objArmed && (!ui.selMask || !!ui.tool || ["linear", "radial"].includes(selected().comp?.shape.t ?? "")),
     size,
     setSize: (v) => {
       const n = typeof v === "function" ? v(size) : v;
@@ -1064,5 +1096,5 @@ export function MaskBrushToolbar() {
       if (m && last && last.kind === "brush" && last.mode === "add") maskActions.deleteComp(m.id, last.id);
     },
   };
-  return <BrushToolbar brush={brush} />;
+  return brush;
 }

@@ -681,3 +681,11 @@ button:focus-visible,
     display: block;
   }
 }
+
+/* Masking: while the mask's adjustment sliders are in use, the dots and
+   gradient handles on the photo step aside (as the overlay does). */
+body.as-mask-adjusting [data-mask-indicator] {
+  /* !important: the dots set their own opacity inline (dimmed when hidden). */
+  opacity: 0 !important;
+  pointer-events: none !important;
+}

@@ -40,6 +40,8 @@ export type ToolbarBrush = {
   labels?: { add: string; subtract: string };
   /** Icons for the Add / Subtract pair (default: brush + / eraser). */
   icons?: { add: React.ReactNode; subtract: React.ReactNode };
+  /** Text for the pair where it's labelled (side panel); default Add / Subtract. */
+  names?: { add: string; subtract: string };
   /** Subtract greyed out (nothing to subtract from). */
   disableSubtract?: boolean;
   /** No brush size (e.g. Object Box): the size slot becomes a settings button. */
@@ -124,7 +126,7 @@ function BrushSliderRow({
   );
 }
 
-function SettingsPanel({
+export function SettingsPanel({
   brush,
   className,
   style,
@@ -435,7 +437,7 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
     <>
       <div ref={wrapRef} data-loupe-ui className="contents text-[#e2e2e2]">
         {showSize && !collapsed && !noSettings && (
-          <div className="absolute z-30" style={getSettingsStyle()} onMouseDown={(e) => e.stopPropagation()}>
+          <div className="absolute z-30 [body.as-mask-adjusting_&]:pointer-events-none [body.as-mask-adjusting_&]:opacity-0" style={getSettingsStyle()} onMouseDown={(e) => e.stopPropagation()}>
             <SettingsPanel brush={brush} />
           </div>
         )}
@@ -444,7 +446,7 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
           <div
             ref={pillRef}
             data-loupe-ui
-            className={`absolute z-40 select-none transition-opacity duration-150 ${hiddenWhileDrawing}`}
+            className={`absolute z-40 select-none transition-opacity duration-150 [body.as-mask-adjusting_&]:pointer-events-none [body.as-mask-adjusting_&]:opacity-0 ${hiddenWhileDrawing}`}
             style={getPillStyle()}
             onMouseDown={(e) => e.stopPropagation()}
           >
@@ -509,7 +511,8 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
           data-loupe-ui
           onMouseDown={handleMouseDown}
           style={getPositionStyle()}
-          className={`absolute z-30 flex select-none rounded border border-[#303030] bg-[#1c1c1c] p-1.5 text-[#e2e2e2] shadow-xl transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.4,0,0.2,1)] ${
+          // Masking: out of the way while its sliders are in use (body.as-mask-adjusting).
+          className={`absolute z-30 flex select-none rounded border border-[#303030] bg-[#1c1c1c] p-1.5 text-[#e2e2e2] shadow-xl transition-[opacity,transform] duration-200 [body.as-mask-adjusting_&]:pointer-events-none [body.as-mask-adjusting_&]:opacity-0 ease-[cubic-bezier(0.4,0,0.2,1)] ${
             vertical ? "flex-col gap-2 origin-top" : "flex-row items-center gap-1 origin-left"
           } ${
             // While the tool menu is open the bar folds away (ai-region-select).
@@ -610,5 +613,137 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
         </div>
       )}
     </>
+  );
+}
+
+/**
+ * The same toolbar laid out flat in a side panel (Masking): one row of the
+ * bar's buttons — tool picks, Add / Subtract, Reset — and its settings rows
+ * shown inline underneath instead of in a popover. No dragging or collapsing.
+ */
+export function BrushToolbarDocked({ brush, title }: { brush: ToolbarBrush; title?: string }) {
+  const { mode, off, toggleMode, clear } = brush;
+  const [open, setOpen] = useState(true);
+  const dis = !!brush.disabled;
+  const tools = brush.tools?.length ? brush.tools : null;
+  const noSettings = !!brush.rows && brush.rows.length === 0;
+  const btn = (active: boolean) =>
+    `flex h-8 w-8 items-center justify-center rounded-sm border transition-colors ${
+      active ? "border-[#5e5e5e] bg-white/10" : "border-transparent bg-transparent hover:bg-white/5"
+    }`;
+  const divider = <div className="mx-1 h-5 w-px bg-[#303030]" />;
+
+  // Reset: in the accordion header (like the panel's other sections) when
+  // titled, else at the end of the Add / Subtract row.
+  const resetBtn = (header: boolean) => (
+    <IconTooltip label="Reset">
+      <button
+        type="button"
+        disabled={dis}
+        onClick={clear}
+        className={
+          header
+            ? "rounded p-0.5 text-neutral-500 enabled:hover:bg-white/5 enabled:hover:text-white disabled:opacity-40"
+            : `flex h-9 w-9 shrink-0 items-center justify-center rounded-sm text-neutral-300 transition-colors hover:bg-white/5 hover:text-white ${dis ? "pointer-events-none opacity-30" : ""}`
+        }
+      >
+        <ArrowCounterClockwise size={header ? 16 : 20} weight={header ? "light" : "regular"} />
+      </button>
+    </IconTooltip>
+  );
+
+  return (
+    <div data-loupe-ui className="flex flex-col gap-3 text-[#e2e2e2]">
+      {title && (
+        // Same header as the panel's accordion sections (White Balance, Light, …).
+        <div className="flex h-6 items-center justify-between">
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-neutral-200"
+          >
+            <CaretDown
+              size={12}
+              weight="fill"
+              className={`text-neutral-400 transition-transform ${open ? "" : "-rotate-90"}`}
+            />
+            {title}
+          </button>
+          {resetBtn(true)}
+        </div>
+      )}
+      {(open || !title) && (
+      <>
+      <div className="flex items-center gap-1.5">
+        {tools && (
+          <>
+            {tools.map((t) => (
+              <IconTooltip key={t.id} label={t.label}>
+                <button type="button" onClick={t.onSelect} className={btn(t.id === brush.activeToolId)}>
+                  <span className="flex scale-[0.85] items-center justify-center">{t.icon}</span>
+                </button>
+              </IconTooltip>
+            ))}
+            {divider}
+          </>
+        )}
+        {/* Lightroom-style Add / Subtract: one segmented control, icon + label. */}
+        <div className={`flex flex-1 gap-0.5 rounded-[4px] bg-white/[0.04] p-0.5 ${dis ? "pointer-events-none opacity-30" : ""}`}>
+          {(["add", "subtract"] as const).map((m) => {
+            const on = !off && mode === m;
+            const blocked = dis || (m === "subtract" && brush.disableSubtract);
+            return (
+              <IconTooltip key={m} label={brush.labels?.[m] ?? (m === "add" ? "Brush Add" : "Brush Subtract")}>
+                <button
+                  type="button"
+                  aria-pressed={on}
+                  disabled={blocked}
+                  onClick={() => toggleMode(m)}
+                  className={`flex h-7 flex-1 items-center justify-center gap-1.5 rounded-[3px] text-[12px] transition-colors ${
+                    on ? "bg-white/10 text-white" : "text-neutral-400 hover:bg-white/5 hover:text-neutral-200"
+                  } ${blocked ? "pointer-events-none opacity-30" : ""}`}
+                >
+                  <span className="flex scale-[0.8] items-center justify-center">
+                    {m === "add"
+                      ? (brush.icons?.add ?? (
+                          <span className="relative">
+                            <PaintBrush size={16} weight="light" />
+                            <Plus size={9} weight="bold" className="absolute -bottom-1 -right-1" />
+                          </span>
+                        ))
+                      : (brush.icons?.subtract ?? <Eraser size={16} weight="light" />)}
+                  </span>
+                  {brush.names?.[m] ?? (m === "add" ? "Add" : "Subtract")}
+                </button>
+              </IconTooltip>
+            );
+          })}
+        </div>
+        {!title && resetBtn(false)}
+      </div>
+
+      {!noSettings && (
+        <div className={`flex flex-col gap-3 ${dis ? "pointer-events-none opacity-30" : ""}`}>
+          {brush.rows ? (
+            brush.rows.map((r) => <BrushSliderRow key={r.label} {...r} />)
+          ) : (
+            <>
+              <BrushSliderRow label="Brush Size" value={brush.size} min={1} max={200} initial={50} onChange={brush.setSize} />
+              <BrushSliderRow label="Feather" value={brush.feather} min={0} max={100} initial={0} onChange={brush.setFeather} />
+              <BrushSliderRow
+                label="Opacity"
+                value={brush.opacity}
+                min={0}
+                max={100}
+                initial={brush.defaultOpacity}
+                onChange={brush.setOpacity}
+              />
+            </>
+          )}
+        </div>
+      )}
+      </>
+      )}
+    </div>
   );
 }

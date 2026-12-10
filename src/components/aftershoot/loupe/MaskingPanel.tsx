@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   Cloud,
   CircleHalf,
   CaretDown,
+  Check,
   Eraser,
+  Trash,
   Intersect as IntersectIcon,
   Minus,
+  MinusCircle,
   Plus,
   Subtract as SubtractIcon,
   Unite as UniteIcon,
@@ -27,6 +31,7 @@ import {
 } from "@phosphor-icons/react";
 import { Checkbox } from "../primitives";
 import { IconTooltip } from "../IconTooltip";
+import { faceCount, faceRect, useFaceData } from "../faces";
 import { SliderHistoryContext, SliderScopeContext } from "../history/album-history";
 import { SliderRow } from "./slider-primitives";
 import { Section } from "./EditPanel";
@@ -45,7 +50,9 @@ import {
   maskActions,
   maskScope,
   maskUrl,
+  maskFocused,
   nextName,
+  objectArmed,
   peopleOf,
   selected,
   startTool,
@@ -56,7 +63,8 @@ import {
   type Mode,
   type ToolKind,
 } from "./mask-store";
-import { maskImageStyle } from "./MaskLayer";
+import { MaskBrushToolbar, maskImageStyle } from "./MaskLayer";
+import { MASK_VERSIONS, openMaskChooser, setMaskVersion, useMaskChooserOpen, useMaskVersion } from "./mask-version";
 
 // Masking panel. Same building blocks and look as the rest of the loupe panels
 // (Section, SliderRow, Checkbox, the Masks list rows); the masks themselves come
@@ -80,29 +88,347 @@ const ICON: Record<ToolKind, ReactNode> = {
 
 export function MaskingPanel() {
   const { ui, masks } = useMaskStore();
-  const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
-  const ai = aiMasksOf();
   const sel = selected();
-  // A tool picked for a new mask shows its row right away (Lightroom), before
-  // anything is painted / dragged / detected. Pickers show their own UI.
   const pendingNew = !!ui.tool && ui.tool.target === "new" && !ui.peoplePicker && !ui.landPicker;
   // People / Landscape picking takes over the panel: the list, overlay toggle
   // and sliders step aside instead of being pushed down under it.
   const picking = ui.peoplePicker || ui.landPicker;
+  // Version 2: the Masks list sits in this panel (no Add / Subtract here; the
+  // canvas bar has them) and there's no brush section.
+  const v2 = useMaskVersion() === 2;
+  const listShown = !picking && (masks.length > 0 || pendingNew);
+  // Otherwise, once there are masks, the Masks list floats over the photo
+  // (MaskListFloat); the panel keeps the tiles / pickers and the sliders.
+  const floating = listShown && !v2;
+  // The brush / object tool in use, if any — its controls show in the panel.
+  const toolTitle =
+    objectArmed()
+      ? ui.objectMode === "brush"
+        ? "Object Brush"
+        : "Object Box"
+      : brushArmed()
+        ? "Brush"
+        : null;
 
   return (
     <div className="flex flex-col gap-3">
+      {listShown && v2 && <MaskListFloat docked />}
+      {!listShown && (
+        <section className="flex flex-col gap-3">
+          <div className="flex h-6 items-center justify-between">
+            <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">
+              Create Masks
+            </span>
+          </div>
+          {masks.length === 0 && !ui.tool && !picking && <MaskTiles onPicked={() => undefined} />}
+          {ui.peoplePicker && <PeoplePicker />}
+          {ui.landPicker && <LandscapePicker />}
+        </section>
+      )}
+
+      {/* Brush / Object tools: the toolbar that used to float on the photo,
+          laid out in the panel (the Masks list floats there instead). */}
+      {/* Only while that tool is in use (picked from Add / Subtract, or a brush
+          part being edited): its own Add / Subtract, Reset and settings. */}
+      {!picking && toolTitle && !v2 && (
+        <section className={`flex flex-col gap-3 ${floating ? "" : "border-t border-white/5 pt-3"}`}>
+          <MaskBrushToolbar docked title={toolTitle} />
+        </section>
+      )}
+
+      {/* Tool settings section (Brush, Object, Radial, …) — hidden for now; the
+          brush section above has them. */}
+      {SHOW_TOOL_SETTINGS && !picking && <ToolOptions comp={sel.comp} maskId={sel.mask?.id ?? null} />}
+
+      {/* While a new mask is pending, the old one's sliders would edit the wrong mask. */}
+      {sel.mask && !pendingNew && !picking && (
+        <AdjustingArea>
+          <MaskSliders
+            key={sel.mask.id}
+            mask={sel.mask}
+            // Nothing above it when the list floats and no brush / object section shows.
+            first={floating && !(toolTitle && !v2) && !SHOW_TOOL_SETTINGS}
+          />
+        </AdjustingArea>
+      )}
+    </div>
+  );
+}
+
+const FLOAT_MARGIN = 12;
+// The floating Masks card's last position (px from the canvas's top-left);
+// null = its starting place, top right.
+let floatPos: { x: number; y: number } | null = null;
+
+/** Prototype version chooser: a blocking overlay over the photo canvas each
+ *  time Masking opens, and again from the "Version N" button on the canvas.
+ *  The photo can't be used until a version is picked (the panels stay
+ *  usable); the current version is highlighted. */
+export function MaskVersionSelector() {
+  const version = useMaskVersion();
+  const open = useMaskChooserOpen();
+  // Opens with the Masking tool (this mounts with it), closes when it's put away.
+  useEffect(() => {
+    openMaskChooser(true);
+    return () => openMaskChooser(false);
+  }, []);
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={() => openMaskChooser(true)}
+        className="absolute left-1/2 top-3 z-30 flex h-7 -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#1a1a1a] px-3 text-[12px] font-medium text-neutral-300 shadow-xl shadow-black/40 hover:text-white"
+      >
+        {MASK_VERSIONS.find((v) => v.id === version)?.label}
+        <CaretDown size={10} weight="bold" className="text-neutral-500" />
+      </button>
+    );
+  }
+  const pick = (v: (typeof MASK_VERSIONS)[number]["id"]) => {
+    setMaskVersion(v);
+    openMaskChooser(false);
+  };
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Choose masking version"
+      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+      className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+    >
+      <div className="flex w-[520px] max-w-[calc(100%-24px)] flex-col gap-4 rounded-lg border border-white/[0.08] bg-[#1a1a1a] p-5 shadow-2xl shadow-black/50">
+        <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">
+          Choose masking version
+        </span>
+        <div className="grid grid-cols-3 gap-2">
+          {MASK_VERSIONS.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              autoFocus={version === v.id}
+              onClick={() => pick(v.id)}
+              className={`flex flex-col items-start gap-1.5 rounded-[4px] border p-3 text-left transition-colors ${
+                version === v.id
+                  ? "border-[#5e5e5e] bg-white/10 text-white"
+                  : "border-transparent bg-white/[0.04] text-neutral-300 hover:bg-white/[0.08] hover:text-white"
+              }`}
+            >
+              <span className="text-[13px] font-medium">{v.label}</span>
+              <span className="text-[11px] leading-4 text-neutral-400">{v.hint}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The album image Masking is on (set by the loupe), to look up its detected faces. */
+let faceImage = -1;
+export function setMaskFaceImage(image: number) {
+  faceImage = image;
+}
+
+/** The person's face from the album's face detection: the detected face inside
+ *  their outline that's closest to the head found in their mask. */
+function faceForPerson(box: [number, number, number, number] | undefined, head: Head | null): Head | null {
+  if (!box || faceImage < 0) return null;
+  const [x1, y1, x2, y2] = box;
+  const bw = Math.max(1e-3, x2 - x1);
+  const bh = Math.max(1e-3, y2 - y1);
+  const ref = head ?? { cx: (x1 + x2) / 2, cy: y1 + bh * 0.1, h: 0 };
+  let best: { d: number; f: Head } | null = null;
+  for (let k = 0; k < faceCount(faceImage); k++) {
+    const r = faceRect(faceImage, k);
+    if (!r) return null; // no real detections for this photo
+    const fx = r.fx ?? r.x;
+    const fy = r.fy ?? r.y;
+    const fw = r.fw ?? r.w;
+    const fh = r.fh ?? r.h;
+    const cx = fx + fw / 2;
+    const cy = fy + fh / 2;
+    if (cx < x1 - bw * 0.05 || cx > x2 + bw * 0.05 || cy < y1 - bh * 0.05 || cy > y2) continue;
+    const d = Math.hypot((cx - ref.cx) / bw, (cy - ref.cy) / bh);
+    if (!best || d < best.d) best = { d, f: { cx, cy, h: fh } };
+  }
+  return best?.f ?? null;
+}
+
+/** Where a person's head is, found from their mask (the topmost part of it),
+ *  as fractions of the photo: centre x / y and head height. Cached per mask. */
+type Head = { cx: number; cy: number; h: number };
+const headCache = new Map<string, Head | null>();
+function findHead(url: string): Promise<Head | null> {
+  if (headCache.has(url)) return Promise.resolve(headCache.get(url)!);
+  return new Promise((done) => {
+    const img = new Image();
+    img.onload = () => {
+      const W = 160;
+      const H = Math.max(1, Math.round((W * img.naturalHeight) / img.naturalWidth));
+      const c = document.createElement("canvas");
+      c.width = W;
+      c.height = H;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      if (!g) return done(null);
+      g.drawImage(img, 0, 0, W, H);
+      const d = g.getImageData(0, 0, W, H).data;
+      const on = (x: number, y: number) => d[(y * W + x) * 4 + 3] > 128;
+      const span = (y: number) => {
+        let l = -1;
+        let r = -1;
+        for (let x = 0; x < W; x++) if (on(x, y)) (l < 0 && (l = x), (r = x));
+        return l < 0 ? null : { l, r };
+      };
+      let top = -1;
+      let bottom = -1;
+      for (let y = 0; y < H; y++) if (span(y)) (top < 0 && (top = y), (bottom = y));
+      if (top < 0) return done(null);
+      // A row through the head (8% down the person) gives its width and centre.
+      const row = span(Math.min(bottom, top + Math.round((bottom - top) * 0.08))) ?? span(top)!;
+      const headW = Math.max(2, row.r - row.l + 1);
+      const headH = headW * 1.3;
+      const head = { cx: (row.l + row.r + 1) / 2 / W, cy: (top + headH * 0.5) / H, h: headH / H };
+      headCache.set(url, head);
+      done(head);
+    };
+    img.onerror = () => done(null);
+    img.src = url;
+  });
+}
+function useHead(url: string | undefined) {
+  const [head, setHead] = useState<Head | null>(url ? (headCache.get(url) ?? null) : null);
+  useEffect(() => {
+    if (!url) return;
+    let live = true;
+    void findHead(url).then((h) => live && setHead(h));
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  return head;
+}
+
+/** The photo, at its own proportions, zoomed so the face fills most of the
+ *  tile's height and centred on it (whatever the tile's shape). */
+function FaceCrop({ src, head }: { src: string; head: Head }) {
+  const h = Math.min(0.9, head.h * 1.3); // tile height, as a fraction of the photo's height
+  return (
+    <span className="relative block h-full w-full overflow-hidden bg-[#111]">
+      <img
+        src={src}
+        alt=""
+        draggable={false}
+        className="absolute left-1/2 top-1/2 max-w-none"
+        style={{
+          height: `${100 / h}%`,
+          width: "auto",
+          // Move the face's point to the tile's centre (percent of the image itself).
+          transform: `translate(${-head.cx * 100}%, ${-head.cy * 100}%)`,
+        }}
+      />
+    </span>
+  );
+}
+
+/** The Masks list (rows, Add / Subtract / Intersect, Show Overlay) as a
+ *  floating card over the photo, top right of the canvas. Shown while the
+ *  Masking tool is open and there is at least one mask (or one being made). */
+export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
+  const { ui, masks } = useMaskStore();
+  const version = useMaskVersion();
+  const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
+  const ai = aiMasksOf();
+  // A tool picked for a new mask shows its row right away (Lightroom), before
+  // anything is painted / dragged / detected. Pickers show their own UI.
+  const pendingNew = !!ui.tool && ui.tool.target === "new" && !ui.peoplePicker && !ui.landPicker;
+  const picking = ui.peoplePicker || ui.landPicker;
+  // Movable: drag it by the Masks header, anywhere inside the canvas. Starts
+  // top right; reopens where it was left (this session).
+  const cardRef = useRef<HTMLDivElement>(null);
+  const addBtn = useRef<HTMLButtonElement>(null);
+  const [pos, setPosState] = useState(floatPos);
+  const [dragging, setDragging] = useState(false);
+  const drag = useRef<{ dx: number; dy: number } | null>(null);
+  const setPos = (p: { x: number; y: number }) => {
+    floatPos = p;
+    setPosState(p);
+  };
+  if (picking || (masks.length === 0 && !pendingNew)) return null;
+  // Floating in Versions 1 and 3; Version 2 shows it docked in the side panel.
+  if (!docked && version === 2) return null;
+
+  const onHandleDown = (e: React.PointerEvent) => {
+    const card = cardRef.current;
+    // Buttons and the Show Overlay checkbox keep their own clicks.
+    if (e.button !== 0 || !card || (e.target as HTMLElement).closest("button, label, input")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { dx: e.clientX - card.offsetLeft, dy: e.clientY - card.offsetTop };
+    setDragging(true);
+  };
+  const onHandleMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    const card = cardRef.current;
+    const box = card?.parentElement;
+    if (!d || !card || !box) return;
+    // Keep the whole card inside the canvas.
+    const maxX = box.clientWidth - card.offsetWidth - FLOAT_MARGIN;
+    const maxY = box.clientHeight - card.offsetHeight - FLOAT_MARGIN;
+    setPos({
+      x: Math.min(Math.max(FLOAT_MARGIN, e.clientX - d.dx), Math.max(FLOAT_MARGIN, maxX)),
+      y: Math.min(Math.max(FLOAT_MARGIN, e.clientY - d.dy), Math.max(FLOAT_MARGIN, maxY)),
+    });
+  };
+  const endDrag = () => {
+    drag.current = null;
+    setDragging(false);
+  };
+
+  return (
+    <div
+      ref={cardRef}
+      // Clicks and scrolls here stay off the photo (no painting / panning / zooming).
+      onPointerDown={docked ? undefined : (e) => e.stopPropagation()}
+      onMouseDown={docked ? undefined : (e) => e.stopPropagation()}
+      onWheel={docked ? undefined : (e) => e.stopPropagation()}
+      style={docked ? undefined : pos ? { left: pos.x, top: pos.y } : { right: FLOAT_MARGIN, top: FLOAT_MARGIN }}
+      className={docked ? "flex flex-col gap-3" : "absolute z-30 flex max-h-[calc(100%-24px)] w-[264px] flex-col gap-3 overflow-y-auto rounded-lg border border-white/[0.08] bg-[#1a1a1a] p-3 shadow-2xl shadow-black/50"}
+    >
       <section className="flex flex-col gap-3">
-        <div className="flex h-6 items-center justify-between">
+        <div
+          onPointerDown={docked ? undefined : onHandleDown}
+          onPointerMove={docked ? undefined : onHandleMove}
+          onPointerUp={docked ? undefined : endDrag}
+          onPointerCancel={docked ? undefined : endDrag}
+          className={`flex h-6 items-center justify-between ${
+            docked ? "" : `touch-none select-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`
+          }`}
+        >
           <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">
             Masks
           </span>
           {masks.length > 0 && (
-            <IconTooltip label="Add mask">
+            <div className="flex items-center gap-3">
+            {/* Show Overlay: an icon toggle in the header, beside Add (O). */}
+            <IconTooltip label={ui.overlay.show ? "Hide overlay (O)" : "Show overlay (O)"}>
               <button
                 type="button"
-                // Keep the menu's outside-click from closing it before this toggles it.
-                onPointerDown={(e) => e.stopPropagation()}
+                aria-pressed={ui.overlay.show}
+                onClick={() => maskActions.overlay({ show: !ui.overlay.show })}
+                className={`rounded p-0.5 hover:bg-white/5 hover:text-white ${
+                  ui.overlay.show ? "bg-white/[0.08] text-white" : "text-neutral-400"
+                }`}
+              >
+                {ui.overlay.show ? <Eye size={16} weight="light" /> : <EyeSlash size={16} weight="light" />}
+              </button>
+            </IconTooltip>
+            <IconTooltip label="Add mask">
+              <button
+                ref={addBtn}
+                type="button"
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect();
                   setAddMenu(addMenu ? null : { x: r.right - 180, y: r.bottom + 4 });
@@ -114,23 +440,26 @@ export function MaskingPanel() {
                 <PlusCircle size={16} weight="light" />
               </button>
             </IconTooltip>
+            </div>
           )}
         </div>
-
-        {masks.length === 0 && !ui.tool && !ui.peoplePicker && !ui.landPicker && <MaskTiles onPicked={() => undefined} />}
 
         {addMenu && (
           <FloatingMenu
             at={addMenu}
+            toggle={addBtn}
             onClose={() => setAddMenu(null)}
             items={[
               ...(["subject", "people", "landscape"] as const).flatMap((g): MenuItem[] => {
                 const items = (ai ?? []).filter((m) => m.group === g);
                 if (!items.length) return [];
-                return [
-                  { label: GROUP_LABEL[g], heading: true, onClick: () => undefined },
-                  ...items.map((m) => ({ label: m.label, icon: ICON[m.kind], onClick: () => pickAi(m) })),
-                ];
+                const rows: MenuItem[] = items.map((m) => ({ label: m.label, icon: ICON[m.kind], onClick: () => pickAi(m) }));
+                // Sky is always listed, so it's clear it's possible: greyed out when not found.
+                if (g === "subject" && !items.some((m) => m.kind === "sky")) {
+                  const at = Math.max(0, items.findIndex((m) => m.kind === "subject") + 1);
+                  rows.splice(at, 0, toolItem("sky", () => undefined));
+                }
+                return [{ label: GROUP_LABEL[g], heading: true, onClick: () => undefined }, ...rows];
               }),
               { label: "Tools", heading: true, onClick: () => undefined },
               ...MANUAL_TILES.map((t) => ({
@@ -142,36 +471,14 @@ export function MaskingPanel() {
           />
         )}
 
-        {ui.peoplePicker && <PeoplePicker />}
-        {ui.landPicker && <LandscapePicker />}
-
-        {!picking && (masks.length > 0 || pendingNew) && (
-          <div className="flex flex-col gap-2">
-            {masks.map((m) => (
-              <MaskRow key={m.id} mask={m} active={!pendingNew && ui.selMask === m.id} />
-            ))}
-            {pendingNew && <PendingMaskRow />}
-          </div>
-        )}
+        <div className="flex flex-col gap-2">
+          {masks.map((m) => (
+            <MaskRow key={m.id} mask={m} active={!pendingNew && ui.selMask === m.id} />
+          ))}
+          {pendingNew && <PendingMaskRow />}
+        </div>
       </section>
 
-      {!picking && masks.length > 0 && (
-        <label className="flex cursor-pointer items-center gap-2 pb-1 text-[12px] text-neutral-200">
-          <Checkbox checked={ui.overlay.show} onChange={(v) => maskActions.overlay({ show: v })} />
-          Show Overlay
-        </label>
-      )}
-
-      {/* Tool settings section (Brush, Object, Radial, …) — hidden for now; the
-          toolbar on the photo has them. */}
-      {SHOW_TOOL_SETTINGS && !picking && <ToolOptions comp={sel.comp} maskId={sel.mask?.id ?? null} />}
-
-      {/* While a new mask is pending, the old one's sliders would edit the wrong mask. */}
-      {sel.mask && !pendingNew && !picking && (
-        <AdjustingArea>
-          <MaskSliders key={sel.mask.id} mask={sel.mask} />
-        </AdjustingArea>
-      )}
     </div>
   );
 }
@@ -191,10 +498,10 @@ function AdjustingArea({ children }: { children: ReactNode }) {
 /* ------------------------------------------------- tiles (create a mask) */
 
 const MANUAL_TILES: { kind: ToolKind; label: string; icon: ReactNode }[] = [
+  { kind: "brush", label: "Brush", icon: <PaintBrush size={20} weight="light" /> },
   { kind: "object", label: "Object", icon: <Cube size={20} weight="light" /> },
   { kind: "linear", label: "Linear", icon: <Gradient size={20} weight="light" /> },
   { kind: "radial", label: "Radial", icon: <CircleHalf size={20} weight="light" /> },
-  { kind: "brush", label: "Brush tool", icon: <PaintBrush size={20} weight="light" /> },
 ];
 
 const tileBox =
@@ -209,49 +516,51 @@ function pickAi(m: AiMaskItem) {
   else createAiMask(m.kind, m.ref, m.label);
 }
 
-function AiTile({ m, src }: { m: AiMaskItem; src: string }) {
+/** An AI mask tile: its icon (like the Tools tiles), not a photo preview. */
+function AiTile({ m }: { m: AiMaskItem }) {
   const { ui } = useMaskStore();
-  // The photo's own shape (from the image itself — the shared aspect can be
-  // another photo's), so the whole photo always fits inside the tile.
-  const [ar, setAr] = useState<number | null>(null);
-  const aspect = ar ?? ui.aspect;
+  // People show their face (cropped from the photo); the rest an icon.
+  useFaceData(); // re-render when face detection finishes
+  const maskHead = useHead(m.personId ? m.url : undefined);
+  const person = m.personId ? peopleOf().find((p) => p.id === m.personId) : undefined;
+  // Detected face when there is one (accurate); else the head from the mask.
+  const head = m.personId ? (faceForPerson(person?.box, maskHead) ?? maskHead) : null;
   return (
     <button type="button" onClick={() => pickAi(m)} className="group flex min-w-0 flex-col items-center gap-1.5">
-      <span className={`${tileBox} bg-black`}>
-        {src && (
-          // Whole photo, uncropped, so the mask lines up with it exactly.
-          <span
-            className="relative block"
-            // Fit, never fill: as wide as the tile allows without exceeding its 54px height.
-            style={{ width: `min(100%, ${(54 * aspect).toFixed(1)}px)`, aspectRatio: aspect }}
-          >
-            {/* Outside the mask: dark + greyscale. Inside: full colour + overlay tint. */}
-            <img
-              src={src}
-              alt=""
-              draggable={false}
-              onLoad={(e) => {
-                const i = e.currentTarget;
-                if (i.naturalWidth && i.naturalHeight) setAr(i.naturalWidth / i.naturalHeight);
-              }}
-              className="absolute inset-0 h-full w-full opacity-20 grayscale"
-            />
-            <img
-              src={src}
-              alt=""
-              draggable={false}
-              className="absolute inset-0 h-full w-full"
-              style={maskImageStyle(`url("${m.url}")`)}
-            />
-            <span
-              className="absolute inset-0"
-              style={{ background: ui.overlay.color, opacity: 0.45, ...maskImageStyle(`url("${m.url}")`) }}
-            />
-          </span>
+      <span className={tileBox}>
+        {head && ui.src ? (
+          <FaceCrop src={ui.src} head={head} />
+        ) : (
+          <span className="flex scale-125 items-center justify-center">{ICON[m.kind]}</span>
         )}
       </span>
       <span className={tileLabel}>{m.label}</span>
     </button>
+  );
+}
+
+/** Sky when the photo has none: a normal Sky button; clicking it says so
+ *  (greyed out, "No sky found") instead of making a mask. */
+function NoSkyTile() {
+  const [tried, setTried] = useState(false);
+  if (!tried)
+    return (
+      <button type="button" onClick={() => setTried(true)} className="group flex min-w-0 flex-col items-center gap-1.5">
+        <span className={tileBox}>
+          <span className="flex scale-125 items-center justify-center">{ICON.sky}</span>
+        </span>
+        <span className={tileLabel}>Sky</span>
+      </button>
+    );
+  return (
+    <IconTooltip label="No sky found in this photo">
+      <div className="flex min-w-0 cursor-default flex-col items-center gap-1.5" aria-disabled>
+        <span className={`${tileBox} pointer-events-none opacity-40`}>
+          <span className="flex scale-125 items-center justify-center">{ICON.sky}</span>
+        </span>
+        <span className={`${tileLabel} text-neutral-500 group-hover:text-neutral-500`}>No sky found</span>
+      </div>
+    </IconTooltip>
   );
 }
 
@@ -267,59 +576,74 @@ function LoadingTile({ label }: { label: string }) {
 }
 
 function MaskTiles({ onPicked }: { onPicked: () => void }) {
-  const { ui } = useMaskStore();
+  useMaskStore(); // re-render as the AI masks arrive
   const ai = aiMasksOf() ?? [];
   // Each group shows up the moment its masks are ready.
   const pending = aiPending();
   const subject = ai.filter((m) => m.group === "subject");
   const people = ai.filter((m) => m.group === "people");
   const land = ai.filter((m) => m.group === "landscape");
+  const tool = (kind: ToolKind) => {
+    void startTool(kind, "add", "new");
+    onPicked();
+  };
+  // Subject (Subject, Sky, Background) first, then Tools — with one Landscape
+  // tile that opens the landscape picker, as People does — and People last.
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
-        <span className="text-[12px] text-neutral-400">Subject</span>
         <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
-          {pending.subject
-            ? ["Subject", "Background"].map((l) => <LoadingTile key={l} label={l} />)
-            : subject.map((m) => <AiTile key={m.ref} m={m} src={ui.src} />)}
-          {pending.land && <LoadingTile label="Sky" />}
+          {/* Subject, Sky, Background — Sky always has a card (loading, or
+              greyed out when the photo has none) so it's clear it exists. */}
+          {pending.subject ? <LoadingTile label="Subject" /> : subject.filter((m) => m.kind === "subject").map((m) => <AiTile key={m.ref} m={m} />)}
+          {subject.find((m) => m.kind === "sky") ? (
+            <AiTile m={subject.find((m) => m.kind === "sky")!} />
+          ) : pending.land ? (
+            <LoadingTile label="Sky" />
+          ) : (
+            <NoSkyTile />
+          )}
+          {pending.subject ? <LoadingTile label="Background" /> : subject.filter((m) => m.kind !== "subject" && m.kind !== "sky").map((m) => <AiTile key={m.ref} m={m} />)}
         </div>
       </div>
-      {(pending.people || people.length > 0) && (
-        <div className="flex flex-col gap-2">
-          <span className="text-[12px] text-neutral-400">People</span>
-          <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
-            {pending.people ? <LoadingTile label="People" /> : people.map((m) => <AiTile key={m.ref} m={m} src={ui.src} />)}
-          </div>
-        </div>
-      )}
-      {(pending.land || land.length > 0) && (
-        <div className="flex flex-col gap-2">
-          <span className="text-[12px] text-neutral-400">Landscape</span>
-          <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
-            {pending.land ? <LoadingTile label="Landscape" /> : land.map((m) => <AiTile key={m.ref} m={m} src={ui.src} />)}
-          </div>
-        </div>
-      )}
-      <div className="flex flex-col gap-2">
-        <span className="text-[12px] text-neutral-400">Tools</span>
+      <div className="flex flex-col gap-2 border-t border-white/5 pt-4">
         <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
           {MANUAL_TILES.map((t) => (
             <button
               key={t.kind}
               type="button"
-              onClick={() => {
-                void startTool(t.kind, "add", "new");
-                onPicked();
-              }}
+              onClick={() => tool(t.kind)}
               className="group flex min-w-0 flex-col items-center gap-1.5"
             >
               <span className={tileBox}>{t.icon}</span>
               <span className={tileLabel}>{t.label}</span>
             </button>
           ))}
+          {pending.land ? (
+            <LoadingTile label="Landscape" />
+          ) : (
+            land.length > 0 && (
+              <button
+                type="button"
+                onClick={() => tool("landscape")}
+                className="group flex min-w-0 flex-col items-center gap-1.5"
+              >
+                <span className={tileBox}>
+                  <span className="scale-125">{ICON.landscape}</span>
+                </span>
+                <span className={tileLabel}>Landscape</span>
+              </button>
+            )
+          )}
         </div>
       </div>
+      {(pending.people || people.length > 0) && (
+        <div className="flex flex-col gap-2 border-t border-white/5 pt-4">
+            <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
+            {pending.people ? <LoadingTile label="People" /> : people.map((m) => <AiTile key={m.ref} m={m} />)}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -524,24 +848,28 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
   const brushing =
     (pendingHere && ui.tool!.kind === "brush" && ui.tool!.mode !== "intersect") ||
     (!ui.tool && active && brushArmed());
+  // Painting on a layer (Brush / Eraser) is neither Add nor Subtract on the
+  // mask, so nothing is highlighted for it.
   const doing: Mode | null = brushing
-    ? ui.brush.erase
-      ? "subtract"
-      : "add"
+    ? null
     : pendingHere
       ? ui.tool!.mode
       : null;
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const version = useMaskVersion();
   const listed = mask.components;
   // Accordion (as in the layered checkpoint): clicking the selected mask again,
   // or its caret, collapses / expands its parts and Add / Subtract / Intersect.
   const [expanded, setExpanded] = useState(true);
   const open = active && expanded;
   const select = () => {
-    if (active) return setExpanded((v) => !v);
+    // Already the selected mask as a whole: the click collapses / expands it.
+    if (active && maskFocused()) return setExpanded((v) => !v);
     setExpanded(true);
-    maskActions.select(mask.id, null);
+    // Selecting the mask (also when one of its parts was selected) selects it
+    // as a whole — Delete removes the whole mask — with its first part highlighted.
+    maskActions.select(mask.id, mask.components[0]?.id ?? null, "mask");
   };
 
   return (
@@ -629,10 +957,11 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
         </div>
       )}
 
-      {/* Add / Subtract / Intersect stay put; the one being done is highlighted. */}
-      {open && (
+      {/* Add / Subtract stay put (Intersect removed); the one being done is highlighted.
+          Versions 2 and 3 have them on the canvas instead (MaskCanvasBar). */}
+      {open && version === 1 && (
         <div className="ml-[70px] flex gap-0.5 rounded-[4px] bg-white/[0.04] p-0.5">
-          {(["add", "subtract", "intersect"] as const).map((m) => (
+          {(["add", "subtract"] as const).map((m) => (
             <AddButton key={m} mode={m} maskId={mask.id} on={doing === m} />
           ))}
         </div>
@@ -776,11 +1105,15 @@ const ADD_TOOLS: ToolKind[] = ["subject", "sky", "background", "people", "landsc
 
 function AddButton({ mode, maskId, on = false }: { mode: Mode; maskId: string; on?: boolean }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const btn = useRef<HTMLButtonElement>(null);
   return (
     <>
       <button
+        ref={btn}
         type="button"
         onClick={(e) => {
+          // Clicking it again closes its menu.
+          if (at) return setAt(null);
           const r = e.currentTarget.getBoundingClientRect();
           setAt({ x: r.left, y: r.bottom + 4 });
         }}
@@ -795,16 +1128,266 @@ function AddButton({ mode, maskId, on = false }: { mode: Mode; maskId: string; o
       {at && (
         <FloatingMenu
           at={at}
+          toggle={btn}
           onClose={() => setAt(null)}
-          items={ADD_TOOLS.map((k) => ({
-            label: TOOL_LABEL[k],
-            icon: ICON[k],
-            onClick: () => void startTool(k, mode, maskId),
-          }))}
+          items={ADD_TOOLS.map((k) => toolItem(k, () => void startTool(k, mode, maskId)))}
         />
       )}
     </>
   );
+}
+
+/* ------------------------------------------- Version 2: canvas Add / Subtract */
+
+/** Version 2's control bar on the photo (bottom centre) for the selected mask:
+ *  Add ⌄ / Subtract ⌄ (pick any tool), ✓ done, and delete. A brush in hand
+ *  gets the floating brush bar (MaskBrushBarV2) for its size / Brush / Eraser. The side panel has no
+ *  Add / Subtract in this version. */
+export function MaskCanvasBar() {
+  const { ui, masks } = useMaskStore();
+  const version = useMaskVersion();
+  const [menu, setMenu] = useState<{ mode: "add" | "subtract"; x: number; y: number; up: boolean } | null>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const subRef = useRef<HTMLButtonElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const picking = ui.peoplePicker || ui.landPicker;
+  // The mask the bar works on: the tool in hand's, else the selected one.
+  const target = ui.tool ? ui.tool.target : ui.selMask;
+  const mask = target && target !== "new" ? masks.find((m) => m.id === target) : undefined;
+  // What Delete removes: the mask when the mask itself was selected (its row
+  // or dot), the part when a part was selected (its row, or just made).
+  const part =
+    mask && ui.selMask === mask.id && !maskFocused() ? mask.components.find((c) => c.id === ui.selComp) : undefined;
+  // Where the bar sits (px in the canvas): just under the mask's dot when a
+  // mask is picked, then wherever it's dragged. null = bottom centre.
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const drag = useRef<{ dx: number; dy: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const clamp = (x: number, y: number) => {
+    const bar = barRef.current;
+    const box = bar?.offsetParent as HTMLElement | null;
+    if (!bar || !box) return { x, y };
+    const M = 12;
+    return {
+      x: Math.min(Math.max(M, x), Math.max(M, box.clientWidth - bar.offsetWidth - M)),
+      y: Math.min(Math.max(M, y), Math.max(M, box.clientHeight - bar.offsetHeight - M)),
+    };
+  };
+  // Only once you've done something: it stays hidden on opening Masking (with
+  // a mask already selected) until you pick a tool, select a mask / part or
+  // its dot, or change the mask; ✓ Done hides it again.
+  const [engaged, setEngaged] = useState(false);
+  const actKey = `${ui.selMask}|${ui.selComp}|${mask?.components.length ?? 0}`;
+  const lastAct = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastAct.current !== null && lastAct.current !== actKey) setEngaged(true);
+    lastAct.current = actKey;
+  }, [actKey]);
+  useEffect(() => {
+    if (ui.tool) setEngaged(true);
+  }, [ui.tool]);
+  useEffect(() => {
+    if (!target) setEngaged(false);
+  }, [target]);
+  // Versions 2 and 3. Never for a mask that doesn't exist yet.
+  const visible = version !== 1 && !picking && !!mask && engaged;
+  // Out of the way only while actually painting / drawing on the photo
+  // (pointer down on the canvas, outside the bar), back on pointer up.
+  // Listening even while the bar is hidden: the first stroke of a new mask
+  // creates the mask mid-stroke, and the bar must not pop up until pointer up.
+  const [drawing, setDrawing] = useState(false);
+  useEffect(() => {
+    if (version === 1) return setDrawing(false);
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement;
+      // A press on the photo's drawing surface, or on a mask's dot / gradient
+      // handles (dragging a gradient) — not on any other UI over it.
+      if (e.button !== 0 || !t.closest("[data-mask-surface], [data-mask-indicator]")) return;
+      setDrawing(true);
+    };
+    const onUp = () => setDrawing(false);
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onUp, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+    };
+  }, [version]);
+  const maskId = mask?.id ?? null;
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const bar = barRef.current;
+    const box = bar?.offsetParent as HTMLElement | null;
+    const dot = maskId ? document.querySelector<HTMLElement>(`[data-mask-pin="${maskId}"]`) : null;
+    if (!bar || !box || !dot) return setPos(null);
+    const b = box.getBoundingClientRect();
+    const d = dot.getBoundingClientRect();
+    setPos(clamp(d.left + d.width / 2 - b.left - bar.offsetWidth / 2, d.bottom - b.top + 14));
+    // Re-place only when another mask is picked (or the bar shows again).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, maskId]);
+  if (!visible || !target) return null;
+
+  const onFrameDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation(); // no painting / panning underneath
+    const bar = barRef.current;
+    const t = e.target as HTMLElement;
+    // Buttons keep their own clicks.
+    if (e.button !== 0 || !bar || t.closest("button")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { dx: e.clientX - bar.offsetLeft, dy: e.clientY - bar.offsetTop };
+    setDragging(true);
+  };
+  const onFrameMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (d) setPos(clamp(e.clientX - d.dx, e.clientY - d.dy));
+  };
+  const endDrag = () => {
+    drag.current = null;
+    setDragging(false);
+  };
+
+  // Add / Subtract are only for picking a tool that makes a new part of the
+  // mask. Painting on a layer (Brush / Eraser, Object) is neither, so nothing
+  // here is highlighted for it — only the button whose menu is open.
+  const done = () => {
+    cancelTool();
+    maskActions.select(null, null);
+  };
+  // Clicking the button whose menu is open closes it.
+  const open = (mode: "add" | "subtract", e: React.MouseEvent<HTMLButtonElement>) => {
+    if (menu?.mode === mode) return setMenu(null);
+    const r = e.currentTarget.getBoundingClientRect();
+    // Opens below the bar (as in the design); above when there's no room.
+    const up = r.bottom + 380 > window.innerHeight;
+    setMenu({ mode, x: r.left, y: up ? r.top - 6 : r.bottom + 6, up });
+  };
+  const modeBtn = (mode: "add" | "subtract") => {
+    const blocked = mode === "subtract" && !mask;
+    return (
+      <button
+        ref={mode === "add" ? addRef : subRef}
+        type="button"
+        disabled={blocked}
+        onClick={(e) => open(mode, e)}
+        className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors ${
+          menu?.mode === mode
+            ? "bg-white/[0.08] text-white"
+            : "text-neutral-300 hover:bg-white/5 hover:text-white"
+        } ${blocked ? "pointer-events-none opacity-30" : ""}`}
+      >
+        {mode === "add" ? <PlusCircle size={16} weight="light" /> : <MinusCircle size={16} weight="light" />}
+        {mode === "add" ? "Add" : "Subtract"}
+        <CaretDown size={9} weight="bold" className="text-neutral-500" />
+      </button>
+    );
+  };
+
+  return (
+    <div
+      ref={barRef}
+      data-loupe-ui
+      // Drag it by its frame; clicks here stay off the photo.
+      onPointerDown={onFrameDown}
+      onPointerMove={onFrameMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onMouseDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+      style={pos ? { left: pos.x, top: pos.y } : undefined}
+      className={`absolute z-30 flex touch-none select-none items-center gap-0.5 rounded-lg ${
+        pos ? "" : "bottom-4 left-1/2 -translate-x-1/2"
+      } ${dragging ? "cursor-grabbing" : "cursor-grab"} ${
+        drawing ? "pointer-events-none opacity-0" : ""
+      } transition-opacity duration-150 [body.as-mask-adjusting_&]:pointer-events-none [body.as-mask-adjusting_&]:opacity-0 border border-white/[0.08] bg-[#1a1a1a] p-1 shadow-2xl shadow-black/50`}
+    >
+      {modeBtn("add")}
+      {modeBtn("subtract")}
+      <div className="mx-1 h-5 w-px bg-white/10" />
+      {/* The mask's own Invert / Show-Hide, same as on its row in the Masks list. */}
+      <IconTooltip label={mask?.inverted ? "Un-invert mask" : "Invert mask"}>
+        <button
+          type="button"
+          disabled={!mask}
+          aria-pressed={!!mask?.inverted}
+          onClick={() => mask && maskActions.updateMask(mask.id, { inverted: !mask.inverted })}
+          className={`flex h-8 w-8 items-center justify-center rounded-md hover:bg-white/5 hover:text-white ${
+            mask?.inverted ? "bg-white/[0.08] text-white" : "text-neutral-300"
+          } ${mask ? "" : "pointer-events-none opacity-30"}`}
+        >
+          <SelectionInverse size={16} weight="light" />
+        </button>
+      </IconTooltip>
+      <IconTooltip label={mask?.hidden ? "Show mask" : "Hide mask"}>
+        <button
+          type="button"
+          disabled={!mask}
+          aria-pressed={!!mask?.hidden}
+          onClick={() => mask && maskActions.updateMask(mask.id, { hidden: !mask.hidden })}
+          className={`flex h-8 w-8 items-center justify-center rounded-md text-neutral-300 hover:bg-white/5 hover:text-white ${
+            mask ? "" : "pointer-events-none opacity-30"
+          }`}
+        >
+          {mask?.hidden ? <EyeSlash size={16} weight="light" /> : <Eye size={16} weight="light" />}
+        </button>
+      </IconTooltip>
+      <div className="mx-1 h-5 w-px bg-white/10" />
+      <IconTooltip label="Done">
+        <button
+          type="button"
+          onClick={done}
+          className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-300 hover:bg-white/5 hover:text-white"
+        >
+          <Check size={16} />
+        </button>
+      </IconTooltip>
+      {/* Deletes what's selected: the whole mask if the mask was selected, else
+          the selected part (Subject, Brush, a gradient, …). */}
+      <IconTooltip label={part ? `Delete ${part.label}` : "Delete mask"}>
+        <button
+          type="button"
+          disabled={!mask}
+          onClick={() => {
+            if (ui.tool) cancelTool();
+            if (!mask) return;
+            if (!part) return maskActions.deleteMask(mask.id);
+            const rest = mask.components.filter((c) => c.id !== part.id);
+            maskActions.deleteComp(mask.id, part.id);
+            // Carry on with the mask's first remaining part.
+            if (rest.length) maskActions.select(mask.id, rest[0].id);
+          }}
+          className={`flex h-8 w-8 items-center justify-center rounded-md text-neutral-300 hover:bg-white/5 hover:text-white ${
+            mask ? "" : "pointer-events-none opacity-30"
+          }`}
+        >
+          <Trash size={16} weight="light" />
+        </button>
+      </IconTooltip>
+
+      {menu && (
+        <FloatingMenu
+          at={{ x: menu.x, y: menu.y }}
+          above={menu.up}
+          toggle={menu.mode === "add" ? addRef : subRef}
+          onClose={() => setMenu(null)}
+          items={ADD_TOOLS.map((k) => toolItem(k, () => void startTool(k, menu.mode, target)))}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Version 2: the floating brush bar from before (Brush + / Eraser, size,
+ *  Reset, collapse; drag to any edge) while a brush or object tool is in use. */
+export function MaskBrushBarV2() {
+  const { ui } = useMaskStore();
+  const version = useMaskVersion();
+  // A brush / object tool picked, or a Brush / Object part selected.
+  const inUse = objectArmed() || brushArmed();
+  if (version !== 2 || ui.peoplePicker || ui.landPicker || !inUse) return null;
+  return <MaskBrushToolbar noTools />;
 }
 
 /* ------------------------------------------------------------ tool options */
@@ -1044,11 +1627,12 @@ function ToolOptions({ comp, maskId }: { comp: Component | null; maskId: string 
 
 // The original Masking sliders — White Balance, Light, Presence — stored per
 // mask in the album history (scope "<mask id> · <section>").
-function MaskSliders({ mask }: { mask: Mask }) {
+/** `first`: nothing above it in the panel, so no divider over White Balance. */
+function MaskSliders({ mask, first = false }: { mask: Mask; first?: boolean }) {
   const section = (title: "White Balance" | "Light" | "Presence") => {
     const scope = maskScope(mask.id, title);
     return (
-      <Section title={title} scopes={[scope]}>
+      <Section title={title} scopes={[scope]} first={first && title === "White Balance"}>
         <SliderScopeContext.Provider value={scope}>
           {MASK_SLIDERS.filter((s) => s.section === title).map((s) => (
             <SliderRow key={s.label} label={s.label} gradient={s.gradient} initial={s.initial} max={s.max} />
@@ -1068,25 +1652,76 @@ function MaskSliders({ mask }: { mask: Mask }) {
 
 /* ------------------------------------------------------------ floating menu */
 
-type MenuItem = { label: string; onClick: () => void; icon?: ReactNode; heading?: boolean };
+type MenuItem = {
+  label: string;
+  onClick: () => void;
+  icon?: ReactNode;
+  heading?: boolean;
+  /** Shown greyed out with `note` (e.g. "Finding…") and can't be picked. */
+  disabled?: boolean;
+  note?: string;
+  /** Looks like a normal entry; picking it shows this note (greyed out) instead. */
+  missing?: string;
+};
 
-function FloatingMenu({ at, items, onClose }: { at: { x: number; y: number }; items: MenuItem[]; onClose: () => void }) {
+/** Sky isn't in every photo: "found", still being looked for, or "none". */
+function skyState(): "found" | "pending" | "none" {
+  if (aiPending().land) return "pending";
+  return landOf().some((x) => x.key === "sky") ? "found" : "none";
+}
+const SKY_NOTE = { pending: "Finding…", none: "No sky found" } as const;
+/** A tools menu's entry for this kind (Sky greyed out when there's none). */
+function toolItem(k: ToolKind, pick: () => void): MenuItem {
+  const sky = k === "sky" ? skyState() : "found";
+  if (sky === "found") return { label: TOOL_LABEL[k], icon: ICON[k], onClick: pick };
+  if (sky === "pending")
+    return { label: TOOL_LABEL[k], icon: ICON[k], onClick: () => undefined, disabled: true, note: SKY_NOTE.pending };
+  return { label: TOOL_LABEL[k], icon: ICON[k], onClick: () => undefined, missing: SKY_NOTE.none };
+}
+
+function FloatingMenu({
+  at,
+  items,
+  onClose,
+  toggle,
+  above = false,
+}: {
+  at: { x: number; y: number };
+  /** Opens upward: `at.y` is the menu's bottom edge (for a bar at the bottom). */
+  above?: boolean;
+  items: MenuItem[];
+  onClose: () => void;
+  /** The button that toggles this menu: a press on it is left to its own click. */
+  toggle?: React.RefObject<HTMLElement | null>;
+}) {
+  // Entries picked that aren't available (e.g. Sky with none): they show their note.
+  const [tried, setTried] = useState<string[]>([]);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && onClose();
+    const close = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (ref.current?.contains(t) || toggle?.current?.contains(t)) return;
+      onClose();
+    };
     const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("pointerdown", close);
+    // Capture phase: the floating Masks card stops pointerdown from bubbling
+    // (to keep it off the photo), so a bubbling listener would never hear a
+    // press inside it and menus would pile up.
+    window.addEventListener("pointerdown", close, true);
     window.addEventListener("keydown", esc);
     return () => {
-      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("pointerdown", close, true);
       window.removeEventListener("keydown", esc);
     };
   }, [onClose]);
-  return (
+  // Rendered at the top of the page: a menu opened from a card or bar on the
+  // photo would otherwise be trapped under other floating pieces (e.g. the
+  // Version pill), whatever its own z-index.
+  return createPortal(
     <div
       ref={ref}
-      className="fixed z-50 flex min-w-[160px] flex-col rounded-md border border-white/10 bg-[#1f1f1f] py-1 shadow-xl"
-      style={{ left: at.x, top: at.y }}
+      className="fixed z-[200] flex min-w-[160px] flex-col rounded-md border border-white/10 bg-[#1f1f1f] py-1 shadow-xl"
+      style={above ? { left: at.x, bottom: window.innerHeight - at.y } : { left: at.x, top: at.y }}
     >
       {items.map((it, i) =>
         it.heading ? (
@@ -1097,20 +1732,33 @@ function FloatingMenu({ at, items, onClose }: { at: { x: number; y: number }; it
             {it.label}
           </div>
         ) : (
-        <button
-          key={it.label}
-          type="button"
-          onClick={() => {
-            onClose();
-            it.onClick();
-          }}
-          className="flex items-center gap-2 px-3 py-1.5 text-left text-[12px] text-neutral-200 hover:bg-white/[0.07]"
-        >
-          {it.icon && <span className="text-neutral-400">{it.icon}</span>}
-          {it.label}
-        </button>
+        (() => {
+          const off = it.disabled || tried.includes(it.label);
+          const note = it.note ?? (tried.includes(it.label) ? it.missing : undefined);
+          return (
+            <button
+              key={it.label}
+              type="button"
+              disabled={off}
+              onClick={() => {
+                // Not available: say so here, keep the menu open.
+                if (it.missing) return setTried((t) => [...t, it.label]);
+                onClose();
+                it.onClick();
+              }}
+              className={`flex items-center gap-2 px-3 py-1.5 text-left text-[12px] ${
+                off ? "cursor-default text-neutral-500" : "text-neutral-200 hover:bg-white/[0.07]"
+              }`}
+            >
+              {it.icon && <span className={off ? "text-neutral-600" : "text-neutral-400"}>{it.icon}</span>}
+              {it.label}
+              {note && <span className="ml-auto pl-4 text-[11px] text-neutral-500">{note}</span>}
+            </button>
+          );
+        })()
         ),
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

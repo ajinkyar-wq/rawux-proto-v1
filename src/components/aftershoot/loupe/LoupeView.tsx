@@ -16,7 +16,8 @@ import {
 } from "../history/album-history";
 import { effectiveCropOf, straightenOf } from "./crop-config";
 import { useWbPickerActive, wbPicker } from "./wb-picker";
-import { MaskBrushToolbar, MaskLayer } from "./MaskLayer";
+import { MaskLayer } from "./MaskLayer";
+import { MaskBrushBarV2, MaskCanvasBar, MaskListFloat, MaskVersionSelector, setMaskFaceImage } from "./MaskingPanel";
 import { RemovalBrushToolbar } from "./RemovalCanvas";
 import { EditedPhotoGL } from "./PhotoGL";
 import { maskKeyFor, masksOf, removalsOf, useMaskStore } from "./mask-store";
@@ -287,6 +288,8 @@ export function LoupeView({
   const cullDone = tab === "cull" && ai.actionStatuses.cull === "complete";
   const dupTotal = duplicateCount(selectedIndex);
   const photoId = dupId(selectedIndex, dupIndex);
+  // Masking's Person tiles show faces from this image's face detection.
+  setMaskFaceImage(selectedIndex);
   // Masking and Object Removal draw through MaskLayer, which owns the pointer /
   // Space / Esc like a brush tool does.
   const maskRail = activeRail === "mask" || activeRail === "patch";
@@ -640,8 +643,16 @@ export function LoupeView({
               }
               canvasOverlay={
                 <>
-                  {/* Brush toolbar: Masking's, and Object Removal's own (same toolbar, its own settings). */}
-                  {activeRail === "mask" && <MaskBrushToolbar />}
+                  {/* Brush toolbar: Object Removal's. Masking's sits in its side panel
+                      (the Masks list already floats here). */}
+                  {/* Masking: the Masks list floats over the photo, top right. */}
+                  {activeRail === "mask" && <MaskListFloat />}
+                  {/* Masking, Version 2: Add / Subtract bar for the selected mask. */}
+                  {activeRail === "mask" && <MaskCanvasBar />}
+                  {/* Version 2: the floating brush bar while a brush / object tool is in use. */}
+                  {activeRail === "mask" && <MaskBrushBarV2 />}
+                  {/* Masking: prototype version chooser (blocks the canvas, each time Masking opens). */}
+                  {activeRail === "mask" && <MaskVersionSelector />}
                   {activeRail === "patch" && <RemovalBrushToolbar />}
                   {/* Image info floats over the canvas (ⓘ in the bottom bar). */}
                   {infoOpen && (

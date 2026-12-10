@@ -109,7 +109,7 @@ export function LinearGradientHandles({ maskId, compId, shape, box, k, toPt, tra
   const lineCursor = cursorForAngle((Math.atan2(end.y - start.y, end.x - start.x) * 180) / Math.PI);
 
   return (
-    <div data-loupe-ui="brush" className="pointer-events-none absolute inset-0" style={{ zIndex: 4 }}>
+    <div data-loupe-ui="brush" data-mask-indicator className="pointer-events-none absolute inset-0" style={{ zIndex: 4 }}>
       <svg className="pointer-events-none absolute inset-0 h-full w-full overflow-visible">
         <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke="rgba(255,255,255,0.4)" strokeWidth={1 / k} strokeDasharray={`${4 / k} ${4 / k}`} />
 
@@ -266,7 +266,7 @@ export function RadialGradientHandles({
   const hInner = rotPt(radius.x * innerRatio, 0);
 
   return (
-    <div data-loupe-ui="brush" className="pointer-events-none absolute inset-0" style={{ zIndex: 4 }}>
+    <div data-loupe-ui="brush" data-mask-indicator className="pointer-events-none absolute inset-0" style={{ zIndex: 4 }}>
       <svg className="pointer-events-none absolute inset-0 h-full w-full overflow-visible">
         <g transform={`rotate(${rotation}, ${center.x}, ${center.y})`}>
           <ellipse cx={center.x} cy={center.y} rx={Math.max(0, radius.x)} ry={Math.max(0, radius.y)} fill="none" stroke="rgba(255,255,255,0.8)" strokeWidth={1 / k} />
@@ -373,6 +373,7 @@ export function GradientPin({
       onSelect();
     },
     "data-loupe-ui": "brush",
+    "data-mask-indicator": "",
     style: { left: `${x * 100}%`, top: `${y * 100}%`, zIndex: 3, ...UNSCALE },
   };
   if (selected)
@@ -386,13 +387,12 @@ export function GradientPin({
         <div className="h-1.5 w-1.5 rounded-full bg-white" />
       </div>
     );
-  // Unselected: frosted glass chip (GlassCard in ai-region-select).
+  // Unselected: the standard mask pin (white ring, dark fill, shadow) — the
+  // same as every other mask's dot, so it reads on any photo.
   return (
     <div
       {...common}
-      className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer bg-white/10 shadow-[0_0_10px_rgba(0,0,0,0.4)] backdrop-blur-[6px] transition-transform hover:scale-110 ${
-        kind === "linear" ? "h-4 w-4 rounded" : "h-5 w-5 rounded-full"
-      }`}
+      className="pointer-events-auto absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full border-2 border-white bg-black/55 shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)] transition-transform hover:scale-110"
     />
   );
 }

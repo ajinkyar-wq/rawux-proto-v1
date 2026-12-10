@@ -48,7 +48,13 @@ export type Shape =
   | { t: "radial"; cx: number; cy: number; rx: number; ry: number; rot: number; feather: number }
   | { t: "brush"; strokes: Stroke[] }
   /** Real AI mask (greyscale image), looked up by ref — see AI masks below. */
-  | { t: "raster"; ref: string };
+  | {
+      t: "raster";
+      ref: string;
+      /** Object parts: later Object Box / Brush picks in the same part, added
+       *  to or erased from it (not from the rest of the mask), in order. */
+      extra?: { ref: string; erase: boolean }[];
+    };
 export type Component = {
   id: string;
   kind: ToolKind;
@@ -160,6 +166,9 @@ export type UiState = {
   aspect: number; // width / height of the photo box
   selMask: string | null;
   selComp: string | null;
+  /** Set when the MASK itself was selected (its row or dot), as `${mask}|${part}`;
+   *  any other selection — a part's row, a part just made — clears it. */
+  maskFocus: string | null;
   hoverMask: string | null;
   /** People / Landscape picker row under the mouse: the photo previews just that mask. */
   pickHover: string | null;
@@ -188,6 +197,8 @@ export type UiState = {
   landSel: LandKey[];
   /** Select Object: drag a box, or paint over the object. */
   objectMode: "box" | "brush";
+  /** Object toolbar's subtract: the next pick erases from the selected object part. */
+  objectErase: boolean;
   /** Select Object: Feather / Edge given to the next object. */
   objectOpts: { feather: number; edge: number };
   /** Object Removal scan still running (non-blocking status). */
@@ -235,9 +246,8 @@ function settingsFrom(saved: SavedSettings | undefined, keepOpacity = false): Sc
       mode: "color",
       color: "#ff3b30",
       opacity: 50,
-      // Show Overlay is remembered (Object Removal also keeps its opacity);
-      // colour / mode are fixed (no UI for them).
-      ...(saved?.overlay ? { show: saved.overlay.show } : {}),
+      // Show Overlay always starts on (not remembered); Object Removal keeps
+      // its opacity. Colour / mode are fixed (no UI for them).
       ...(saved?.overlay && keepOpacity ? { opacity: saved.overlay.opacity ?? 50 } : {}),
     },
     pins: saved?.pins ?? true,
@@ -272,6 +282,7 @@ let ui: UiState = {
   aspect: 1.5,
   selMask: null,
   selComp: null,
+  maskFocus: null,
   hoverMask: null,
   pickHover: null,
   tool: null,
@@ -283,6 +294,7 @@ let ui: UiState = {
   peopleOnly: null,
   peopleSeparate: false,
   objectMode: "box",
+  objectErase: false,
   landPicker: false,
   landSel: [],
   scanning: null,
@@ -776,7 +788,9 @@ export function createAiMask(kind: ToolKind, ref: string, label: string) {
 async function loadRasters(photo: string) {
   const refs = new Set<string>();
   for (const m of [...masksOf(photo), ...removalsOf(photo)])
-    for (const c of m.components) if (c.shape.t === "raster" && !rasters.has(c.shape.ref)) refs.add(c.shape.ref);
+    for (const c of m.components)
+      if (c.shape.t === "raster")
+        for (const r of [c.shape.ref, ...(c.shape.extra ?? []).map((x) => x.ref)]) if (!rasters.has(r)) refs.add(r);
   if (!refs.size) return;
   // AI masks stream in (and redraw) as the analysis delivers them.
   if ([...refs].some((r) => r.startsWith("ai:")) && ui.src) void ensureAnalysis().catch(() => undefined);
@@ -915,6 +929,8 @@ export async function startTool(
     ui = { ...ui, editing: target, selMask: target };
   // Only Select Object's own run blocks other tools; the AI analysis never does.
   if (ui.busy && kind === "object") return;
+  // A newly picked Object tool starts a new object part: adding, not erasing.
+  if (kind === "object") ui = { ...ui, objectErase: false };
   if (kind === "sky") {
     setUi({ tool: { kind, mode, target } });
     if (!(await waitFor("land"))) {
@@ -976,6 +992,11 @@ export function cancelTool() {
   setUi({ tool: null, peoplePicker: false, landPicker: false });
 }
 
+/** The mask (on this photo) that holds the part with this id. */
+function maskHolding(compId: string): string | null {
+  return masksOf(ui.photo).find((m) => m.components.some((c) => c.id === compId))?.id ?? null;
+}
+
 /** Creates the picked landscape categories: one combined mask, or one mask each. */
 export function commitLandscape(keys: LandKey[], separate = ui.peopleSeparate) {
   if (!keys.length) return;
@@ -984,12 +1005,12 @@ export function commitLandscape(keys: LandKey[], separate = ui.peopleSeparate) {
   let target = tool.target;
   for (const x of landOf()) {
     if (!keys.includes(x.key)) continue;
-    commitComponent(x.key === "sky" ? "sky" : "landscape", { t: "raster", ref: x.ref }, {
+    const c = commitComponent(x.key === "sky" ? "sky" : "landscape", { t: "raster", ref: x.ref }, {
       label: x.label,
       mode: tool.mode,
       target: oneEach ? "new" : target,
     });
-    if (!oneEach) target = ui.selMask ?? target;
+    if (!oneEach) target = maskHolding(c.id) ?? target;
   }
   setUi({ landPicker: false, tool: null });
 }
@@ -1019,8 +1040,10 @@ export function commitPeople(keys: string[], separate = ui.peopleSeparate) {
   for (const p of ps)
     for (const item of [{ key: p.id, ref: p.ref, label: p.name }, ...p.parts.map((x) => ({ key: `${p.id}:${x.key}`, ref: x.ref, label: `${p.name} ${x.label}` }))]) {
       if (!keys.includes(item.key)) continue;
-      commitComponent("people", { t: "raster", ref: item.ref }, { label: item.label, mode: tool.mode, target: oneEach ? "new" : target });
-      if (!oneEach) target = ui.selMask ?? target;
+      const c = commitComponent("people", { t: "raster", ref: item.ref }, { label: item.label, mode: tool.mode, target: oneEach ? "new" : target });
+      // Combined (checkbox off): the rest go into the mask this one landed in —
+      // looked up by the part itself, not by whatever is selected right now.
+      if (!oneEach) target = maskHolding(c.id) ?? target;
     }
   setUi({ peoplePicker: false, tool: null });
 }
@@ -1045,6 +1068,12 @@ export async function commitObjectRect(
   if (x2 - x1 < 0.01 || y2 - y1 < 0.01 || ui.busy) return;
   const tool = ui.tool;
   const src = ui.src;
+  // Masking: with an object part selected (and no new tool picked), the pick
+  // refines THAT part — adds to it, or erases from it with the toolbar's
+  // subtract — like Brush / Eraser on a brush part. Never the rest of the mask.
+  const into = objectPartSelected();
+  const erase = ui.objectErase;
+  if (!into && erase && ui.scope === "mask") return;
   setUi({ busy: "Selecting object…" });
   try {
     const r = await segmentObject(src, [x1, y1, x2, y2], points);
@@ -1052,6 +1081,13 @@ export async function commitObjectRect(
     addRaster(ref, r);
     void idbSet(ref, r);
     ui = { ...ui, busy: null };
+    if (into) {
+      maskActions.updateComp(into.maskId, into.compId, (c) =>
+        c.shape.t === "raster" ? { ...c, shape: { ...c.shape, extra: [...(c.shape.extra ?? []), { ref, erase }] } } : c,
+      );
+      setUi({ selMask: into.maskId, selComp: into.compId });
+      return;
+    }
     commitComponent(
       "object",
       { t: "raster", ref },
@@ -1068,6 +1104,20 @@ export async function commitObjectRect(
     console.error("[masking] object selection failed", e);
     setUi({ busy: null });
   }
+}
+
+/** Masking, no tool picked: the selected part when it's an Object part. */
+function objectPartSelected(): { maskId: string; compId: string } | null {
+  if (ui.tool || ui.scope !== "mask") return null;
+  const { mask, comp } = selectedLayer();
+  return mask && comp && comp.kind === "object" && comp.shape.t === "raster" ? { maskId: mask.id, compId: comp.id } : null;
+}
+
+/** True when the Object tool works on click / drag: picked from Add / Subtract,
+ *  or (Masking) an Object part is selected — then picks refine that part. */
+export function objectArmed() {
+  if (ui.tool) return ui.tool.kind === "object";
+  return !!objectPartSelected();
 }
 
 /** Brush select: the painted area's box + points along the stroke go to SAM. */
@@ -1264,6 +1314,9 @@ export const maskActions = {
   removalPicks(types: string[]) {
     if (types.join("|") !== ui.removalPicks.join("|")) setUi({ removalPicks: types });
   },
+  objectErase(v: boolean) {
+    setUi({ objectErase: v });
+  },
   objectMode(m: "box" | "brush") {
     setUi({ objectMode: m });
   },
@@ -1326,8 +1379,10 @@ export const maskActions = {
     if (Math.abs(a - ui.aspect) < 0.001) return;
     setUi({ aspect: a });
   },
-  select(maskId: string | null, compId: string | null = null) {
-    setUi({ selMask: maskId, selComp: compId });
+  /** `focus: "mask"`: the mask itself was picked (its row / dot), even though
+   *  its first part gets selected with it — Delete then removes the mask. */
+  select(maskId: string | null, compId: string | null = null, focus: "mask" | "part" = "part") {
+    setUi({ selMask: maskId, selComp: compId, maskFocus: focus === "mask" ? `${maskId}|${compId}` : null });
   },
   peopleSeparate(v: boolean) {
     setUi({ peopleSeparate: v });
@@ -1454,42 +1509,14 @@ export const maskActions = {
       );
       return { maskId: mId, compId: cId };
     };
-    // Brush and Eraser strokes both go into the selected brush component —
-    // never a new one. Brush does the component's own operation, Eraser the
-    // opposite (Add brush: adds / removes; Subtract brush: removes / adds),
-    // on the whole mask — see maskCanvas. Add → Brush / Subtract → Brush /
-    // Intersect → Brush always start a new component of that mode.
-    //
-    // Order is the rule: every operation applies to the mask as it is at that
-    // point, so the brush always paints on top of everything already there.
-    // It only carries on the selected brush while that's still the mask's
-    // last step; after a gradient, Subject, … it starts a new brush at the
-    // end (carrying on an earlier one, later steps would cut the new paint).
-    if (!ui.tool && sel.comp?.shape.t === "brush" && sel.mask) {
-      const lastId = sel.mask.components[sel.mask.components.length - 1]?.id;
-      if (sel.comp.id === lastId) return append(sel.mask.id, sel.comp.id, stroke);
-      const comp = commitComponent(
-        "brush",
-        { t: "brush", strokes: [stroke] },
-        { mode: sel.comp.mode === "intersect" ? "intersect" : "add", target: sel.mask.id },
-      );
-      return { maskId: sel.mask.id, compId: comp.id };
-    }
-    // Add / Subtract → Brush on a mask: keep painting into its latest brush when
-    // that's the last thing done to the mask (order is what defines the mask).
-    if (ui.tool?.kind === "brush" && ui.tool.mode === "add" && ui.tool.target !== "new") {
-      const m = masksOf(ui.photo).find((x) => x.id === ui.tool!.target);
-      const last = m?.components[m.components.length - 1];
-      if (m && last && last.kind === "brush" && last.shape.t === "brush" && last.mode === "add" && !last.invert) {
-        setUi({ tool: null, selMask: m.id, selComp: last.id });
-        return append(m.id, last.id, stroke);
-      }
-    }
-    // A brand-new mask has nothing for an eraser to act on yet; Add / Subtract
-    // → Brush on an existing mask can start with the eraser (e.g. ⌥ held).
-    // (Same for a removal not started yet.)
-    if (stroke.erase && (!ui.tool || ui.tool.target === "new" || (ui.tool.target === "removal" && !draftLayer())))
-      return null;
+    // A brush is a layer of its own. Add → Brush / Subtract → Brush starts a
+    // new brush layer with its first stroke (and selects it); from then on,
+    // Brush and Eraser on the toolbar both paint into that same layer — the
+    // Eraser only removes this brush's own paint, never the Subject / Sky /
+    // gradients / other brushes in the mask (see maskCanvas).
+    if (!ui.tool && sel.comp?.shape.t === "brush" && sel.mask) return append(sel.mask.id, sel.comp.id, stroke);
+    // No brush layer yet: nothing for an eraser to act on.
+    if (stroke.erase) return null;
     const comp = commitComponent("brush", { t: "brush", strokes: [stroke] });
     return { maskId: ui.selMask!, compId: comp.id };
   },
@@ -1523,6 +1550,11 @@ export function selectedLayer(): { mask: Layer | null; comp: Component | null } 
   const mask = ls.find((m) => m.id === ui.selMask) ?? null;
   const comp = mask?.components.find((c) => c.id === ui.selComp) ?? null;
   return { mask, comp };
+}
+
+/** True while the mask itself (not one of its parts) is what's selected. */
+export function maskFocused() {
+  return !!ui.maskFocus && ui.maskFocus === `${ui.selMask}|${ui.selComp}`;
 }
 
 /** True when the brush paints on click-drag (Brush tool armed, or a brush component selected). */
@@ -1720,6 +1752,14 @@ function drawCoverage(c: Component, W: number, H: number): HTMLCanvasElement {
     const img = rasterImgs.get(s.ref);
     if (img?.complete && img.naturalWidth) {
       ctx.drawImage(img, 0, 0, W, H);
+      // An object part's own refinements: added to / erased from this part only.
+      for (const x of s.extra ?? []) {
+        const more = rasterImgs.get(x.ref);
+        if (!more?.complete || !more.naturalWidth) continue;
+        ctx.globalCompositeOperation = x.erase ? "destination-out" : "source-over";
+        ctx.drawImage(more, 0, 0, W, H);
+      }
+      ctx.globalCompositeOperation = "source-over";
       if (c.edge) shiftEdge(ctx, W, H, c.edge);
       if (c.feather) {
         // Soften: redraw through a blur.
@@ -1844,23 +1884,9 @@ export function maskCanvas(m: MaskLike, aspect: number, invertExtra = false) {
   let acc = newCanvas(W, H);
   const ctx = acc.getContext("2d")!;
   m.components.forEach((c, i) => {
-    // Brushes apply their strokes in order, straight onto the mask built so
-    // far, all inside the one brush component:
-    //   Add brush (new mask / Add → Brush): Brush adds,    Eraser removes.
-    //   Subtract brush (Subtract → Brush):  Brush removes, Eraser adds.
-    // The eraser works on the whole mask (Subject, Sky, gradients, …), not
-    // just the brush's own paint. Intersect brushes keep their own coverage
-    // (Brush grows the kept area, Eraser shrinks it) — handled below.
-    if (c.shape.t === "brush" && c.mode !== "intersect" && !c.invert) {
-      const paint = c.mode === "add" ? "source-over" : "destination-out";
-      const erase = c.mode === "add" ? "destination-out" : "source-over";
-      for (const st of c.shape.strokes) {
-        const one: Component = { ...c, mode: "add", shape: { t: "brush", strokes: [{ ...st, erase: false }] } };
-        ctx.globalCompositeOperation = st.erase ? erase : paint;
-        ctx.drawImage(coverage(one, W, H), 0, 0);
-      }
-      return;
-    }
+    // Every part — brushes included — is built on its own (a brush's Eraser
+    // strokes only cut that brush's paint), then combined with the mask so
+    // far: Add = draw over, Subtract = cut out, Intersect = keep the overlap.
     const cov = coverage(c, W, H);
     ctx.globalCompositeOperation =
       c.mode === "add" ? "source-over" : c.mode === "subtract" ? "destination-out" : "destination-in";
