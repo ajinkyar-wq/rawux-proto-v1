@@ -311,3 +311,8 @@ export function prefetchAnalyses(srcs: string[]) {
 export function segmentObject(src: string, box: [number, number, number, number], points?: [number, number][]) {
   return call<AiMaskOut>({ type: "object", src, box, points });
 }
+
+/** Loads the object model and encodes the photo now, so the first box select is instant. */
+export function warmObjectModel(src: string) {
+  call({ type: "warm", src }).catch(() => undefined);
+}

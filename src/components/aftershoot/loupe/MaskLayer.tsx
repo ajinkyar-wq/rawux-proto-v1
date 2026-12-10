@@ -1,7 +1,7 @@
 import { fromOriented, type Orient } from "./crop-config";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { sliderKey, useAlbumHistoryContext } from "../history/album-history";
-import { prefetchAnalyses } from "./ai-masks";
+import { prefetchAnalyses, warmObjectModel } from "./ai-masks";
 import { SAMPLE_COUNT, sampleUrl } from "../cull-data";
 import { RemovalActionBar, RemovedFills } from "./RemovalCanvas";
 import { scanPreviewOf } from "./removal-tools";
@@ -147,6 +147,12 @@ export function MaskLayer({
     if (!interactive || scope !== "removal") draftActions.discard();
   }, [interactive, scope]);
   useEffect(() => () => draftActions.discard(), []);
+
+  // Object select: load the object model and encode this photo as soon as
+  // Masking or Object Removal opens, so the first box gets a mask at once.
+  useEffect(() => {
+    if (interactive && src) warmObjectModel(src);
+  }, [interactive, src]);
 
   // Opening Masking analyses the photo with the AI models — once per photo
   // file, kept forever (IndexedDB), so Subject / People / Background are instant.
