@@ -64,7 +64,8 @@ import {
   type ToolKind,
 } from "./mask-store";
 import { MaskBrushToolbar, maskImageStyle } from "./MaskLayer";
-import { MASK_VERSIONS, openMaskChooser, setMaskVersion, useMaskChooserOpen, useMaskVersion } from "./mask-version";
+import { maskTitle } from "./region-pick";
+import { MASK_VERSIONS, openMaskChooser, setMaskVersion, useMaskChooserOpen, useMaskLook, useMaskVersion, useMaskVersionId } from "./mask-version";
 
 // Masking panel. Same building blocks and look as the rest of the loupe panels
 // (Section, SliderRow, Checkbox, the Masks list rows); the masks themselves come
@@ -96,6 +97,7 @@ export function MaskingPanel() {
   // Version 2: the Masks list sits in this panel (no Add / Subtract here; the
   // canvas bar has them) and there's no brush section.
   const v2 = useMaskVersion() === 2;
+  const look = useMaskLook();
   const listShown = !picking && (masks.length > 0 || pendingNew);
   // Otherwise, once there are masks, the Masks list floats over the photo
   // (MaskListFloat); the panel keeps the tiles / pickers and the sliders.
@@ -117,10 +119,11 @@ export function MaskingPanel() {
         <section className="flex flex-col gap-3">
           <div className="flex h-6 items-center justify-between">
             <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">
-              Create Masks
+              {look ? "Masks" : "Create Masks"}
             </span>
           </div>
-          {masks.length === 0 && !ui.tool && !picking && <MaskTiles onPicked={() => undefined} />}
+          {masks.length === 0 && !ui.tool && !picking &&
+            (look ? <MaskTilesV4 onPicked={() => undefined} /> : <MaskTiles onPicked={() => undefined} />)}
           {ui.peoplePicker && <PeoplePicker />}
           {ui.landPicker && <LandscapePicker />}
         </section>
@@ -165,7 +168,7 @@ let floatPos: { x: number; y: number } | null = null;
  *  The photo can't be used until a version is picked (the panels stay
  *  usable); the current version is highlighted. */
 export function MaskVersionSelector() {
-  const version = useMaskVersion();
+  const version = useMaskVersionId();
   const open = useMaskChooserOpen();
   // Opens with the Masking tool (this mounts with it), closes when it's put away.
   useEffect(() => {
@@ -200,11 +203,11 @@ export function MaskVersionSelector() {
       onWheel={(e) => e.stopPropagation()}
       className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
     >
-      <div className="flex w-[520px] max-w-[calc(100%-24px)] flex-col gap-4 rounded-lg border border-white/[0.08] bg-[#1a1a1a] p-5 shadow-2xl shadow-black/50">
+      <div className="flex w-[680px] max-w-[calc(100%-24px)] flex-col gap-4 rounded-lg border border-white/[0.08] bg-[#1a1a1a] p-5 shadow-2xl shadow-black/50">
         <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">
           Choose masking version
         </span>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-4 gap-2">
           {MASK_VERSIONS.map((v) => (
             <button
               key={v.id}
@@ -340,6 +343,7 @@ function FaceCrop({ src, head }: { src: string; head: Head }) {
 export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
   const { ui, masks } = useMaskStore();
   const version = useMaskVersion();
+  const look = useMaskLook();
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
   const ai = aiMasksOf();
   // A tool picked for a new mask shows its row right away (Lightroom), before
@@ -394,8 +398,15 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
       onPointerDown={docked ? undefined : (e) => e.stopPropagation()}
       onMouseDown={docked ? undefined : (e) => e.stopPropagation()}
       onWheel={docked ? undefined : (e) => e.stopPropagation()}
-      style={docked ? undefined : pos ? { left: pos.x, top: pos.y } : { right: FLOAT_MARGIN, top: FLOAT_MARGIN }}
-      className={docked ? "flex flex-col gap-3" : "absolute z-30 flex max-h-[calc(100%-24px)] w-[264px] flex-col gap-3 overflow-y-auto rounded-lg border border-white/[0.08] bg-[#1a1a1a] p-3 shadow-2xl shadow-black/50"}
+      // Version 4 starts top left (the photo's own controls are top right).
+      style={docked ? undefined : pos ? { left: pos.x, top: pos.y } : look ? { left: FLOAT_MARGIN, top: FLOAT_MARGIN } : { right: FLOAT_MARGIN, top: FLOAT_MARGIN }}
+      className={
+        docked
+          ? "flex flex-col gap-3"
+          : look
+            ? "absolute z-30 flex max-h-[calc(100%-24px)] w-[288px] flex-col gap-2 overflow-y-auto rounded border border-[#303030] bg-[#1c1c1c] px-3 pb-3 pt-2 text-[#e2e2e2] shadow-xl"
+            : "absolute z-30 flex max-h-[calc(100%-24px)] w-[264px] flex-col gap-3 overflow-y-auto rounded-lg border border-white/[0.08] bg-[#1a1a1a] p-3 shadow-2xl shadow-black/50"
+      }
     >
       <section className="flex flex-col gap-3">
         <div
@@ -403,24 +414,31 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
           onPointerMove={docked ? undefined : onHandleMove}
           onPointerUp={docked ? undefined : endDrag}
           onPointerCancel={docked ? undefined : endDrag}
-          className={`flex h-6 items-center justify-between ${
+          className={`flex ${look ? "h-8" : "h-6"} items-center justify-between ${
             docked ? "" : `touch-none select-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`
           }`}
         >
           <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">
             Masks
+            {look && masks.length > 0 && (
+              <span className="ml-1.5 font-normal normal-case tracking-normal text-neutral-500">{masks.length}</span>
+            )}
           </span>
           {masks.length > 0 && (
-            <div className="flex items-center gap-3">
+            <div className={`flex items-center ${look ? "gap-1.5" : "gap-3"}`}>
             {/* Show Overlay: an icon toggle in the header, beside Add (O). */}
             <IconTooltip label={ui.overlay.show ? "Hide overlay (O)" : "Show overlay (O)"}>
               <button
                 type="button"
                 aria-pressed={ui.overlay.show}
                 onClick={() => maskActions.overlay({ show: !ui.overlay.show })}
-                className={`rounded p-0.5 hover:bg-white/5 hover:text-white ${
-                  ui.overlay.show ? "bg-white/[0.08] text-white" : "text-neutral-400"
-                }`}
+                className={
+                  look
+                    ? `flex h-7 w-7 items-center justify-center rounded-sm border transition-colors ${
+                        ui.overlay.show ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent text-neutral-400 hover:bg-white/5 hover:text-white"
+                      }`
+                    : `rounded p-0.5 hover:bg-white/5 hover:text-white ${ui.overlay.show ? "bg-white/[0.08] text-white" : "text-neutral-400"}`
+                }
               >
                 {ui.overlay.show ? <Eye size={16} weight="light" /> : <EyeSlash size={16} weight="light" />}
               </button>
@@ -433,11 +451,23 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
                   const r = e.currentTarget.getBoundingClientRect();
                   setAddMenu(addMenu ? null : { x: r.right - 180, y: r.bottom + 4 });
                 }}
-                className={`rounded p-0.5 hover:bg-white/5 hover:text-white ${
-                  addMenu ? "text-white" : "text-neutral-400"
-                }`}
+                className={
+                  look
+                    ? // Version 4: the panel's main action, a filled button with its name.
+                      `flex h-7 items-center gap-1 rounded-sm pl-2 pr-2.5 text-[12px] font-medium text-[#1c1c1c] transition-colors ${
+                        addMenu ? "bg-white/75" : "bg-[#e2e2e2] hover:bg-white"
+                      }`
+                    : `rounded p-0.5 hover:bg-white/5 hover:text-white ${addMenu ? "text-white" : "text-neutral-400"}`
+                }
               >
-                <PlusCircle size={16} weight="light" />
+                {look ? (
+                  <>
+                    <Plus size={13} weight="bold" />
+                    New
+                  </>
+                ) : (
+                  <PlusCircle size={16} weight="light" />
+                )}
               </button>
             </IconTooltip>
             </div>
@@ -858,7 +888,22 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const version = useMaskVersion();
+  const look = useMaskLook();
+  const { masks } = useMaskStore();
   const listed = mask.components;
+  // Version 4: a quiet second line, what's notable about the mask at a glance.
+  const summary = [
+    mask.hidden ? "Hidden" : null,
+    listed.length > 1 ? `${listed.length} parts` : null,
+    mask.inverted ? "Inverted" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  // Version 4: repeated part names get numbers ("Object Box 1", "Object Box 2").
+  const partName = (c: Component) => {
+    const same = listed.filter((x) => x.label === c.label);
+    return same.length > 1 ? `${c.label} ${same.indexOf(c) + 1}` : c.label;
+  };
   // Accordion (as in the layered checkpoint): clicking the selected mask again,
   // or its caret, collapses / expands its parts and Add / Subtract / Intersect.
   const [expanded, setExpanded] = useState(true);
@@ -884,7 +929,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
           e.preventDefault();
           setMenu({ x: e.clientX, y: e.clientY });
         }}
-        className={`-mx-1.5 flex cursor-pointer items-center gap-3 rounded px-1.5 py-1 ${
+        className={`group/row -mx-1.5 flex cursor-pointer items-center gap-3 rounded px-1.5 py-1 ${
           active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
         }`}
       >
@@ -904,9 +949,20 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
             className={`text-neutral-400 transition-transform ${open ? "" : "-rotate-90"}`}
           />
         </button>
-        <Thumb mask={mask} size={40} />
+        {look ? <PhotoThumb mask={mask} size={36} /> : <Thumb mask={mask} size={40} />}
         {renaming ? (
           <RenameInput mask={mask} onDone={() => setRenaming(false)} />
+        ) : look ? (
+          <span
+            className="flex min-w-0 flex-1 flex-col"
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              setRenaming(true);
+            }}
+          >
+            <span className={`truncate text-[12px] ${mask.hidden ? "text-neutral-500" : "text-white"}`}>{maskTitle(mask, masks)}</span>
+            {summary && <span className="truncate text-[11px] text-neutral-500">{summary}</span>}
+          </span>
         ) : (
           <span
             className={`flex-1 truncate text-[12px] ${mask.hidden ? "text-neutral-500" : "text-white"}`}
@@ -926,8 +982,8 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
               e.stopPropagation();
               maskActions.updateMask(mask.id, { inverted: !mask.inverted });
             }}
-            className={`rounded p-0.5 hover:bg-white/5 hover:text-white ${
-              mask.inverted ? "bg-white/[0.08] text-white" : "text-neutral-500"
+            className={`rounded p-0.5 hover:bg-white/5 hover:text-white focus-visible:opacity-100 ${
+              mask.inverted ? "bg-white/[0.08] text-white" : `text-neutral-500 ${look ? "opacity-0 group-hover/row:opacity-100" : ""}`
             }`}
           >
             <SelectionInverse size={16} weight="light" />
@@ -941,7 +997,9 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
               e.stopPropagation();
               maskActions.updateMask(mask.id, { hidden: !mask.hidden });
             }}
-            className="rounded p-0.5 text-neutral-500 hover:bg-white/5 hover:text-white"
+            className={`rounded p-0.5 text-neutral-500 hover:bg-white/5 hover:text-white focus-visible:opacity-100 ${
+              look && !mask.hidden ? "opacity-0 group-hover/row:opacity-100" : ""
+            }`}
           >
             {mask.hidden ? <EyeSlash size={16} weight="light" /> : <Eye size={16} weight="light" />}
           </button>
@@ -949,7 +1007,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
       </div>
 
       {/* Every part of the mask, in the order it's applied. */}
-      {open && listed.length > 0 && (
+      {open && listed.length > 0 && !look && (
         <div className="ml-[58px] flex flex-col gap-1 border-l border-white/10 pl-3">
           {listed.map((c) => (
             <ComponentRow key={c.id} mask={mask} comp={c} first={c.id === mask.components[0]?.id} />
@@ -957,9 +1015,26 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
         </div>
       )}
 
+      {/* Version 4: the same parts and Add / Subtract, as one column under the
+          mask: slim part rows (+ adds, − removes), then quiet text buttons. */}
+      {open && look && (listed.length > 0 || version === 1) && (
+        <div className="ml-[22px] flex flex-col border-l border-white/10 pl-2">
+          {listed.map((c) => (
+            <ComponentRowV4 key={c.id} mask={mask} comp={c} name={partName(c)} first={c.id === mask.components[0]?.id} />
+          ))}
+          {version === 1 && (
+            <div className="-ml-1.5 flex items-center gap-0.5 pt-0.5">
+              {(["add", "subtract"] as const).map((m) => (
+                <AddButton key={m} mode={m} maskId={mask.id} on={doing === m} look />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Add / Subtract stay put (Intersect removed); the one being done is highlighted.
           Versions 2 and 3 have them on the canvas instead (MaskCanvasBar). */}
-      {open && version === 1 && (
+      {open && version === 1 && !look && (
         <div className="ml-[70px] flex gap-0.5 rounded-[4px] bg-white/[0.04] p-0.5">
           {(["add", "subtract"] as const).map((m) => (
             <AddButton key={m} mode={m} maskId={mask.id} on={doing === m} />
@@ -1055,6 +1130,192 @@ function ComponentRow({ mask, comp, first }: { mask: Mask; comp: Component; firs
   );
 }
 
+/* ---------------------------------------------- Version 4: the new look */
+
+/** The photo itself, seen through the mask: what it holds in full colour, the
+ *  rest dim grey. Shaped like the photo (up to 3:2), so nothing is letterboxed. */
+function PhotoThumb({ mask, size }: { mask: Pick<Mask, "components" | "inverted">; size: number }) {
+  const a = usePhotoAspect();
+  const { ui } = useMaskStore();
+  const w = Math.round(size * Math.min(1.5, Math.max(0.75, a)));
+  const img: CSSProperties = ui.src ? { backgroundImage: `url("${ui.src}")`, backgroundSize: "100% 100%" } : {};
+  return (
+    <div className="relative shrink-0 overflow-hidden rounded-[3px] bg-black ring-1 ring-inset ring-white/10" style={{ width: w, height: size }}>
+      <div className="absolute inset-0" style={{ ...img, filter: "grayscale(1) brightness(0.22)" }} />
+      {mask.components.length > 0 && <div className="absolute inset-0" style={{ ...img, ...maskImageStyle(maskUrl(mask, a)) }} />}
+    </div>
+  );
+}
+
+/** Version 4's part row: how it combines (+ adds, − removes, ∩ keeps the
+ *  overlap) and its name; Invert and Remove as in Version 1, shown on hover. */
+function ComponentRowV4({ mask, comp, name, first }: { mask: Mask; comp: Component; name: string; first: boolean }) {
+  const { ui } = useMaskStore();
+  const active = !ui.tool && ui.selComp === comp.id;
+  const op = first ? null : comp.mode;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => maskActions.select(mask.id, comp.id)}
+      onKeyDown={(e) => e.key === "Enter" && maskActions.select(mask.id, comp.id)}
+      className={`group/part -mx-1.5 flex h-7 cursor-pointer items-center gap-2 rounded px-1.5 ${
+        active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
+      }`}
+    >
+      <span
+        title={op ? MODE_LABEL[op] : undefined}
+        className={`flex w-3.5 shrink-0 justify-center ${op === "subtract" ? "text-[#ff6b61]" : "text-neutral-500"}`}
+      >
+        {op === "add" ? (
+          <Plus size={11} weight="bold" />
+        ) : op === "subtract" ? (
+          <Minus size={11} weight="bold" />
+        ) : op === "intersect" ? (
+          MODE_ICON.intersect
+        ) : (
+          <span className="h-1 w-1 rounded-full bg-neutral-500" />
+        )}
+      </span>
+      <span className={`min-w-0 flex-1 truncate text-[12px] ${active ? "text-white" : "text-neutral-300"}`}>
+        {name}
+        {comp.invert && <span className="text-neutral-500"> · Inverted</span>}
+      </span>
+      <IconTooltip label={comp.invert ? "Un-invert" : "Invert"}>
+        <button
+          type="button"
+          aria-pressed={comp.invert}
+          onClick={(e) => {
+            e.stopPropagation();
+            maskActions.updateComp(mask.id, comp.id, (c) => ({ ...c, invert: !c.invert }));
+          }}
+          className="rounded p-0.5 text-neutral-500 opacity-0 hover:bg-white/5 hover:text-white focus-visible:opacity-100 group-hover/part:opacity-100"
+        >
+          <SelectionInverse size={14} weight="light" />
+        </button>
+      </IconTooltip>
+      <IconTooltip label="Remove">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            maskActions.deleteComp(mask.id, comp.id);
+          }}
+          className="rounded p-0.5 text-neutral-500 opacity-0 hover:bg-white/5 hover:text-white focus-visible:opacity-100 group-hover/part:opacity-100"
+        >
+          <X size={14} weight="light" />
+        </button>
+      </IconTooltip>
+    </div>
+  );
+}
+
+/** A detected area as the photo seen through it (several masks layer up, as
+ *  for Landscape). Photo and masks are cropped alike, so they line up. */
+function PhotoTile({ urls, label, onClick, dim = false }: { urls: string[]; label: string; onClick: () => void; dim?: boolean }) {
+  const { ui } = useMaskStore();
+  const photo: CSSProperties = ui.src ? { backgroundImage: `url("${ui.src}")`, backgroundSize: "cover", backgroundPosition: "center" } : {};
+  const through = (u: string): CSSProperties => ({
+    ...photo,
+    maskImage: `url("${u}")`,
+    WebkitMaskImage: `url("${u}")`,
+    maskSize: "cover",
+    WebkitMaskSize: "cover",
+    maskPosition: "center",
+    WebkitMaskPosition: "center",
+    maskRepeat: "no-repeat",
+    WebkitMaskRepeat: "no-repeat",
+  });
+  return (
+    <button type="button" onClick={onClick} className={`group flex min-w-0 flex-col gap-1.5 text-left ${dim ? "cursor-default" : ""}`}>
+      <span
+        className={`relative block aspect-[4/3] w-full overflow-hidden rounded-md bg-black ring-1 ring-inset ring-white/10 transition-shadow ${
+          dim ? "opacity-40" : "group-hover:ring-2 group-hover:ring-white/70"
+        }`}
+      >
+        <span className="absolute inset-0" style={{ ...photo, filter: "grayscale(1) brightness(0.22)" }} />
+        {urls.map((u) => (
+          <span key={u} className="absolute inset-0" style={through(u)} />
+        ))}
+      </span>
+      <span className={`truncate text-[12px] ${dim ? "text-neutral-500" : "text-neutral-300 group-hover:text-white"}`}>{label}</span>
+    </button>
+  );
+}
+
+function LoadingTileV4({ label }: { label: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="block aspect-[4/3] w-full animate-pulse rounded-md bg-white/[0.06]" />
+      <span className="truncate text-[12px] text-neutral-600">{label}</span>
+    </div>
+  );
+}
+
+/** Sky when the photo has none (as Version 1): a normal Sky tile; clicking it
+ *  says "No sky found" instead of making a mask. */
+function NoSkyTileV4() {
+  const [tried, setTried] = useState(false);
+  return <PhotoTile urls={[]} label={tried ? "No sky found" : "Sky"} dim={tried} onClick={() => setTried(true)} />;
+}
+
+const DRAW_LABEL: Partial<Record<ToolKind, string>> = { linear: "Linear Gradient", radial: "Radial Gradient" };
+
+/** Version 4's start panel: the same choices as Version 1's tiles, each doing
+ *  the same thing, laid out as Draw (the tools) then In This Photo (the
+ *  photo's own contents, shown as the photo seen through each). */
+function MaskTilesV4({ onPicked }: { onPicked: () => void }) {
+  useMaskStore(); // re-render as the AI masks arrive
+  const ai = aiMasksOf() ?? [];
+  const pending = aiPending();
+  const subject = ai.filter((m) => m.group === "subject");
+  const people = ai.filter((m) => m.group === "people");
+  const land = ai.filter((m) => m.group === "landscape");
+  const sky = subject.find((m) => m.kind === "sky");
+  const tool = (kind: ToolKind) => {
+    void startTool(kind, "add", "new");
+    onPicked();
+  };
+  const tile = (m: AiMaskItem) => <PhotoTile key={m.ref} urls={[m.url]} label={m.label} onClick={() => pickAi(m)} />;
+  return (
+    <div className="flex flex-col gap-5">
+      <p className="-mt-1 text-[12px] leading-relaxed text-neutral-400">Choose what to adjust.</p>
+
+      <div className="flex flex-col gap-2.5">
+        <span className="text-[11px] font-medium text-neutral-500">Draw</span>
+        <div className="grid grid-cols-2 gap-1.5">
+          {MANUAL_TILES.map((t) => (
+            <button
+              key={t.kind}
+              type="button"
+              onClick={() => tool(t.kind)}
+              className="flex h-9 min-w-0 items-center gap-2 rounded-md bg-white/[0.05] px-2.5 text-[12px] text-neutral-300 transition-colors hover:bg-white/[0.1] hover:text-white"
+            >
+              <span className="shrink-0 text-neutral-400">{ICON[t.kind]}</span>
+              <span className="truncate">{DRAW_LABEL[t.kind] ?? t.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2.5">
+        <span className="text-[11px] font-medium text-neutral-500">In This Photo</span>
+        <div className="grid grid-cols-3 gap-x-2 gap-y-3">
+          {pending.subject ? <LoadingTileV4 label="Subject" /> : subject.filter((m) => m.kind === "subject").map(tile)}
+          {sky ? tile(sky) : pending.land ? <LoadingTileV4 label="Sky" /> : <NoSkyTileV4 />}
+          {pending.subject ? <LoadingTileV4 label="Background" /> : subject.filter((m) => m.kind !== "subject" && m.kind !== "sky").map(tile)}
+          {pending.people ? <LoadingTileV4 label="People" /> : people.map(tile)}
+          {pending.land ? (
+            <LoadingTileV4 label="Landscape" />
+          ) : (
+            land.length > 0 && <PhotoTile urls={land.map((m) => m.url)} label="Landscape" onClick={() => tool("landscape")} />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const MODE_LABEL: Record<Mode, string> = { add: "Add", subtract: "Subtract", intersect: "Intersect" };
 const MODE_ICON: Record<Mode, ReactNode> = {
   add: <UniteIcon size={13} weight="light" />,
@@ -1064,10 +1325,11 @@ const MODE_ICON: Record<Mode, ReactNode> = {
 
 /** The new mask a just-picked tool is about to make, shown selected until it exists. */
 function PendingMaskRow() {
+  const look = useMaskLook();
   return (
     <div className="flex flex-col gap-1">
       <div className="-mx-1.5 flex items-center gap-3 rounded bg-white/[0.08] px-1.5 py-1">
-        <Thumb mask={{ components: [], inverted: false }} size={40} />
+        {look ? <PhotoThumb mask={{ components: [], inverted: false }} size={36} /> : <Thumb mask={{ components: [], inverted: false }} size={40} />}
         <span className="flex-1 truncate text-[12px] text-white">{nextName()}</span>
       </div>
       <div className="ml-[52px]">
@@ -1103,7 +1365,7 @@ function PendingStatus() {
 
 const ADD_TOOLS: ToolKind[] = ["subject", "sky", "background", "people", "landscape", "object", "brush", "linear", "radial"];
 
-function AddButton({ mode, maskId, on = false }: { mode: Mode; maskId: string; on?: boolean }) {
+function AddButton({ mode, maskId, on = false, look = false }: { mode: Mode; maskId: string; on?: boolean; look?: boolean }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   return (
@@ -1118,12 +1380,18 @@ function AddButton({ mode, maskId, on = false }: { mode: Mode; maskId: string; o
           setAt({ x: r.left, y: r.bottom + 4 });
         }}
         aria-pressed={on}
-        className={`flex h-6 flex-1 items-center justify-center gap-1.5 rounded-[3px] text-[12px] ${
-          on || at ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
-        }`}
+        className={
+          look
+            ? `flex h-7 items-center gap-1.5 rounded px-1.5 text-[12px] transition-colors ${
+                on || at ? "bg-white/10 text-white" : "text-neutral-400 hover:bg-white/5 hover:text-white"
+              }`
+            : `flex h-6 flex-1 items-center justify-center gap-1.5 rounded-[3px] text-[12px] ${
+                on || at ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
+              }`
+        }
       >
-        {MODE_ICON[mode]}
-        {MODE_LABEL[mode]}
+        {look ? (mode === "add" ? <Plus size={11} weight="bold" /> : <Minus size={11} weight="bold" />) : MODE_ICON[mode]}
+        {look ? `${mode === "add" ? "Add" : "Remove"}…` : MODE_LABEL[mode]}
       </button>
       {at && (
         <FloatingMenu
