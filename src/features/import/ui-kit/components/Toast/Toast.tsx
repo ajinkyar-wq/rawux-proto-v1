@@ -3,10 +3,12 @@ import { textStyle } from '../../tokens/typography'
 
 export interface ToastProps {
 	message: string
+	/** Optional button after the message (e.g. Undo). */
+	action?: { label: string; onClick: () => void }
 }
 
 /** Short status message pinned to the bottom centre of the screen. It clears itself, so it has no close button. Always light, so it stands apart from the dark app, like a tooltip. */
-export function Toast({ message }: ToastProps) {
+export function Toast({ message, action }: ToastProps) {
 	return (
 		<div
 			role="status"
@@ -30,6 +32,24 @@ export function Toast({ message }: ToastProps) {
 			}}
 		>
 			<span>{message}</span>
+			{action && (
+				<button
+					type="button"
+					onClick={action.onClick}
+					style={{
+						background: 'none',
+						border: 'none',
+						padding: 0,
+						cursor: 'pointer',
+						color: 'inherit',
+						fontWeight: 600,
+						textDecoration: 'underline',
+						...textStyle('body-13'),
+					}}
+				>
+					{action.label}
+				</button>
+			)}
 		</div>
 	)
 }

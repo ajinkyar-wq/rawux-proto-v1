@@ -16,12 +16,10 @@ import {
 } from "../history/album-history";
 import { effectiveCropOf, straightenOf } from "./crop-config";
 import { useWbPickerActive, wbPicker } from "./wb-picker";
-import { BrushToolbar } from "./BrushToolbar";
-import { BrushCanvas, useBrush } from "./BrushLayer";
-import { useActiveMask } from "./mask-selection";
 import { MaskBrushToolbar, MaskLayer } from "./MaskLayer";
+import { RemovalBrushToolbar } from "./RemovalCanvas";
 import { EditedPhotoGL } from "./PhotoGL";
-import { maskKeyFor, masksOf, useMaskStore } from "./mask-store";
+import { maskKeyFor, masksOf, removalsOf, useMaskStore } from "./mask-store";
 import { toolOfKey } from "../history/edit-state";
 import {
   COMPARE_DEFAULT,
@@ -289,27 +287,20 @@ export function LoupeView({
   const cullDone = tab === "cull" && ai.actionStatuses.cull === "complete";
   const dupTotal = duplicateCount(selectedIndex);
   const photoId = dupId(selectedIndex, dupIndex);
-  const brush = useBrush(photoId, activeRail === "patch");
-  const clearBrush = brush.clear;
-  const setBrushSize = brush.setSize;
-  // The brush paints in Object Removal, and in Masking while the Brush Mask or
-  // Subject Mask (to refine it) is the active entry in the Masks list.
-  const activeMask = useActiveMask();
-  // Masking has its own layer (MaskLayer); the shared brush is Object Removal's.
-  const brushActive = activeRail === "patch";
-  // Masking owns the pointer / Space / Esc like a brush tool does.
-  const brushActiveRef = useRef(brushActive);
-  brushActiveRef.current = brushActive || activeRail === "mask";
-  // Strokes are per image and per tool.
-  useEffect(() => {
-    clearBrush();
-  }, [photoId, activeRail, activeMask, clearBrush]);
+  // Masking and Object Removal draw through MaskLayer, which owns the pointer /
+  // Space / Esc like a brush tool does.
+  const maskRail = activeRail === "mask" || activeRail === "patch";
+  const brushActiveRef = useRef(maskRail);
+  brushActiveRef.current = maskRail;
 
   // Compare: which kinds of change this photo has. Edits = Edit sliders, AI
   // edit, masks; retouching = Retouch, Background, Object Removal, AI retouch.
   // (Crop / straighten aren't compared — they stay on in Before too.)
   useMaskStore();
-  const photoMasks = masksOf(maskKeyFor(photoUrl(selectedIndex, 1600), photoId));
+  const photoKey = maskKeyFor(photoUrl(selectedIndex, 1600), photoId);
+  const photoMasks = masksOf(photoKey);
+  // Object Removal's removed areas (applied ones) count as retouching.
+  const removedCount = removalsOf(photoKey).filter((r) => r.done?.length).length;
   const changeKeys = (history?.imageKeys(photoId) ?? []).filter((k) => toolOfKey(k) !== null);
   const hasEdits =
     ai.actionStatuses.edit === "complete" ||
@@ -317,7 +308,7 @@ export function LoupeView({
     changeKeys.some((k) => toolOfKey(k) === "edit" || toolOfKey(k) === "mask");
   const hasRetouch =
     ai.actionStatuses.retouch === "complete" ||
-    brush.removals.length > 0 ||
+    removedCount > 0 ||
     changeKeys.some((k) => ["retouch", "background", "patch"].includes(toolOfKey(k)!));
   // The Full / Only edits / Only retouch choice exists only with both kinds.
   const compareSplit = hasEdits && hasRetouch;
@@ -325,12 +316,14 @@ export function LoupeView({
   const showAfter = compare.after;
   // Edits render in After, except in Only retouch.
   const editsOn = compare.after && compare.mode !== "retouch";
+  // Retouching (removed objects) renders in After, except in Only edits.
+  const retouchOn = compare.after && compare.mode !== "edits";
   // Back to After · Full changes on any change to the photo, a tool switch or
   // another photo (leaving the loupe unmounts this, which does the same).
   const changeSig = changeKeys.map((k) => `${k}=${history?.getValue(photoId, k)}`).join("|");
   useEffect(() => {
     setCompare((c) => (c.after && c.mode === "full" ? c : COMPARE_DEFAULT));
-  }, [photoId, activeRail, changeSig, photoMasks.length ? photoMasks : null, brush.removals.length]);
+  }, [photoId, activeRail, changeSig, photoMasks.length ? photoMasks : null, removedCount]);
   const pickCompare = (mode: CompareMode) => setCompare({ after: true, mode });
   // \ = Before vs Full changes; ⇧\ / ⌥\ = Before vs Only edits / Only retouch
   // (those two only when the photo has both kinds of change).
@@ -556,14 +549,6 @@ export function LoupeView({
           <div className="relative flex min-h-0 flex-1 flex-col">
             <LoupeImage
               image={selectedIndex}
-              onBrushWheel={
-                brushActive && !brush.off
-                  ? (dy) => {
-                      const step = Math.sign(dy) * Math.max(1, Math.round(Math.abs(dy) / 8));
-                      setBrushSize((v) => Math.max(1, Math.min(200, v - step)));
-                    }
-                  : undefined
-              }
               onScrollStep={(d) =>
                 onSelectIndex(Math.max(0, Math.min(selectedIndex + d, ALBUM_LAST)))
               }
@@ -593,9 +578,12 @@ export function LoupeView({
                   historyImage={photoId}
                   src={photoUrl(selectedIndex, 1600)}
                   baseFilter={editsOn && !glOk ? editLookOf(history, photoId)?.filter : undefined}
-                  interactive={activeRail === "mask"}
+                  interactive={maskRail}
+                  scope={activeRail === "patch" ? "removal" : "mask"}
                   // WebGL applies the masks' adjustments itself.
                   showEffects={editsOn && !glOk}
+                  // Removed objects show in After (Full / Only retouch), come back in Before.
+                  showRemovals={retouchOn}
                 />
               }
               actualZoom={actualZoom}
@@ -648,21 +636,13 @@ export function LoupeView({
                     onClick={() => wbPicker.pick()}
                     className="absolute inset-0 z-10 cursor-crosshair"
                   />
-                ) : brushActive ? (
-                  <BrushCanvas brush={brush} removal={activeRail === "patch"} />
                 ) : null
               }
               canvasOverlay={
                 <>
-                  {/* Brush toolbar for the brush-based tools: Masking and Object Removal. */}
-                  {brushActive && <BrushToolbar brush={brush} />}
+                  {/* Brush toolbar: Masking's, and Object Removal's own (same toolbar, its own settings). */}
                   {activeRail === "mask" && <MaskBrushToolbar />}
-                  {activeRail === "patch" && brush.phase === "removing" && (
-                    <div className="pointer-events-none absolute bottom-4 right-4 z-30 flex items-center gap-2 rounded-lg bg-black/80 px-3 py-1.5">
-                      <div className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-[#ababab] border-t-transparent" />
-                      <span className="text-[12px] text-[#e2e2e2]">Removing</span>
-                    </div>
-                  )}
+                  {activeRail === "patch" && <RemovalBrushToolbar />}
                   {/* Image info floats over the canvas (ⓘ in the bottom bar). */}
                   {infoOpen && (
                     <ImageInfoCard

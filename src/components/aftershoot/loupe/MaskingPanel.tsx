@@ -13,6 +13,7 @@ import {
   Eye,
   EyeSlash,
   Gradient,
+  Lasso,
   Mountains,
   PaintBrush,
   Palette,
@@ -74,6 +75,7 @@ const ICON: Record<ToolKind, ReactNode> = {
   color: <Palette size={16} weight="light" />,
   luminance: <Sun size={16} weight="light" />,
   depth: <Stack size={16} weight="light" />,
+  lasso: <Lasso size={16} weight="light" />,
 };
 
 export function MaskingPanel() {
@@ -122,7 +124,7 @@ export function MaskingPanel() {
             at={addMenu}
             onClose={() => setAddMenu(null)}
             items={[
-              ...(["subject", "people", "landscape"] as const).flatMap((g) => {
+              ...(["subject", "people", "landscape"] as const).flatMap((g): MenuItem[] => {
                 const items = (ai ?? []).filter((m) => m.group === g);
                 if (!items.length) return [];
                 return [

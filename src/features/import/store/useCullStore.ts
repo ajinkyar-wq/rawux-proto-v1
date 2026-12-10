@@ -20,6 +20,8 @@ interface CullState {
 	designOption: DesignOption
 	albums: Album[]
 	toast: string | null
+	/** Optional button on the toast (e.g. Undo). */
+	toastAction: ToastAction | null
 	/** The section the open album was opened on, or last switched to. */
 	activeSection: AppSection
 	/** The One Click Workflow dialog, and the genre it opens on. */
@@ -47,11 +49,15 @@ interface CullState {
 	/** Puts a new album first, or, when one with this name exists, adds to its photo count. */
 	addAlbum: (album: Album) => void
 	removeAlbum: (id: string) => void
-	showToast: (message: string) => void
+	showToast: (message: string, action?: ToastAction) => void
 	dismissToast: () => void
 }
 
+export type ToastAction = { label: string; onClick: () => void }
+
 const TOAST_DURATION_MS = 2600
+/** A toast with a button stays a little longer, so there's time to press it. */
+const ACTION_TOAST_DURATION_MS = 5000
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 
 export const useCullStore = create<CullState>((set) => ({
@@ -60,6 +66,7 @@ export const useCullStore = create<CullState>((set) => ({
 	designOption: 3,
 	albums: buildMockAlbums(),
 	toast: null,
+	toastAction: null,
 	activeSection: 'cull',
 	oneClick: { isOpen: false, genre: null },
 	newAlbumNames: new Set(),
@@ -95,11 +102,14 @@ export const useCullStore = create<CullState>((set) => ({
 		}),
 	dismissToast: () => {
 		clearTimeout(toastTimer)
-		set({ toast: null })
+		set({ toast: null, toastAction: null })
 	},
-	showToast: (message) => {
-		set({ toast: message })
+	showToast: (message, action) => {
+		set({ toast: message, toastAction: action ?? null })
 		clearTimeout(toastTimer)
-		toastTimer = setTimeout(() => set({ toast: null }), TOAST_DURATION_MS)
+		toastTimer = setTimeout(
+			() => set({ toast: null, toastAction: null }),
+			action ? ACTION_TOAST_DURATION_MS : TOAST_DURATION_MS,
+		)
 	},
 }))
