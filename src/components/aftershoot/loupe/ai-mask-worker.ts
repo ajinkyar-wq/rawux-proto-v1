@@ -22,7 +22,9 @@ type ObjectReq = {
 };
 type SubjectReq = { type: "subject"; id: number; src: string };
 type LandscapeReq = { type: "landscape"; id: number; src: string };
-type Req = AnalyzeReq | ObjectReq | SubjectReq | LandscapeReq;
+/** Load the object model and encode the photo ahead of the first box. */
+type WarmReq = { type: "warm"; id: number; src: string };
+type Req = AnalyzeReq | ObjectReq | SubjectReq | LandscapeReq | WarmReq;
 export type SubjectResult = Pick<AnalyzeResult, "subject" | "background" | "subjectSource" | "landscape">;
 
 export type AiMaskOut = { url: string; box: [number, number, number, number]; center: [number, number] };
@@ -55,11 +57,22 @@ async function loadOrt() {
 }
 
 const sessions: Record<string, Promise<any>> = {};
+/** GPU (WebGPU) when the browser has it, CPU (WASM) otherwise. Int8-quantized
+ *  models stay on the CPU: WebGPU has no fast path for their ops. */
+const hasGpu = typeof navigator !== "undefined" && !!(navigator as any).gpu;
 function session(name: string) {
   if (!sessions[name])
-    sessions[name] = loadOrt().then((o) =>
-      o.InferenceSession.create(`/models/${name}.onnx`, { executionProviders: ["wasm"] }),
-    );
+    sessions[name] = loadOrt().then(async (o) => {
+      const url = `/models/${name}.onnx`;
+      if (hasGpu && !name.includes(".quant")) {
+        try {
+          return await o.InferenceSession.create(url, { executionProviders: ["webgpu"] });
+        } catch (e) {
+          console.warn(`[masking] WebGPU unavailable for ${name}, using CPU`, e);
+        }
+      }
+      return o.InferenceSession.create(url, { executionProviders: ["wasm"] });
+    });
   return sessions[name];
 }
 
@@ -692,7 +705,9 @@ self.onmessage = async (e: MessageEvent<Req>) => {
           ? await subjectOf(req.src)
           : req.type === "landscape"
             ? await landscapeFor(req.src)
-            : await selectObject(req.src, req.box, req.points);
+            : req.type === "warm"
+              ? (await Promise.all([session("mobile_sam_decoder"), samEncode(req.src)]), null)
+              : await selectObject(req.src, req.box, req.points);
     (self as any).postMessage({ id: req.id, ok: true, result });
   } catch (err) {
     (self as any).postMessage({ id: req.id, ok: false, error: String((err as Error)?.message ?? err) });
