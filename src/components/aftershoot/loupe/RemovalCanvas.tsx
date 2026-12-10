@@ -19,15 +19,22 @@ import {
   removeArea,
   removeDraft,
   useMaskStore,
+  type Component,
 } from "./mask-store";
 import { maskImageStyle } from "./MaskLayer";
+import { useFill } from "./inpaint";
 
 // Object Removal's own pieces on the photo: what's been removed, the Clear /
 // Remove bar under a drawn area and the scan's preview (drawn by MaskLayer, the
 // canvas both rails share), and its brush toolbar. Change them here for Object
 // Removal only.
 
-/** What's been removed: filled from its surroundings (mocked with a heavy blur of the photo inside the area). */
+/**
+ * What's been removed: filled from its surroundings by MI-GAN (inpaint.ts),
+ * shown under the removal's own mask so its soft edge blends in. Until the
+ * fill is ready (a reload, an Undo), or if the model fails, a heavy blur of
+ * the photo stands in.
+ */
 export function RemovedFills({
   photo,
   src,
@@ -38,7 +45,7 @@ export function RemovedFills({
   photo: string;
   src: string;
   aspect: number;
-  /** The photo box's width in px (sets the blur). */
+  /** The photo box's width in px (sets the stand-in blur). */
   width: number;
   baseFilter?: string;
 }) {
@@ -46,26 +53,62 @@ export function RemovedFills({
     <>
       {removalsOf(photo).map((r) =>
         r.hidden || !r.done?.length ? null : (
-          <div
-            key={`rm-${r.id}`}
-            aria-hidden
-            className="pointer-events-none absolute inset-0 overflow-hidden"
-            style={maskImageStyle(maskUrl({ components: r.done }, aspect))}
-          >
-            <img
-              src={src}
-              alt=""
-              draggable={false}
-              className="absolute inset-0 h-full w-full max-w-none object-cover"
-              style={{
-                filter: `${baseFilter ?? ""} blur(${Math.max(8, (width || 1000) * 0.025)}px)`.trim(),
-                transform: "scale(1.04)",
-              }}
-            />
-          </div>
+          <RemovedFill key={`rm-${r.id}`} done={r.done} src={src} aspect={aspect} width={width} baseFilter={baseFilter} />
         ),
       )}
     </>
+  );
+}
+
+function RemovedFill({
+  done,
+  src,
+  aspect,
+  width,
+  baseFilter,
+}: {
+  done: Component[];
+  src: string;
+  aspect: number;
+  width: number;
+  baseFilter?: string;
+}) {
+  // Keyed on the store's aspect, the same one Remove / Save Changes made it with.
+  const fill = useFill(src, done, useMaskStore().ui.aspect);
+  const pct = (v: number) => `${v * 100}%`;
+  return (
+    <div
+      aria-hidden
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+      style={maskImageStyle(maskUrl({ components: done }, aspect))}
+    >
+      {fill ? (
+        <img
+          src={fill.url}
+          alt=""
+          draggable={false}
+          className="absolute max-w-none"
+          style={{
+            left: pct(fill.rect[0]),
+            top: pct(fill.rect[1]),
+            width: pct(fill.rect[2] - fill.rect[0]),
+            height: pct(fill.rect[3] - fill.rect[1]),
+            filter: baseFilter || undefined,
+          }}
+        />
+      ) : (
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          className="absolute inset-0 h-full w-full max-w-none object-cover"
+          style={{
+            filter: `${baseFilter ?? ""} blur(${Math.max(8, (width || 1000) * 0.025)}px)`.trim(),
+            transform: "scale(1.04)",
+          }}
+        />
+      )}
+    </div>
   );
 }
 

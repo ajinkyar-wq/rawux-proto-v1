@@ -20,14 +20,11 @@ later discussion. Newest at the bottom.
    Extinguishers, Thermostats) and their shapes are made up per photo. The
    ADE20K model already in the app could find some real distractions
    (signboard, pole, streetlight, trash can, car, person), but not these four.
-4. **The removal is mocked.** A removed area is filled with a blur of the
-   photo. There's no inpainting model in the repo (the models in
-   `public/models` only find / outline things). Options to run in the browser:
-   **MI-GAN** (~30 MB ONNX, fast, fills a 512px crop around each removal,
-   good on small / medium objects; suggested) or **LaMa** (~200 MB, better
-   on large areas, heavy and slower). Either replaces the blur: Remove / Save
-   Changes would run it on a crop and paste the result back. Or use a model
-   the ML team already has.
+4. ~~**The removal is mocked.**~~ Now filled by **MI-GAN**
+   (`public/models/migan_pipeline_v2.onnx`, ~28 MB, MIT), in the browser on
+   a crop around each removal. Remove / Save Changes wait for it. Still open:
+   LaMa for large areas, or the ML team's own model; the fill is redone after
+   a reload (not stored); a blur shows if the model fails.
 
 ## Behaviour
 

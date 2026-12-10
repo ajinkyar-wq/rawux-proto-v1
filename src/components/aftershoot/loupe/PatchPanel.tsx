@@ -15,6 +15,7 @@ import {
   IconButton,
 } from "@/features/import/ui-kit";
 import { activeRemovalTool, REMOVAL_TOOLS } from "./removal-tools";
+import { warmInpaint } from "./inpaint";
 import {
   cancelTool,
   DRAFT_ID,
@@ -54,6 +55,8 @@ export function PatchPanel() {
   useEffect(() => {
     if (ui.scope !== "removal") maskActions.setScope("removal");
   }, [ui.scope]);
+  // Load the fill model (MI-GAN) now, so the first Remove doesn't wait for it.
+  useEffect(() => warmInpaint(), []);
   // Scan state and picked objects are stored per image in the album history
   // (keys `patch:…`), so they're undoable and the footer's Reset / Sync see
   // them. The objects themselves (and the removals) live in mask-store.

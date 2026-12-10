@@ -11,6 +11,7 @@ import {
 } from "./ai-masks";
 import { LANDSCAPE_PARTS, PERSON_PARTS, type LandKey, type PartKey } from "./person-parts";
 import { useCullStore } from "@/features/import/store/useCullStore";
+import { ensureFill } from "./inpaint";
 
 // Lightroom-style masking model for the prototype.
 //
@@ -441,7 +442,7 @@ export function removeDraft() {
   if (!d || ui.busy) return;
   const comps = d.components;
   setUi({ busy: "Removing object…", tool: null });
-  setTimeout(() => {
+  void fillThen(comps, () => {
     ui = { ...ui, busy: null };
     // Switched photo / tool, or the draft changed meanwhile: nothing to save.
     if (ui.photo !== photo || draft?.components !== comps) return emit(false);
@@ -461,7 +462,7 @@ export function removeDraft() {
         } else if (ui.selMask === r.id) setUi({ selMask: null, selComp: null });
       },
     });
-  }, REMOVE_MS);
+  });
 }
 /** Deletes a removed area: the photo comes back there (Undo in the toast puts it back). */
 export function deleteRemoval(id: string) {
@@ -1105,7 +1106,14 @@ export type Detected = { type: string; label: string; blob: P[] };
 
 const LS_SCAN = "rawux.removalScan.v1";
 const SCAN_MS = 1400;
-const REMOVE_MS = 1200;
+/**
+ * Fills an area (MI-GAN, inpaint.ts), then runs `then` — Remove, Save Changes
+ * and the Smart removal show their busy chip meanwhile. A failed fill still
+ * goes through: the canvas shows a blur there instead.
+ */
+function fillThen(comps: Component[], then: () => void) {
+  return ensureFill(ui.src, comps, ui.aspect).then(then);
+}
 let scans: Record<string, Detected[]> = load(LS_SCAN, {} as Record<string, Detected[]>);
 const scanning = new Set<string>();
 const SCAN_STATUS = "Finding distractions…";
@@ -1153,22 +1161,22 @@ export function removeDetected(types: string[]) {
   const objs = (scanResultsOf(photo) ?? []).filter((o) => types.includes(o.type));
   if (!objs.length || ui.busy) return;
   setUi({ busy: objs.length > 1 ? `Removing ${objs.length} objects…` : "Removing object…", tool: null });
-  setTimeout(() => {
+  // One removal, one component per object — removed right away (this was its Remove).
+  const comps: Component[] = objs.map((o) => ({
+    id: uid(),
+    kind: "object",
+    label: o.label,
+    mode: "add",
+    invert: false,
+    shape: { t: "blobs", blobs: [o.blob], feather: 0.004 },
+  }));
+  void fillThen(comps, () => {
     ui = { ...ui, busy: null };
     if (ui.photo !== photo) return emit(false);
-    // One removal, one component per object — removed right away (this was its Remove).
-    const comps: Component[] = objs.map((o) => ({
-      id: uid(),
-      kind: "object",
-      label: o.label,
-      mode: "add",
-      invert: false,
-      shape: { t: "blobs", blobs: [o.blob], feather: 0.004 },
-    }));
     const r: Removal = { id: uid(), name: nextName("removal"), components: comps, hidden: false, done: comps, smart: true };
     setRemovals((rs) => [...rs, r], photo);
     setUi({ selMask: r.id, selComp: null, tool: null });
-  }, REMOVE_MS);
+  });
 }
 
 /** Drawn (or changed) since it was last removed: waiting for Remove / Cancel. */
@@ -1176,17 +1184,18 @@ export function removalPending(r: Removal) {
   return !r.done || JSON.stringify(r.done) !== JSON.stringify(r.components);
 }
 
-/** Removes what a removal covers now (mocked: a short busy state). */
+/** Removes what a removal covers now: fills it (MI-GAN), then marks it removed. */
 export function removeArea(id: string) {
   const photo = ui.photo;
   const r = removalsOf(photo).find((x) => x.id === id);
   if (ui.busy || !r) return;
   // Save Changes on a removed area, or Remove on a new one.
   setUi({ busy: r.done ? "Saving changes…" : "Removing object…", tool: null });
-  setTimeout(() => {
+  const comps = r.components;
+  void fillThen(comps, () => {
     ui = { ...ui, busy: null, editing: ui.editing === id ? null : ui.editing };
-    setRemovals((rs) => rs.map((r) => (r.id === id ? { ...r, done: r.components } : r)), photo);
-  }, REMOVE_MS);
+    setRemovals((rs) => rs.map((x) => (x.id === id ? { ...x, done: comps } : x)), photo);
+  });
 }
 
 /** Clear: back to what was last removed (ends editing) — or, never removed, drop the removal. */
