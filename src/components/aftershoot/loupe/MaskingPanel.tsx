@@ -1,9 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, forwardRef, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   Cloud,
   CircleHalf,
   CaretDown,
+  CaretLeft,
+  CaretRight,
+  Copy,
+  ArrowCounterClockwise,
+  Circle,
+  SlidersHorizontal,
+  BoundingBox,
+  ScribbleLoop,
+  PencilSimple,
+  DotsThree,
+  SelectionForeground,
+  SelectionSlash,
   Check,
   Eraser,
   Trash,
@@ -29,6 +41,22 @@ import {
   User,
   UsersThree,
 } from "@phosphor-icons/react";
+import {
+  Button as KitButton,
+  Checkbox as KitCheckbox,
+  Divider as KitDivider,
+  DropdownSelector,
+  IconButton as KitIconButton,
+  Menu as KitMenu,
+  type Icon as KitIcon,
+  type MenuEntry,
+  edge as kitEdge,
+  radius as kitRadius,
+  shadow as kitShadow,
+  spacing as kitSpacing,
+  stroke as kitStroke,
+  surface as kitSurface,
+} from "@/features/import/ui-kit";
 import { Checkbox } from "../primitives";
 import { IconTooltip } from "../IconTooltip";
 import { faceCount, faceRect, useFaceData } from "../faces";
@@ -49,6 +77,8 @@ import {
   MASK_SLIDERS,
   maskActions,
   maskScope,
+  maskCanvas,
+  masksOf,
   maskUrl,
   maskFocused,
   nextName,
@@ -61,11 +91,29 @@ import {
   type Component,
   type Mask,
   type Mode,
+  type Shape,
   type ToolKind,
+  pinOf,
+  getUi,
 } from "./mask-store";
-import { MaskBrushToolbar, maskImageStyle } from "./MaskLayer";
-import { maskTitle } from "./region-pick";
-import { MASK_VERSIONS, openMaskChooser, setMaskVersion, useMaskChooserOpen, useMaskLook, useMaskVersion, useMaskVersionId } from "./mask-version";
+import { MaskBrushToolbar, maskImageStyle, TOOL_HINT, useMaskBrush } from "./MaskLayer";
+import { SettingsPanel } from "./BrushToolbar";
+import { regionComponents, clearDockToast, dockToast, duplicateMaskNamed, removePartWithUndo, maskBounds, maskTitle, removeMaskWithUndo, setDockHover, toggleMaskHidden, toggleMaskInverted, useDockToast } from "./region-pick";
+import {
+  DOCK_SPACE,
+  MASK_VERSIONS,
+  getMaskPick,
+  openMaskChooser,
+  setMaskListLayout,
+  setMaskVersion,
+  useMaskApple,
+  useMaskChooserOpen,
+  useMaskListLayout,
+  useMaskLook,
+  useMaskPick,
+  useMaskVersion,
+  useMaskVersionId,
+} from "./mask-version";
 
 // Masking panel. Same building blocks and look as the rest of the loupe panels
 // (Section, SliderRow, Checkbox, the Masks list rows); the masks themselves come
@@ -87,6 +135,23 @@ const ICON: Record<ToolKind, ReactNode> = {
   lasso: <Lasso size={16} weight="light" />,
 };
 
+/** The same icons as components, for the kit's Menu (Add / Subtract on the canvas bar). */
+const ICON_COMP: Record<ToolKind, KitIcon> = {
+  subject: User,
+  sky: Cloud,
+  landscape: Mountains,
+  background: SelectionInverse,
+  object: Cube,
+  people: UsersThree,
+  brush: PaintBrush,
+  linear: Gradient,
+  radial: CircleHalf,
+  color: Palette,
+  luminance: Sun,
+  depth: Stack,
+  lasso: Lasso,
+};
+
 export function MaskingPanel() {
   const { ui, masks } = useMaskStore();
   const sel = selected();
@@ -98,10 +163,17 @@ export function MaskingPanel() {
   // canvas bar has them) and there's no brush section.
   const v2 = useMaskVersion() === 2;
   const look = useMaskLook();
+  const v6 = useMaskVersionId() === 6;
+  const apple = useMaskApple();
   const listShown = !picking && (masks.length > 0 || pendingNew);
+  // Versions 1 / 3: the list floats unless it's been docked here (its header's
+  // dock button, as in Lightroom). Version 2 always has it here.
+  const listLayout = useMaskListLayout();
+  // (Versions 4–6 have their own card, which doesn't dock.)
+  const inPanel = v2 || (!look && listLayout.docked);
   // Otherwise, once there are masks, the Masks list floats over the photo
   // (MaskListFloat); the panel keeps the tiles / pickers and the sliders.
-  const floating = listShown && !v2;
+  const floating = listShown && !inPanel;
   // The brush / object tool in use, if any — its controls show in the panel.
   const toolTitle =
     objectArmed()
@@ -114,7 +186,7 @@ export function MaskingPanel() {
 
   return (
     <div className="flex flex-col gap-3">
-      {listShown && v2 && <MaskListFloat docked />}
+      {listShown && inPanel && <MaskListFloat docked />}
       {!listShown && (
         <section className="flex flex-col gap-3">
           <div className="flex h-6 items-center justify-between">
@@ -123,9 +195,33 @@ export function MaskingPanel() {
             </span>
           </div>
           {masks.length === 0 && !ui.tool && !picking &&
-            (look ? <MaskTilesV4 onPicked={() => undefined} /> : <MaskTiles onPicked={() => undefined} />)}
+            (v6 ? (
+              <MaskTilesV6 />
+            ) : look ? (
+              <MaskTilesV4 onPicked={() => undefined} />
+            ) : (
+              <MaskTiles onPicked={() => undefined} />
+            ))}
           {ui.peoplePicker && <PeoplePicker />}
           {ui.landPicker && <LandscapePicker />}
+        </section>
+      )}
+
+      {/* Version 5: one header while there are masks, with the overlay — a way
+          of viewing all of them — on its right, not in the dock among the masks. */}
+      {apple && listShown && (
+        <div className="flex h-6 items-center justify-between">
+          <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">Masks</span>
+          <OverlayToggle />
+        </div>
+      )}
+
+      {/* Version 5: masks but none picked — say where they are. */}
+      {apple && listShown && !sel.mask && !ui.tool && (
+        <section className="flex flex-col gap-1.5">
+          <p className="text-[12px] leading-[18px] text-neutral-400">
+            Pick a mask in the dock under the photo to adjust it, or click anything in the photo for a new one.
+          </p>
         </section>
       )}
 
@@ -143,6 +239,9 @@ export function MaskingPanel() {
           brush section above has them. */}
       {SHOW_TOOL_SETTINGS && !picking && <ToolOptions comp={sel.comp} maskId={sel.mask?.id ?? null} />}
 
+      {/* Version 5: the selected mask's parts (the dock shows masks, not their parts). */}
+      {apple && sel.mask && !pendingNew && !picking && <MaskPartsV5 mask={sel.mask} />}
+
       {/* While a new mask is pending, the old one's sliders would edit the wrong mask. */}
       {sel.mask && !pendingNew && !picking && (
         <AdjustingArea>
@@ -158,7 +257,34 @@ export function MaskingPanel() {
   );
 }
 
+/** Version 5: show / hide the colour overlay on every mask (O; ⇧O changes its look). */
+function OverlayToggle() {
+  const { ui } = useMaskStore();
+  const on = ui.overlay.show;
+  return (
+    <IconTooltip label={`${on ? "Hide" : "Show"} the colour overlay  ·  O  (⇧O changes its look)`}>
+      <button
+        type="button"
+        aria-pressed={on}
+        aria-label="Overlay"
+        onClick={() => maskActions.overlay({ show: !on })}
+        className={`flex h-6 items-center gap-1.5 rounded-sm border px-2 text-[11px] transition-colors ${
+          on ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent text-neutral-400 hover:bg-white/5 hover:text-white"
+        }`}
+      >
+        <SelectionForeground size={14} weight={on ? "regular" : "light"} />
+        Overlay
+      </button>
+    </IconTooltip>
+  );
+}
+
 const FLOAT_MARGIN = 12;
+// Whether the Masks list is folded to its header (all versions); kept while
+// Masking is open and across photos, this session.
+let listCollapsed = false;
+// Version 6: the card as a thin strip of thumbnails only (this session).
+let listCompact = false;
 // The floating Masks card's last position (px from the canvas's top-left);
 // null = its starting place, top right.
 let floatPos: { x: number; y: number } | null = null;
@@ -203,11 +329,11 @@ export function MaskVersionSelector() {
       onWheel={(e) => e.stopPropagation()}
       className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
     >
-      <div className="flex w-[680px] max-w-[calc(100%-24px)] flex-col gap-4 rounded-lg border border-white/[0.08] bg-[#1a1a1a] p-5 shadow-2xl shadow-black/50">
+      <div className="flex w-[1000px] max-w-[calc(100%-24px)] flex-col gap-4 rounded-lg border border-white/[0.08] bg-[#1a1a1a] p-5 shadow-2xl shadow-black/50">
         <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">
           Choose masking version
         </span>
-        <div className="grid grid-cols-4 gap-2">
+        <div className="grid grid-cols-6 gap-2">
           {MASK_VERSIONS.map((v) => (
             <button
               key={v.id}
@@ -337,14 +463,478 @@ function FaceCrop({ src, head }: { src: string; head: Head }) {
   );
 }
 
+/** Lights up where a dragged Masks card would land (the side panel or the photo). */
+function markDropTarget(el: HTMLElement | null, on: boolean) {
+  if (el) el.style.boxShadow = on ? "inset 0 0 0 2px rgba(59,130,246,0.9)" : "";
+}
+const isOver = (el: Element | null, x: number, y: number) => {
+  const r = el?.getBoundingClientRect();
+  return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+};
+
+/** The Masks card: main's (Versions 1–3: dock in the panel, collapse, multi-
+ *  delete) or the newer look's (Versions 4–6: photo thumbnails, part rows). */
+export function MaskListFloat(props: { docked?: boolean } = {}) {
+  return useMaskLook() ? <MaskListFloatLook {...props} /> : <MaskListFloatMain {...props} />;
+}
+
+/** The Masks list (rows, Add / Subtract / Intersect, Show Overlay) as a
+ *  floating card over the photo, top right of the canvas. Shown while the
+ *  Masking tool is open and there is at least one mask (or one being made).
+ *  As in Lightroom: drag it by its grip onto the side panel to dock it there
+ *  (above the sliders), and drag it back out onto the photo to float it; the
+ *  arrow in its header collapses it to a narrow, thumbnails-only strip. */
+function MaskListFloatMain({ docked = false }: { docked?: boolean } = {}) {
+  const { ui, masks } = useMaskStore();
+  const version = useMaskVersion();
+  const layout = useMaskListLayout();
+  const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
+  const ai = aiMasksOf();
+  // A tool picked for a new mask shows its row right away (Lightroom), before
+  // anything is painted / dragged / detected. Pickers show their own UI.
+  const pendingNew = !!ui.tool && ui.tool.target === "new" && !ui.peoplePicker && !ui.landPicker;
+  const picking = ui.peoplePicker || ui.landPicker;
+  // Collapsed (floating only): the narrow strip of thumbnails.
+  const collapsed = !docked && layout.collapsed;
+  // Version 2 keeps the list in the panel: no docking / floating there.
+  const movable = version !== 2;
+  const cardRef = useRef<HTMLDivElement>(null);
+  const addBtn = useRef<HTMLButtonElement>(null);
+  const [pos, setPosState] = useState(floatPos);
+  const [dragging, setDragging] = useState(false);
+  // Docked: the drag shows a small "Masks" ghost under the pointer.
+  const [ghost, setGhost] = useState<{ x: number; y: number } | null>(null);
+  const drag = useRef<{ dx: number; dy: number; sx: number; sy: number; start: typeof floatPos; target: HTMLElement | null } | null>(null);
+  const setPos = (p: { x: number; y: number } | null) => {
+    floatPos = p;
+    setPosState(p);
+  };
+  // Collapsing / expanding keeps the card's right edge where it is (it grows
+  // or shrinks to the left), and the card always stays inside the photo area:
+  // a moved card is placed by its left edge, so without this a collapsed card
+  // was left far from where it had been, and expanding one near the right
+  // edge pushed it under the side panel.
+  // Which edge stays put: the right one, or the left one when resizing by the right edge.
+  const rightEdge = useRef<number | null>(null);
+  const leftEdge = useRef<number | null>(null);
+  const setCollapsed = (v: boolean, keep: "left" | "right" = "right") => {
+    const card = cardRef.current;
+    rightEdge.current = card && keep === "right" ? card.offsetLeft + card.offsetWidth : null;
+    leftEdge.current = card && keep === "left" ? card.offsetLeft : null;
+    setMaskListLayout({ collapsed: v });
+  };
+  // Resize by dragging the card's left or right edge (no buttons): pulled in
+  // far enough it collapses to the narrow strip, pulled out it expands. The
+  // other edge stays where it is.
+  const resize = useRef<{ edge: "left" | "right"; x: number } | null>(null);
+  const SNAP = 48;
+  const onEdgeDown = (edge: "left" | "right") => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    resize.current = { edge, x: e.clientX };
+  };
+  const onEdgeMove = (e: React.PointerEvent) => {
+    const r = resize.current;
+    if (!r) return;
+    // > 0: pulled outwards (wider), < 0: pushed inwards (narrower).
+    const out = r.edge === "left" ? r.x - e.clientX : e.clientX - r.x;
+    const keep = r.edge === "left" ? "right" : "left";
+    // One switch per drag: the card re-renders as the other layout, and this
+    // edge (with its pointer capture) goes with it.
+    if (collapsed && out > SNAP) {
+      resize.current = null;
+      setCollapsed(false, keep);
+    } else if (!collapsed && out < -SNAP) {
+      resize.current = null;
+      setAddMenu(null);
+      setCollapsed(true, keep);
+    }
+  };
+  const onEdgeUp = () => {
+    resize.current = null;
+  };
+  const edges = !docked && (
+    <>
+      {(["left", "right"] as const).map((edge) => (
+        <div
+          key={edge}
+          aria-label={collapsed ? "Drag to expand masks" : "Drag to collapse masks"}
+          onPointerDown={onEdgeDown(edge)}
+          onPointerMove={onEdgeMove}
+          onPointerUp={onEdgeUp}
+          onPointerCancel={onEdgeUp}
+          className={`absolute inset-y-2 z-10 w-1.5 cursor-ew-resize touch-none ${edge === "left" ? "left-0" : "right-0"}`}
+        />
+      ))}
+    </>
+  );
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    const box = card?.parentElement;
+    if (docked || !card || !box || !floatPos) return;
+    const left =
+      leftEdge.current ?? (rightEdge.current ?? floatPos.x + card.offsetWidth) - card.offsetWidth;
+    rightEdge.current = null;
+    leftEdge.current = null;
+    const maxX = Math.max(FLOAT_MARGIN, box.clientWidth - card.offsetWidth - FLOAT_MARGIN);
+    const maxY = Math.max(FLOAT_MARGIN, box.clientHeight - card.offsetHeight - FLOAT_MARGIN);
+    const x = Math.min(Math.max(FLOAT_MARGIN, left), maxX);
+    const y = Math.min(Math.max(FLOAT_MARGIN, floatPos.y), maxY);
+    if (x !== floatPos.x || y !== floatPos.y) setPos({ x, y });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collapsed, docked]);
+  // ---- Options (⋯): Show Overlay, expand / collapse the list, Delete masks… ----
+  // "Delete masks…": pick masks in the list, then delete them together.
+  const [toDelete, setToDelete] = useState<Set<string> | null>(null);
+  const pickCtx = toDelete && {
+    picked: toDelete,
+    toggle: (id: string) =>
+      setToDelete((p) => {
+        const n = new Set(p);
+        if (n.has(id)) n.delete(id);
+        else n.add(id);
+        return n;
+      }),
+  };
+  // A mask that goes away while toDelete drops out of the pick.
+  useEffect(() => {
+    if (!toDelete) return;
+    const ids = new Set(masks.map((m) => m.id));
+    if ([...toDelete].some((id) => !ids.has(id))) setToDelete(new Set([...toDelete].filter((id) => ids.has(id))));
+    if (masks.length === 0) setToDelete(null);
+  }, [masks, toDelete]);
+  if (picking || (masks.length === 0 && !pendingNew)) return null;
+  // Floating in Versions 1 and 3 (unless docked); Version 2 shows it docked in the side panel.
+  if (!docked && (version === 2 || layout.docked)) return null;
+
+  const panelEl = () => document.querySelector<HTMLElement>("[data-rail-panel]");
+  const canvasEl = () => document.querySelector<HTMLElement>("[data-loupe-canvas]");
+  const onHandleDown = (e: React.PointerEvent) => {
+    const card = cardRef.current;
+    // Buttons and the Show Overlay checkbox keep their own clicks.
+    if (e.button !== 0 || !card || (e.target as HTMLElement).closest("button, label, input")) return;
+    if (docked && !movable) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = {
+      dx: e.clientX - card.offsetLeft,
+      dy: e.clientY - card.offsetTop,
+      sx: e.clientX,
+      sy: e.clientY,
+      start: floatPos,
+      target: null,
+    };
+    setDragging(true);
+  };
+  const onHandleMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    const card = cardRef.current;
+    if (!d || !card) return;
+    // Where it would land: the panel (floating card) or the photo (docked list).
+    const over = docked ? canvasEl() : panelEl();
+    const hit = movable && isOver(over, e.clientX, e.clientY) ? over : null;
+    if (hit !== d.target) {
+      markDropTarget(d.target, false);
+      markDropTarget(hit, true);
+      d.target = hit;
+    }
+    if (docked) {
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 4) setGhost({ x: e.clientX, y: e.clientY });
+      return;
+    }
+    const box = card.parentElement;
+    if (!box) return;
+    // Keep the whole card inside the canvas.
+    const maxX = box.clientWidth - card.offsetWidth - FLOAT_MARGIN;
+    const maxY = box.clientHeight - card.offsetHeight - FLOAT_MARGIN;
+    setPos({
+      x: Math.min(Math.max(FLOAT_MARGIN, e.clientX - d.dx), Math.max(FLOAT_MARGIN, maxX)),
+      y: Math.min(Math.max(FLOAT_MARGIN, e.clientY - d.dy), Math.max(FLOAT_MARGIN, maxY)),
+    });
+  };
+  const endDrag = (e: React.PointerEvent) => {
+    const d = drag.current;
+    drag.current = null;
+    setDragging(false);
+    setGhost(null);
+    if (!d) return;
+    markDropTarget(d.target, false);
+    if (!d.target || e.type === "pointercancel") return;
+    if (docked) {
+      // Dropped on the photo: float there, its grip under the pointer.
+      const r = d.target.getBoundingClientRect();
+      const x = Math.min(Math.max(FLOAT_MARGIN, e.clientX - r.left - 132), Math.max(FLOAT_MARGIN, r.width - 264 - FLOAT_MARGIN));
+      const y = Math.min(Math.max(FLOAT_MARGIN, e.clientY - r.top - 12), Math.max(FLOAT_MARGIN, r.height - 120));
+      setPos({ x, y });
+      setMaskListLayout({ docked: false });
+    } else {
+      // Dropped on the side panel: dock it; floating again starts where it was picked up.
+      setPos(d.start);
+      setMaskListLayout({ docked: true, collapsed: false });
+    }
+  };
+  const handle = {
+    onPointerDown: onHandleDown,
+    onPointerMove: onHandleMove,
+    onPointerUp: endDrag,
+    onPointerCancel: endDrag,
+  };
+  const openAddMenu = (e: React.MouseEvent<HTMLButtonElement>, alignRight = true) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setAddMenu(addMenu ? null : { x: alignRight ? r.right - 180 : r.left, y: r.bottom + 4 });
+  };
+  // Show Overlay at the bottom of the card: the kit's checkbox, as in Object
+  // Removal's panel. Collapsed: the box alone, its name in the tooltip.
+  const deletePicked = () => {
+    if (!toDelete) return;
+    for (const id of toDelete) maskActions.deleteMask(id);
+    setToDelete(null);
+  };
+  // Bottom row: Show Overlay (left) and Delete masks… (right), as icons.
+  // Bottom row: Show Overlay (left) and Delete masks… (right). Icons only in
+  // the narrow strip; icon and label in the full card.
+  // Overlay on: the selection square; off: the same, crossed out.
+  const overlayIcon = ui.overlay.show ? SelectionForeground : SelectionSlash;
+  const toggleOverlay = () => maskActions.overlay({ show: !ui.overlay.show });
+  const footer = (wide: boolean) => (
+    <div className={`flex items-center justify-between ${wide ? "-mx-2" : ""}`}>
+      {wide ? (
+        <>
+          <KitButton size="xs" variant="ghost" icon={overlayIcon} onClick={toggleOverlay}>
+            {ui.overlay.show ? "Hide Overlay" : "Show Overlay"}
+          </KitButton>
+          <KitButton size="xs" variant="ghost" icon={Trash} onClick={() => setToDelete(new Set())}>
+            Delete masks
+          </KitButton>
+        </>
+      ) : (
+        <>
+          <KitIconButton
+            icon={overlayIcon}
+            label={ui.overlay.show ? "Hide Overlay (O)" : "Show Overlay (O)"}
+            variant="flat"
+            onClick={toggleOverlay}
+          />
+          <KitIconButton
+            icon={Trash}
+            label="Delete masks…"
+            tooltipAlign="end"
+            variant="flat"
+            onClick={() => setToDelete(new Set())}
+          />
+        </>
+      )}
+    </div>
+  );
+  // The notch: a tab on the card's outside left edge, near the top, that
+  // collapses the list to its narrow strip (and expands it back).
+  const notch = !docked && (
+    <IconTooltip label={collapsed ? "Expand list" : "Collapse list"}>
+      <button
+        type="button"
+        aria-label={collapsed ? "Expand list" : "Collapse list"}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => setCollapsed(!collapsed)}
+        className="absolute -left-[15px] -top-px z-20 flex h-10 w-4 items-center justify-center rounded-l-md border border-r-0 border-white/[0.08] bg-[#1a1a1a] text-neutral-400 hover:text-white"
+      >
+        {collapsed ? <CaretLeft size={10} weight="bold" /> : <CaretRight size={10} weight="bold" />}
+      </button>
+    </IconTooltip>
+  );
+  // While toDelete: what's ticked, and Delete / Cancel (in place of the options).
+  const pickBar = (wide: boolean) =>
+    toDelete &&
+    (wide ? (
+      <div className="flex items-center gap-2">
+        <span className="flex-1 text-[12px] text-neutral-400">{toDelete.size} selected</span>
+        <KitButton size="xs" variant="ghost" onClick={() => setToDelete(null)}>
+          Cancel
+        </KitButton>
+        <KitButton size="xs" variant="primary" icon={Trash} disabled={toDelete.size === 0} onClick={deletePicked}>
+          Delete
+        </KitButton>
+      </div>
+    ) : (
+      <div className="flex items-center justify-center gap-1">
+        <KitIconButton icon={X} label="Cancel" onClick={() => setToDelete(null)} />
+        <KitIconButton
+          icon={Trash}
+          label={`Delete ${toDelete.size} mask${toDelete.size === 1 ? "" : "s"}`}
+          disabled={toDelete.size === 0}
+          onClick={deletePicked}
+        />
+      </div>
+    ));
+  // The grip at the top: what you drag it by (floating, or docked out of the panel).
+  const grip = movable && (
+    // Tight: the grip sits in the card's top padding, close to the header.
+    <div
+      {...handle}
+      className={`-mb-1.5 flex h-1.5 touch-none select-none justify-center ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
+    >
+      <div className="h-1 w-8 rounded-full bg-white/20" />
+    </div>
+  );
+
+  const addMenuEl = addMenu && (
+    <FloatingMenu
+      at={addMenu}
+      toggle={addBtn}
+      onClose={() => setAddMenu(null)}
+      items={[
+        ...(["subject", "people", "landscape"] as const).flatMap((g): MenuItem[] => {
+          const items = (ai ?? []).filter((m) => m.group === g);
+          if (!items.length) return [];
+          const rows: MenuItem[] = items.map((m) => ({ label: m.label, icon: ICON[m.kind], onClick: () => pickAi(m) }));
+          // Sky is always listed, so it's clear it's possible: greyed out when not found.
+          if (g === "subject" && !items.some((m) => m.kind === "sky")) {
+            const at = Math.max(0, items.findIndex((m) => m.kind === "subject") + 1);
+            rows.splice(at, 0, toolItem("sky", () => undefined));
+          }
+          return [{ label: GROUP_LABEL[g], heading: true, onClick: () => undefined }, ...rows];
+        }),
+        { label: "Tools", heading: true, onClick: () => undefined },
+        ...MANUAL_TILES.map((t) => ({
+          label: t.label,
+          icon: ICON[t.kind],
+          onClick: () => void startTool(t.kind, "add", "new"),
+        })),
+      ]}
+    />
+  );
+
+  const floatBox = (w: string, px = "px-3") =>
+    // Above the Version pill (z-30), so the notch is never hidden behind it.
+    `absolute z-[31] flex max-h-[calc(100%-24px)] ${w} flex-col gap-2 rounded-lg rounded-tl-none border border-white/[0.08] bg-[#1a1a1a] ${px} pb-3 pt-1 shadow-2xl shadow-black/50`;
+  const stopPhoto = docked
+    ? {}
+    : {
+        // Clicks and scrolls here stay off the photo (no painting / panning / zooming).
+        onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
+        onMouseDown: (e: React.MouseEvent) => e.stopPropagation(),
+        onWheel: (e: React.WheelEvent) => e.stopPropagation(),
+        // The photo's own wheel handler leaves it alone (see LoupeImage).
+        "data-own-wheel": true,
+      };
+  const placed = pos ? { left: pos.x, top: pos.y } : { right: FLOAT_MARGIN, top: FLOAT_MARGIN };
+
+  /* ---- collapsed: the same card and rows, narrow (thumbnails, no names) ---- */
+  if (collapsed) {
+    return (
+      <div ref={cardRef} {...stopPhoto} style={placed} className={floatBox("w-fit", "px-2")}>
+        {edges}
+        {grip}
+        {notch}
+        <Compact.Provider value={true}>
+          <PickToDelete.Provider value={pickCtx}>
+          <section className="flex min-h-0 flex-col gap-3">
+            {/* Hierarchy, top to bottom: Add mask (the main action, full width),
+                the masks (mask thumbnail strongest, its parts smaller and dimmed
+                until picked), Add / Subtract, then Show Overlay (last). */}
+            {masks.length > 0 && (
+              // Vertically centred between the grip and the first mask: 8px
+              // each side (the grip left it 4px above and 12px below).
+              <div className="-mb-1 mt-1">
+                <IconTooltip label="Add mask">
+                  <AddMaskButton ref={addBtn} wide open={!!addMenu} onClick={(e) => openAddMenu(e, false)} />
+                </IconTooltip>
+              </div>
+            )}
+            {addMenuEl}
+            {/* Only the masks scroll; Add mask above and the bottom buttons stay put. */}
+            <div className="-mx-1.5 flex min-h-0 flex-col gap-2 overflow-y-auto px-1.5">
+              {pendingNew && <PendingMaskRow />}
+              {[...masks].reverse().map((m) => (
+                <MaskRow key={m.id} mask={m} active={!pendingNew && ui.selMask === m.id} />
+              ))}
+            </div>
+            {masks.length > 0 && (toDelete ? pickBar(false) : footer(false))}
+          </section>
+          </PickToDelete.Provider>
+        </Compact.Provider>
+      </div>
+    );
+  }
+
+  /* ---- expanded (floating or docked) ---- */
+  return (
+    <div
+      ref={cardRef}
+      {...stopPhoto}
+      style={docked ? undefined : placed}
+      className={docked ? "flex flex-col gap-2" : floatBox("w-[264px]")}
+    >
+      {edges}
+      {grip}
+      {notch}
+      <section className="flex min-h-0 flex-col gap-3">
+        <div
+          {...(docked ? {} : handle)}
+          className={`flex h-6 items-center justify-between ${
+            docked ? "" : `touch-none select-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`
+          }`}
+        >
+          <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">Masks</span>
+          {masks.length > 0 && (
+            <div className="flex items-center gap-3">
+              <IconTooltip label="Add mask">
+                <AddMaskButton ref={addBtn} open={!!addMenu} onClick={(e) => openAddMenu(e)} />
+              </IconTooltip>
+            </div>
+          )}
+        </div>
+
+        {addMenuEl}
+
+        <PickToDelete.Provider value={pickCtx}>
+          {/* Only the masks scroll; the header and the bottom buttons stay put. */}
+          <div className={`flex flex-col gap-2 ${docked ? "" : "-mx-1.5 min-h-0 overflow-y-auto px-1.5"}`}>
+            {pendingNew && <PendingMaskRow />}
+            {[...masks].reverse().map((m) => (
+              <MaskRow key={m.id} mask={m} active={!pendingNew && ui.selMask === m.id} />
+            ))}
+          </div>
+        </PickToDelete.Provider>
+        {masks.length > 0 && (toDelete ? pickBar(true) : footer(true))}
+      </section>
+
+      {/* Docked: what's dragged out of the panel, under the pointer. */}
+      {ghost &&
+        createPortal(
+          <div
+            className="pointer-events-none fixed z-[1000] rounded-lg border border-white/[0.08] bg-[#1a1a1a] px-3 py-2 text-[12px] font-semibold uppercase tracking-wider text-neutral-300 shadow-2xl shadow-black/50"
+            style={{ left: ghost.x + 8, top: ghost.y + 8 }}
+          >
+            Masks
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
+
 /** The Masks list (rows, Add / Subtract / Intersect, Show Overlay) as a
  *  floating card over the photo, top right of the canvas. Shown while the
  *  Masking tool is open and there is at least one mask (or one being made). */
-export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
+function MaskListFloatLook({ docked = false }: { docked?: boolean } = {}) {
   const { ui, masks } = useMaskStore();
   const version = useMaskVersion();
   const look = useMaskLook();
+  // Version 5: the masks live in the dock under the photo instead.
+  const apple = useMaskApple();
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
+  const [collapsed, setCollapsedState] = useState(listCollapsed);
+  const setCollapsed = (v: boolean) => {
+    listCollapsed = v;
+    setCollapsedState(v);
+  };
+  const [compact, setCompactState] = useState(listCompact);
+  const setCompact = (v: boolean) => {
+    listCompact = v;
+    setCompactState(v);
+  };
+  const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
+  const moreBtn = useRef<HTMLButtonElement>(null);
   const ai = aiMasksOf();
   // A tool picked for a new mask shows its row right away (Lightroom), before
   // anything is painted / dragged / detected. Pickers show their own UI.
@@ -353,6 +943,8 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
   // Movable: drag it by the Masks header, anywhere inside the canvas. Starts
   // top right; reopens where it was left (this session).
   const cardRef = useRef<HTMLDivElement>(null);
+  // Version 6: the same card, finished more tightly (see MaskRowLook, ComponentRowV4).
+  const pro = useMaskVersionId() === 6;
   const addBtn = useRef<HTMLButtonElement>(null);
   const [pos, setPosState] = useState(floatPos);
   const [dragging, setDragging] = useState(false);
@@ -361,7 +953,27 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
     floatPos = p;
     setPosState(p);
   };
-  if (picking || (masks.length === 0 && !pendingNew)) return null;
+  if (picking || (masks.length === 0 && !pendingNew) || (apple && !docked)) return null;
+  // Version 6: "•••" — how the card shows (a list, or thumbnails only) and the overlay.
+  const tick = (on: boolean) => (on ? <Check size={14} weight="bold" /> : <span className="inline-block w-[14px]" />);
+  const moreButton = (
+    <IconTooltip label="View options">
+      <button
+        ref={moreBtn}
+        type="button"
+        aria-label="View options"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setMoreMenu(moreMenu ? null : compact ? { x: r.right + 8, y: r.top - 8 } : { x: r.right - 200, y: r.bottom + 4 });
+        }}
+        className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[5px] transition-colors hover:bg-white/5 hover:text-white ${
+          moreMenu ? "bg-white/[0.08] text-white" : "text-neutral-400"
+        }`}
+      >
+        <DotsThree size={16} weight="bold" />
+      </button>
+    </IconTooltip>
+  );
   // Floating in Versions 1 and 3; Version 2 shows it docked in the side panel.
   if (!docked && version === 2) return null;
 
@@ -403,56 +1015,178 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
       className={
         docked
           ? "flex flex-col gap-3"
+          : pro
+            ? // Version 6: the list scrolls inside, so the fold tab can hang off the
+              // card's bottom edge; folded, the card is just its header.
+              compact
+              ? "absolute z-30 flex max-h-[calc(100%-40px)] w-[60px] flex-col items-center gap-2 rounded-[8px] border border-[#303030] bg-[#1c1c1c] px-2 pb-2 pt-1 text-[#e2e2e2] shadow-2xl shadow-black/50"
+              : `absolute z-30 flex max-h-[calc(100%-40px)] w-[288px] flex-col gap-2 rounded-[8px] border border-[#303030] bg-[#1c1c1c] px-4 pt-3 text-[#e2e2e2] shadow-2xl shadow-black/50 ${
+                  collapsed ? "pb-3" : "pb-4"
+                }`
           : look
             ? "absolute z-30 flex max-h-[calc(100%-24px)] w-[288px] flex-col gap-2 overflow-y-auto rounded border border-[#303030] bg-[#1c1c1c] px-3 pb-3 pt-2 text-[#e2e2e2] shadow-xl"
             : "absolute z-30 flex max-h-[calc(100%-24px)] w-[264px] flex-col gap-3 overflow-y-auto rounded-lg border border-white/[0.08] bg-[#1a1a1a] p-3 shadow-2xl shadow-black/50"
       }
     >
-      <section className="flex flex-col gap-3">
+      {pro && compact ? (
+        // Version 6, thumbnails only: a grip to move it, New, the masks as
+        // small squares (hover for the name), and the view menu.
+        <>
+          <div
+            onPointerDown={onHandleDown}
+            onPointerMove={onHandleMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            className={`flex h-3 w-full touch-none select-none items-center justify-center ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
+          >
+            <span className="h-[3px] w-5 rounded-full bg-white/15" />
+          </div>
+          <IconTooltip label="New mask">
+            <button
+              ref={addBtn}
+              type="button"
+              aria-label="New mask"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setAddMenu(addMenu ? null : { x: r.right + 8, y: r.top });
+              }}
+              className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[5px] text-[#1c1c1c] transition-colors ${
+                addMenu ? "bg-white/75" : "bg-[#e2e2e2] hover:bg-white"
+              }`}
+            >
+              <Plus size={14} weight="bold" />
+            </button>
+          </IconTooltip>
+          <span className="h-px w-6 shrink-0 bg-white/10" />
+          <div className="-mx-2 flex min-h-0 flex-col items-center gap-1.5 overflow-y-auto px-2 py-0.5">
+            {masks.map((m) => {
+              const on = !pendingNew && ui.selMask === m.id;
+              const name = maskTitle(m, masks);
+              return (
+                <Fragment key={m.id}>
+                <IconTooltip label={m.hidden ? `${name} (hidden)` : name}>
+                  <button
+                    type="button"
+                    aria-label={name}
+                    aria-pressed={on}
+                    onClick={() => maskActions.select(m.id, m.components[0]?.id ?? null, "mask")}
+                    onMouseEnter={() => setDockHover(m.id)}
+                    onMouseLeave={() => setDockHover(null)}
+                    className={`relative shrink-0 overflow-hidden rounded-[5px] transition-shadow ${
+                      on ? "shadow-[0_0_0_1px_#1c1c1c,0_0_0_2px_rgba(255,255,255,0.85)]" : "ring-1 ring-inset ring-white/10 hover:ring-white/40"
+                    } ${m.hidden ? "opacity-40" : ""}`}
+                  >
+                    <DockTile mask={m} size={40} />
+                  </button>
+                </IconTooltip>
+                {/* The selected mask: Add / Subtract right under its picture. */}
+                {on && (
+                  <div className="-mt-0.5 mb-0.5 flex shrink-0 divide-x divide-[#303030] overflow-hidden rounded-[5px] border border-[#303030]">
+                    {(["add", "subtract"] as const).map((md) => (
+                      <AddButtonLook
+                        key={md}
+                        mode={md}
+                        maskId={m.id}
+                        on={ui.tool?.target === m.id && ui.tool.mode === md}
+                        compact={name}
+                      />
+                    ))}
+                  </div>
+                )}
+                </Fragment>
+              );
+            })}
+          </div>
+          <span className="h-px w-6 shrink-0 bg-white/10" />
+          {moreButton}
+          {addMenu && <FloatingMenu at={addMenu} toggle={addBtn} onClose={() => setAddMenu(null)} items={newMaskItems(ai)} />}
+        </>
+      ) : (
+      <section className={pro ? "flex min-h-0 flex-col gap-3" : "flex flex-col gap-3"}>
         <div
           onPointerDown={docked ? undefined : onHandleDown}
           onPointerMove={docked ? undefined : onHandleMove}
           onPointerUp={docked ? undefined : endDrag}
           onPointerCancel={docked ? undefined : endDrag}
-          className={`flex ${look ? "h-8" : "h-6"} items-center justify-between ${
+          // Version 6: 16px in from the sides, 12px down; the buttons sit 12px
+          // from the top and the right.
+          className={`flex ${pro ? "h-[22px]" : look ? "h-8" : "h-6"} items-center justify-between ${
             docked ? "" : `touch-none select-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`
           }`}
         >
-          <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">
-            Masks
-            {look && masks.length > 0 && (
-              <span className="ml-1.5 font-normal normal-case tracking-normal text-neutral-500">{masks.length}</span>
+          {/* Folds the list to this header; the header's own buttons stay. */}
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed(!collapsed)}
+            className={`${pro ? "" : "-ml-0.5"} flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-neutral-300 hover:text-white`}
+          >
+            {/* Version 6: the fold arrow is a tab centred at the card's bottom. */}
+            {!pro && (
+              <CaretDown
+                size={10}
+                weight="bold"
+                className={`text-neutral-500 transition-transform ${collapsed ? "-rotate-90" : ""}`}
+              />
             )}
-          </span>
+            Masks
+            {(look || collapsed) && masks.length > 0 &&
+              (pro ? (
+                <span className="ml-0.5 rounded-full bg-white/[0.08] px-1.5 py-px text-[10px] font-medium normal-case tracking-normal text-neutral-400">
+                  {masks.length}
+                </span>
+              ) : (
+                <span className="font-normal normal-case tracking-normal text-neutral-500">{masks.length}</span>
+              ))}
+          </button>
           {masks.length > 0 && (
-            <div className={`flex items-center ${look ? "gap-1.5" : "gap-3"}`}>
+            <div className={`flex items-center ${pro ? "-mr-1 gap-1" : look ? "gap-1.5" : "gap-3"}`}>
             {/* Show Overlay: an icon toggle in the header, beside Add (O). */}
-            <IconTooltip label={ui.overlay.show ? "Hide overlay (O)" : "Show overlay (O)"}>
+            <IconTooltip label={ui.overlay.show ? "Hide the colour overlay  ·  O" : "Show the colour overlay  ·  O"}>
               <button
                 type="button"
                 aria-pressed={ui.overlay.show}
                 onClick={() => maskActions.overlay({ show: !ui.overlay.show })}
                 className={
-                  look
+                  pro
+                    ? // A quiet view toggle: just the icon, bright when the overlay is on.
+                      `flex h-[22px] w-[22px] items-center justify-center rounded-[5px] transition-colors hover:bg-white/5 ${
+                        ui.overlay.show ? "text-white" : "text-neutral-500 hover:text-white"
+                      }`
+                    : look
                     ? `flex h-7 w-7 items-center justify-center rounded-sm border transition-colors ${
                         ui.overlay.show ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent text-neutral-400 hover:bg-white/5 hover:text-white"
                       }`
                     : `rounded p-0.5 hover:bg-white/5 hover:text-white ${ui.overlay.show ? "bg-white/[0.08] text-white" : "text-neutral-400"}`
                 }
               >
-                {ui.overlay.show ? <Eye size={16} weight="light" /> : <EyeSlash size={16} weight="light" />}
+                {/* Version 6: the overlay's own icon (a tinted selection), not the
+                    eye — the eye on a mask row means show / hide that mask. */}
+                {pro ? (
+                  <SelectionForeground size={16} weight={ui.overlay.show ? "regular" : "light"} />
+                ) : ui.overlay.show ? (
+                  <Eye size={16} weight="light" />
+                ) : (
+                  <EyeSlash size={16} weight="light" />
+                )}
               </button>
             </IconTooltip>
-            <IconTooltip label="Add mask">
+            <IconTooltip label={pro ? "New mask" : "Add mask"}>
               <button
                 ref={addBtn}
                 type="button"
+                aria-label="New mask"
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect();
                   setAddMenu(addMenu ? null : { x: r.right - 180, y: r.bottom + 4 });
                 }}
                 className={
-                  look
+                  pro
+                    ? // Version 6: just the plus, still filled — the card's main action.
+                      `flex h-[22px] w-[22px] items-center justify-center rounded-[5px] text-[#1c1c1c] transition-colors ${
+                        addMenu ? "bg-white/75" : "bg-[#e2e2e2] hover:bg-white"
+                      }`
+                    : look
                     ? // Version 4: the panel's main action, a filled button with its name.
                       `flex h-7 items-center gap-1 rounded-sm pl-2 pr-2.5 text-[12px] font-medium text-[#1c1c1c] transition-colors ${
                         addMenu ? "bg-white/75" : "bg-[#e2e2e2] hover:bg-white"
@@ -460,7 +1194,9 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
                     : `rounded p-0.5 hover:bg-white/5 hover:text-white ${addMenu ? "text-white" : "text-neutral-400"}`
                 }
               >
-                {look ? (
+                {pro ? (
+                  <Plus size={14} weight="bold" />
+                ) : look ? (
                   <>
                     <Plus size={13} weight="bold" />
                     New
@@ -470,8 +1206,15 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
                 )}
               </button>
             </IconTooltip>
+            {pro && (
+              <>
+                <span className="mx-1 h-4 w-px bg-white/10" />
+                {moreButton}
+              </>
+            )}
             </div>
           )}
+
         </div>
 
         {addMenu && (
@@ -479,39 +1222,82 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
             at={addMenu}
             toggle={addBtn}
             onClose={() => setAddMenu(null)}
-            items={[
-              ...(["subject", "people", "landscape"] as const).flatMap((g): MenuItem[] => {
-                const items = (ai ?? []).filter((m) => m.group === g);
-                if (!items.length) return [];
-                const rows: MenuItem[] = items.map((m) => ({ label: m.label, icon: ICON[m.kind], onClick: () => pickAi(m) }));
-                // Sky is always listed, so it's clear it's possible: greyed out when not found.
-                if (g === "subject" && !items.some((m) => m.kind === "sky")) {
-                  const at = Math.max(0, items.findIndex((m) => m.kind === "subject") + 1);
-                  rows.splice(at, 0, toolItem("sky", () => undefined));
-                }
-                return [{ label: GROUP_LABEL[g], heading: true, onClick: () => undefined }, ...rows];
-              }),
-              { label: "Tools", heading: true, onClick: () => undefined },
-              ...MANUAL_TILES.map((t) => ({
-                label: t.label,
-                icon: ICON[t.kind],
-                onClick: () => void startTool(t.kind, "add", "new"),
-              })),
-            ]}
+            items={newMaskItems(ai)}
           />
         )}
 
-        <div className="flex flex-col gap-2">
-          {masks.map((m) => (
-            <MaskRow key={m.id} mask={m} active={!pendingNew && ui.selMask === m.id} />
-          ))}
-          {pendingNew && <PendingMaskRow />}
-        </div>
+        {!collapsed && (
+          <div className={`flex flex-col ${pro ? "-mx-1.5 min-h-0 gap-1 overflow-y-auto px-1.5 pt-1.5" : "gap-2"}`}>
+            {masks.map((m) => (
+              <MaskRowLook key={m.id} mask={m} active={!pendingNew && ui.selMask === m.id} />
+            ))}
+            {pendingNew && <PendingMaskRowLook />}
+          </div>
+        )}
+        {pro && (
+          <IconTooltip label={collapsed ? "Show masks" : "Fold masks"}>
+            <button
+              type="button"
+              aria-label={collapsed ? "Show masks" : "Fold masks"}
+              aria-expanded={!collapsed}
+              onClick={() => setCollapsed(!collapsed)}
+              // A pull tab on the card's bottom edge (covers the border under it).
+              className="absolute -bottom-[12px] left-1/2 flex h-3 w-9 -translate-x-1/2 items-center justify-center rounded-b-[6px] border border-t-0 border-[#303030] bg-[#1c1c1c] text-neutral-500 transition-colors hover:text-white"
+            >
+              <CaretDown size={9} weight="bold" className={`transition-transform duration-150 ${collapsed ? "" : "rotate-180"}`} />
+            </button>
+          </IconTooltip>
+        )}
       </section>
+      )}
+      {moreMenu && (
+        <FloatingMenu
+          at={moreMenu}
+          toggle={moreBtn}
+          onClose={() => setMoreMenu(null)}
+          items={[
+            { label: "View", heading: true, onClick: () => undefined },
+            { label: "List", icon: tick(!compact), onClick: () => setCompact(false) },
+            { label: "Thumbnails only", icon: tick(compact), onClick: () => setCompact(true) },
+            { label: "Show", heading: true, onClick: () => undefined },
+            { label: "Colour overlay", icon: tick(ui.overlay.show), shortcut: "O", onClick: () => maskActions.overlay({ show: !ui.overlay.show }) },
+          ]}
+        />
+      )}
 
     </div>
   );
 }
+
+/** Add mask: the card's main action, so it's filled with the kit's primary
+ *  colour (as "Remove from this Image") and doesn't sink among the plain icons. */
+const AddMaskButton = forwardRef<
+  HTMLButtonElement,
+  { open: boolean; wide?: boolean; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void }
+>(function AddMaskButton({ open, wide = false, onClick }, ref) {
+  const [hover, setHover] = useState(false);
+  return (
+    <button
+      ref={ref}
+      type="button"
+      aria-expanded={open}
+      onClick={onClick}
+      onPointerEnter={() => setHover(true)}
+      onPointerLeave={() => setHover(false)}
+      // wide: the collapsed card's full-width main button.
+      className={`flex items-center justify-center rounded text-white ${wide ? "h-6 w-full" : "h-5 w-5"}`}
+      style={{ background: open || hover ? kitSurface.primaryHover : kitSurface.primary }}
+    >
+      <Plus size={14} weight="bold" />
+    </button>
+  );
+});
+
+/** The collapsed Masks card: the same rows, names and per-row buttons left out. */
+const Compact = createContext(false);
+
+/** "Delete masks…": while on, each mask row ticks itself instead of selecting. */
+const PickToDelete = createContext<{ picked: Set<string>; toggle: (id: string) => void } | null>(null);
 
 /** The mask's adjustment sliders: while the pointer is on them the overlay
  *  hides (body.as-mask-adjusting, read by MaskLayer), and shows again after. */
@@ -540,6 +1326,29 @@ const tileLabel = "w-full truncate text-center text-[12px] text-neutral-300 grou
 
 const GROUP_LABEL = { subject: "Subject", people: "People", landscape: "Landscape" } as const;
 
+/** The "new mask" menu: what was found in the photo, then the drawing tools. */
+function newMaskItems(ai: AiMaskItem[] | null): MenuItem[] {
+  return [
+    ...(["subject", "people", "landscape"] as const).flatMap((g): MenuItem[] => {
+      const items = (ai ?? []).filter((m) => m.group === g);
+      if (!items.length) return [];
+      const rows: MenuItem[] = items.map((m) => ({ label: m.label, icon: ICON[m.kind], onClick: () => pickAi(m) }));
+      // Sky is always listed, so it's clear it's possible: greyed out when not found.
+      if (g === "subject" && !items.some((m) => m.kind === "sky")) {
+        const at = Math.max(0, items.findIndex((m) => m.kind === "subject") + 1);
+        rows.splice(at, 0, toolItem("sky", () => undefined));
+      }
+      return [{ label: GROUP_LABEL[g], heading: true, onClick: () => undefined }, ...rows];
+    }),
+    { label: "Tools", heading: true, onClick: () => undefined },
+    ...MANUAL_TILES.map((t) => ({
+      label: t.label,
+      icon: ICON[t.kind],
+      onClick: () => void startTool(t.kind, "add", "new"),
+    })),
+  ];
+}
+
 /** Subject / Sky / Background / a landscape category make a mask right away; a person opens its parts. */
 function pickAi(m: AiMaskItem) {
   if (m.group === "people" && m.personId) openPeople(m.personId, "add", "new");
@@ -557,7 +1366,14 @@ function AiTile({ m }: { m: AiMaskItem }) {
   const head = m.personId ? (faceForPerson(person?.box, maskHead) ?? maskHead) : null;
   return (
     <button type="button" onClick={() => pickAi(m)} className="group flex min-w-0 flex-col items-center gap-1.5">
-      <span className={tileBox}>
+      {/* A person is a round face, like the people picker's Whole person. */}
+      <span
+        className={
+          m.personId
+            ? "relative block h-[54px] w-[54px] shrink-0 overflow-hidden rounded-full bg-white/[0.06] ring-1 ring-transparent transition-shadow group-hover:ring-white/30"
+            : tileBox
+        }
+      >
         {head && ui.src ? (
           <FaceCrop src={ui.src} head={head} />
         ) : (
@@ -720,48 +1536,442 @@ function PickRow({
   );
 }
 
-function PickerList({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col" onMouseLeave={() => maskActions.pickHover(null)}>
-      <span className="pb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-500">{title}</span>
-      {children}
-    </div>
-  );
+/** Foot of the People / Landscape pickers. With two or more things ticked for
+ *  a new mask, a choice: one mask holding them all, or a separate mask each;
+ *  the Create button says which ("Create Mask", "Create 3 Masks", "Add"). */
+function PickerFooter({ count, onCreate }: { count: number; onCreate: () => void }) {
+  const pick = useMaskPick();
+  if (pick) return <PickerFooterV5 count={count} onCreate={onCreate} />;
+  return <PickerFooterV1 count={count} onCreate={onCreate} />;
 }
 
-function PickerFooter({ canCreate, onCreate }: { canCreate: boolean; onCreate: () => void }) {
+/** Version 5: one checkbox instead of a switch and an explanation; the button
+ *  says exactly what will happen ("Create 2 masks", "Add to Person 2"). */
+function PickerFooterV5({ count, onCreate }: { count: number; onCreate: () => void }) {
   const { ui } = useMaskStore();
+  const forNew = !ui.tool || ui.tool.target === "new";
+  const canSplit = forNew && count > 1;
+  const separate = canSplit && ui.peopleSeparate;
+  const masks = masksOf(ui.photo);
+  const target = !forNew ? masks.find((m) => m.id === ui.tool?.target) : undefined;
+  const name = target ? maskTitle(target, masks) : "mask";
+  const action = !forNew
+    ? ui.tool?.mode === "subtract"
+      ? `Subtract from ${name}`
+      : `Add to ${name}`
+    : separate
+      ? `Create ${count} masks`
+      : "Create mask";
   return (
-    <div className="flex flex-col gap-3 border-t border-white/5 pt-3">
-      {ui.tool?.target === "new" && (
-        <PickRow
-          label="Create separate masks"
-          checked={ui.peopleSeparate}
-          onToggle={() => maskActions.peopleSeparate(!ui.peopleSeparate)}
-        />
+    <div className="flex flex-col gap-3">
+      {/* A setting, not a pick: a switch, so it doesn't read as one of the choices. */}
+      {canSplit && (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={!separate}
+          onClick={() => maskActions.peopleSeparate(!separate)}
+          className="flex h-8 items-center justify-between text-left"
+        >
+          <span className="text-[12px] text-neutral-300">Combine into one mask</span>
+          <span className={`relative h-[18px] w-8 shrink-0 rounded-full transition-colors ${separate ? "bg-white/15" : "bg-[#3b5bff]"}`}>
+            <span
+              className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow transition-[left] duration-150 ${separate ? "left-[2px]" : "left-[16px]"}`}
+            />
+          </span>
+        </button>
       )}
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex items-center justify-end gap-2 pt-1">
         <button
           type="button"
           onClick={cancelTool}
-          className="flex h-7 items-center rounded-md px-3 text-[12px] text-neutral-400 hover:bg-white/5 hover:text-white"
+          className="flex h-8 items-center rounded-[6px] px-3.5 text-[12px] text-neutral-300 transition-colors hover:bg-white/[0.06] hover:text-white"
         >
           Cancel
         </button>
         <button
           type="button"
-          disabled={!canCreate}
+          disabled={!count}
           onClick={onCreate}
-          className="flex h-7 items-center rounded-md bg-[#3b5bff] px-3 text-[12px] font-medium text-white hover:bg-[#4866ff] disabled:pointer-events-none disabled:opacity-40"
+          className="flex h-8 items-center rounded-[6px] bg-[#3b5bff] px-3.5 text-[12px] font-medium text-white shadow-sm shadow-[#3b5bff]/25 transition-colors hover:bg-[#4866ff] disabled:pointer-events-none disabled:bg-white/10 disabled:text-neutral-500 disabled:shadow-none"
         >
-          Create
+          {count ? action : "Tick what to mask"}
         </button>
       </div>
     </div>
   );
 }
 
+function PickerFooterV1({ count, onCreate }: { count: number; onCreate: () => void }) {
+  const { ui } = useMaskStore();
+  const forNew = !ui.tool || ui.tool.target === "new";
+  const canSplit = forNew && count > 1;
+  const separate = canSplit && ui.peopleSeparate;
+  const action = !forNew
+    ? ui.tool?.mode === "subtract"
+      ? "Subtract"
+      : "Add"
+    : separate
+      ? `Create ${count} Masks`
+      : "Create Mask";
+  return (
+    <div className="flex flex-col gap-3 border-t border-white/5 pt-3">
+      {canSplit && (
+        <div className="flex flex-col gap-1.5">
+          <Segmented
+            value={separate ? "separate" : "one"}
+            options={[
+              { id: "one", label: "One mask", icon: <UniteIcon size={13} weight="light" /> },
+              { id: "separate", label: "Separate masks", icon: <Stack size={13} weight="light" /> },
+            ]}
+            onChange={(v) => maskActions.peopleSeparate(v === "separate")}
+          />
+          <span className="text-[11px] leading-4 text-neutral-500">
+            {separate ? `Each of the ${count} gets its own mask, to adjust on its own.` : `All ${count} go into one mask, adjusted together.`}
+          </span>
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-neutral-500">{count ? `${count} selected` : "Nothing selected"}</span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={cancelTool}
+            className="flex h-7 items-center rounded-md px-3 text-[12px] text-neutral-400 hover:bg-white/5 hover:text-white"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={!count}
+            onClick={onCreate}
+            className="flex h-7 items-center rounded-md bg-[#3b5bff] px-3 text-[12px] font-medium text-white hover:bg-[#4866ff] disabled:pointer-events-none disabled:opacity-40"
+          >
+            {action}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Parts of a person, grouped the way you think of them.
+const FACE_PARTS = new Set(["Face Skin", "Eyebrows", "Eye Sclera", "Iris and Pupil", "Lips", "Teeth"]);
+
+/** A part of the person as a toggle chip; hovering previews it on the photo. */
+function PartChip({ label, on, hoverKey, onToggle }: { label: string; on: boolean; hoverKey: string; onToggle: () => void }) {
+  const { ui } = useMaskStore();
+  const hovered = ui.pickHover === hoverKey;
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onMouseEnter={() => maskActions.pickHover(hoverKey)}
+      onClick={() => {
+        onToggle();
+        // After a click the photo shows the whole selection, not just this part.
+        maskActions.pickHover(null);
+      }}
+      className={`flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] transition-colors ${
+        on
+          ? "border-[#3b5bff] bg-[#3b5bff]/20 text-white"
+          : `border-white/10 text-neutral-300 hover:border-white/25 hover:text-white ${hovered ? "border-white/25 text-white" : ""}`
+      }`}
+    >
+      {on && <Check size={11} weight="bold" />}
+      {label}
+    </button>
+  );
+}
+
+/** Version 5: one kind of control throughout — the app's checkbox rows. The
+ *  whole person on top, its parts indented under it (ticking one clears the
+ *  other), hover any row to see it on the photo. */
+/** A region's picture for the people picker: a square, zoomed to fit what it covers. */
+function FitThumbV6({ item, size, round = false }: { item: AiMaskItem; size: number; round?: boolean }) {
+  const a = usePhotoAspect();
+  const { ui } = useMaskStore();
+  const mask = { components: regionComponents(item), inverted: false };
+  const b = maskBounds(mask, a);
+  const img: CSSProperties = ui.src ? { backgroundImage: `url("${ui.src}")`, backgroundSize: "100% 100%" } : {};
+  let view: CSSProperties = { left: 0, top: 0, width: size * a, height: size };
+  if (b) {
+    const vh = Math.min(1, Math.max(0.06, (b.x1 - b.x0) * a * 1.25, (b.y1 - b.y0) * 1.25));
+    const sc = size / vh;
+    const cx = ((b.x0 + b.x1) / 2) * a;
+    const cy = (b.y0 + b.y1) / 2;
+    view = {
+      left: Math.min(0, Math.max(size - a * sc, size / 2 - cx * sc)),
+      top: Math.min(0, Math.max(size - sc, size / 2 - cy * sc)),
+      width: a * sc,
+      height: sc,
+    };
+  }
+  return (
+    <span className={`relative block shrink-0 overflow-hidden bg-black ${round ? "rounded-full" : "rounded-[4px]"}`} style={{ width: size, height: size }}>
+      <span className="absolute" style={{ ...view, ...img, filter: "grayscale(1) brightness(0.3)" }} />
+      <span className="absolute" style={{ ...view, ...img, ...maskImageStyle(maskUrl(mask, a)) }} />
+    </span>
+  );
+}
+
+/** A choice in the people picker: its picture, its name, a tick when chosen. */
+function ChoiceTileV6({
+  on,
+  label,
+  hoverKey,
+  onClick,
+  wide = false,
+  sub,
+  children,
+}: {
+  on: boolean;
+  label: string;
+  sub?: string;
+  hoverKey: string;
+  onClick: () => void;
+  wide?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      onMouseEnter={() => maskActions.pickHover(hoverKey)}
+      className={`relative flex min-w-0 items-center gap-2.5 rounded-[6px] text-left transition-colors ${wide ? "h-12 px-2" : "h-10 px-1.5"} ${
+        on ? "bg-white/[0.08] ring-1 ring-inset ring-white/60" : "bg-white/[0.03] ring-1 ring-inset ring-white/[0.06] hover:bg-white/[0.06]"
+      }`}
+    >
+      {children}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className={`truncate text-[12px] ${on ? "text-white" : "text-neutral-300"} ${wide ? "font-medium" : ""}`}>{label}</span>
+        {sub && <span className="truncate text-[11px] text-neutral-500">{sub}</span>}
+      </span>
+      <span
+        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors ${
+          on ? "bg-[#3b5bff] text-white" : wide ? "ring-1 ring-inset ring-white/20" : ""
+        }`}
+      >
+        {on && <Check size={10} weight="bold" />}
+      </span>
+    </button>
+  );
+}
+
+/** Versions 5 and 6: everything you can mask on a person, at once, as
+ *  pictures — the whole person (chosen to start), or any of its parts.
+ *  Choosing a part leaves "whole person", and the other way round; the photo
+ *  shows what's chosen, and hovering a tile shows just that one. */
+function PeoplePickerV5() {
+  const { ui } = useMaskStore();
+  useEffect(() => () => maskActions.pickHover(null), []);
+  const people = peopleOf().filter((p) => !ui.peopleOnly || p.id === ui.peopleOnly);
+  const sel = ui.peopleSel;
+  const set = (key: string, on: boolean) => {
+    if (getUi().peopleSel.includes(key) !== on) maskActions.togglePerson(key);
+  };
+  return (
+    <div className="flex flex-col gap-5" onMouseLeave={() => maskActions.pickHover(null)}>
+      {people.length === 0 && <span className="text-[12px] text-neutral-400">No people found in this photo</span>}
+      {people.map((p) => {
+        const keys = p.parts.map((x) => `${p.id}:${x.key}`);
+        const whole = sel.includes(p.id);
+        const face = p.parts.filter((x) => FACE_PARTS.has(x.label));
+        const body = p.parts.filter((x) => !FACE_PARTS.has(x.label));
+        const item = (ref: string, label: string) => ({ ref, label, kind: "people" }) as AiMaskItem;
+        const part = (x: (typeof p.parts)[number]) => {
+          const key = `${p.id}:${x.key}`;
+          const on = sel.includes(key);
+          return (
+            <ChoiceTileV6
+              key={key}
+              on={on}
+              label={x.label}
+              hoverKey={key}
+              onClick={() => {
+                set(p.id, false);
+                set(key, !on);
+              }}
+            >
+              <FitThumbV6 item={item(x.ref, x.label)} size={28} />
+            </ChoiceTileV6>
+          );
+        };
+        return (
+          <div key={p.id} className="flex flex-col gap-2">
+            <ChoiceTileV6
+              wide
+              on={whole}
+              label={p.name}
+              sub="Whole person"
+              hoverKey={p.id}
+              onClick={() => {
+                keys.forEach((k) => set(k, false));
+                set(p.id, !whole);
+              }}
+            >
+              <FitThumbV6 item={item(p.ref, p.name)} size={34} round />
+            </ChoiceTileV6>
+            {p.parts.length > 0 && (
+              <>
+                <div className="flex items-center gap-2 pt-1">
+                  <span className="text-[11px] text-neutral-500">Or just some parts</span>
+                  <span className="h-px flex-1 bg-white/[0.06]" />
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {face.map(part)}
+                  {body.map(part)}
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })}
+      <PickerFooter count={sel.length} onCreate={() => commitPeople(sel)} />
+    </div>
+  );
+}
+
+/** A detected area (a person, a part, a landscape region) as a one-part mask,
+ *  so its tile shows the same thumbnail as the Masks list. */
+function areaMask(key: string, ref: unknown, kind: ToolKind): Pick<Mask, "components" | "inverted"> {
+  return {
+    inverted: false,
+    components: [{ id: key, kind, label: "", mode: "add", invert: false, shape: { t: "raster", ref } as Shape }],
+  };
+}
+
+/** Where a mask sits on the photo (0–1 of width / height), cached per mask. */
+const boundsCache = new Map<string, { x: number; y: number; w: number; h: number } | null>();
+function areaBounds(key: string, m: Pick<Mask, "components" | "inverted">, aspect: number) {
+  const k = `${key}|${aspect.toFixed(3)}`;
+  if (boundsCache.has(k)) return boundsCache.get(k)!;
+  const c = maskCanvas(m, aspect);
+  const { width: W, height: H } = c;
+  const d = c.getContext("2d")!.getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y += 2)
+    for (let x = 0; x < W; x += 2)
+      if (d[(y * W + x) * 4 + 3] > 40) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+  const b = x1 < 0 ? null : { x: x0 / W, y: y0 / H, w: (x1 - x0 + 2) / W, h: (y1 - y0 + 2) / H };
+  if (boundsCache.size > 200) boundsCache.clear();
+  boundsCache.set(k, b);
+  return b;
+}
+
+/** A picker thumbnail: the photo zoomed in on the area, greyed and dimmed,
+ *  with the area itself in full colour. */
+function AreaThumb({
+  areaKey,
+  mask,
+  size,
+  round = false,
+}: {
+  areaKey: string;
+  mask: Pick<Mask, "components" | "inverted">;
+  size: number;
+  round?: boolean;
+}) {
+  const { ui } = useMaskStore();
+  const aspect = usePhotoAspect();
+  const b = ui.src ? areaBounds(`${ui.src}|${areaKey}`, mask, aspect) : null;
+  // A square crop (in pixels) around the area, with some room around it.
+  let side = 0.2; // of the photo's height
+  let cx = 0.5;
+  let cy = 0.5;
+  if (b) {
+    side = Math.min(1, Math.max(0.08, Math.max(b.w * aspect, b.h) * 1.3));
+    cx = b.x + b.w / 2;
+    cy = b.y + b.h / 2;
+  }
+  const w = side / aspect; // crop width, as a share of the photo's width
+  const x = Math.min(Math.max(0, cx - w / 2), Math.max(0, 1 - w));
+  const y = Math.min(Math.max(0, cy - side / 2), Math.max(0, 1 - side));
+  const pw = size / w;
+  const ph = size / side;
+  const photo: CSSProperties = { position: "absolute", left: -x * pw, top: -y * ph, width: pw, height: ph, maxWidth: "none" };
+  return (
+    <div
+      className={`relative shrink-0 overflow-hidden bg-white/[0.04] ${round ? "rounded-full" : "rounded"}`}
+      style={{ width: size, height: size }}
+    >
+      {ui.src && (
+        <>
+          <img src={ui.src} alt="" draggable={false} style={{ ...photo, filter: "grayscale(1) brightness(0.4)" }} />
+          <div style={{ ...photo, ...maskImageStyle(maskUrl(mask, aspect)) }}>
+            <img src={ui.src} alt="" draggable={false} className="h-full w-full" />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Ticked: the kit's primary colour, a white tick. */
+function PickCheck() {
+  return (
+    <span
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
+      style={{ background: kitSurface.primary }}
+    >
+      <Check size={12} weight="bold" />
+    </span>
+  );
+}
+
+/** A picker tile: the area's mask thumbnail and its name. Hovering previews it on the photo. */
+function AreaTile({
+  label,
+  sub,
+  thumb,
+  checked,
+  onToggle,
+  hoverKey,
+  big = false,
+}: {
+  label: string;
+  sub?: string;
+  thumb: Pick<Mask, "components" | "inverted">;
+  checked: boolean;
+  onToggle: () => void;
+  hoverKey: string;
+  big?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onMouseEnter={() => maskActions.pickHover(hoverKey)}
+      onClick={() => {
+        onToggle();
+        // After a click the photo shows the whole ticked selection again.
+        maskActions.pickHover(null);
+      }}
+      className={`flex min-w-0 items-center gap-3 rounded-md border text-left transition-colors ${big ? "p-2.5" : "p-2"} ${
+        checked ? "border-white/40 bg-white/[0.06]" : "border-white/[0.06] bg-white/[0.02] hover:bg-white/[0.05]"
+      }`}
+    >
+      <AreaThumb areaKey={hoverKey} mask={thumb} size={big ? 44 : 36} round={big} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className={`truncate ${big ? "text-[13px] font-medium text-white" : "text-[12px] text-neutral-200"}`}>{label}</span>
+        {sub && <span className="truncate text-[12px] text-neutral-500">{sub}</span>}
+      </span>
+      {checked && <PickCheck />}
+    </button>
+  );
+}
+
 function PeoplePicker() {
+  const pick = useMaskPick();
+  return pick ? <PeoplePickerV5 /> : <PeoplePickerV1 />;
+}
+
+function PeoplePickerV1() {
   const { ui } = useMaskStore();
   useEffect(() => () => maskActions.pickHover(null), []);
   const people = peopleOf().filter((p) => !ui.peopleOnly || p.id === ui.peopleOnly);
@@ -769,39 +1979,51 @@ function PeoplePicker() {
     <div className="flex flex-col gap-4">
       {people.length === 0 && <span className="text-[12px] text-neutral-400">No people detected</span>}
       {people.map((p) => (
-        <PickerList key={p.id} title={p.name}>
-          <PickRow
-            label="Entire Person"
+        <div key={p.id} className="flex flex-col gap-3" onMouseLeave={() => maskActions.pickHover(null)}>
+          <AreaTile
+            big
+            label={p.name}
+            sub="Whole person"
+            thumb={areaMask(p.id, p.ref, "people")}
             hoverKey={p.id}
             checked={ui.peopleSel.includes(p.id)}
             onToggle={() => {
-              // Entire Person and its parts are either/or: ticking it clears the parts.
+              // The whole person and its parts are either/or: ticking it clears the parts.
               if (!ui.peopleSel.includes(p.id))
                 for (const x of p.parts) if (ui.peopleSel.includes(`${p.id}:${x.key}`)) maskActions.togglePerson(`${p.id}:${x.key}`);
               maskActions.togglePerson(p.id);
             }}
           />
-          {p.parts.length > 0 && <div className="my-1 ml-[28px] border-t border-white/[0.06]" />}
-          {p.parts.map((x) => {
-            const key = `${p.id}:${x.key}`;
-            return (
-              <PickRow
-                key={key}
-                indent
-                label={x.label}
-                hoverKey={key}
-                checked={ui.peopleSel.includes(key)}
-                onToggle={() => {
-                  // Ticking a part unticks Entire Person.
-                  if (!ui.peopleSel.includes(key) && ui.peopleSel.includes(p.id)) maskActions.togglePerson(p.id);
-                  maskActions.togglePerson(key);
-                }}
-              />
-            );
-          })}
-        </PickerList>
+          {p.parts.length > 0 && (
+            <>
+              <div className="flex items-center gap-2">
+                <span className="text-[12px] text-neutral-500">Or just some parts</span>
+                <span className="h-px flex-1 bg-white/[0.06]" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {p.parts.map((x) => {
+                  const key = `${p.id}:${x.key}`;
+                  return (
+                    <AreaTile
+                      key={key}
+                      label={x.label}
+                      thumb={areaMask(key, x.ref, "people")}
+                      hoverKey={key}
+                      checked={ui.peopleSel.includes(key)}
+                      onToggle={() => {
+                        // Ticking a part unticks the whole person.
+                        if (!ui.peopleSel.includes(key) && ui.peopleSel.includes(p.id)) maskActions.togglePerson(p.id);
+                        maskActions.togglePerson(key);
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
       ))}
-      <PickerFooter canCreate={ui.peopleSel.length > 0} onCreate={() => commitPeople(ui.peopleSel)} />
+      <PickerFooter count={ui.peopleSel.length} onCreate={() => commitPeople(ui.peopleSel)} />
     </div>
   );
 }
@@ -812,19 +2034,22 @@ function LandscapePicker() {
   const land = landOf();
   return (
     <div className="flex flex-col gap-4">
-      <PickerList title="Landscape">
-        {land.length === 0 && <span className="text-[12px] text-neutral-400">No landscape detected</span>}
-        {land.map((x) => (
-          <PickRow
-            key={x.key}
-            label={x.label}
-            hoverKey={x.key}
-            checked={ui.landSel.includes(x.key)}
-            onToggle={() => maskActions.toggleLand(x.key)}
-          />
-        ))}
-      </PickerList>
-      <PickerFooter canCreate={ui.landSel.length > 0} onCreate={() => commitLandscape(ui.landSel)} />
+      {land.length === 0 && <span className="text-[12px] text-neutral-400">No landscape detected</span>}
+      {land.length > 0 && (
+        <div className="grid grid-cols-2 gap-2" onMouseLeave={() => maskActions.pickHover(null)}>
+          {land.map((x) => (
+            <AreaTile
+              key={x.key}
+              label={x.label}
+              thumb={areaMask(x.key, x.ref, "landscape")}
+              hoverKey={x.key}
+              checked={ui.landSel.includes(x.key)}
+              onToggle={() => maskActions.toggleLand(x.key)}
+            />
+          ))}
+        </div>
+      )}
+      <PickerFooter count={ui.landSel.length} onCreate={() => commitLandscape(ui.landSel)} />
     </div>
   );
 }
@@ -868,6 +2093,9 @@ function Thumb({ mask, size }: { mask: Pick<Mask, "components" | "inverted">; si
   );
 }
 
+/** Masks whose parts are folded away in the Masks list (this session). */
+const foldedMasks = new Set<string>();
+
 function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
   const { ui } = useMaskStore();
   // No layers: a mask is one area. Add / Subtract / Intersect change it in
@@ -888,7 +2116,187 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const version = useMaskVersion();
+  const compact = useContext(Compact);
+  // Newest part on top: each Add / Subtract / Intersect pushes the earlier
+  // ones down (the first part ends up at the bottom).
+  const listed = [...mask.components].reverse();
+  // Accordion (as in the layered checkpoint): clicking the selected mask again,
+  // or its caret, collapses / expands its parts and Add / Subtract / Intersect.
+  // Kept per mask outside the row, so it survives the card collapsing,
+  // expanding or docking (each re-creates the rows).
+  const [expanded, setExpandedState] = useState(!foldedMasks.has(mask.id));
+  const setExpanded = (v: boolean) => {
+    if (v) foldedMasks.delete(mask.id);
+    else foldedMasks.add(mask.id);
+    setExpandedState(v);
+  };
+  const pick = useContext(PickToDelete);
+  const picked = !!pick?.picked.has(mask.id);
+  const open = !pick && active && expanded;
+  const select = () => {
+    if (pick) return pick.toggle(mask.id);
+    // Already the selected mask as a whole: the click collapses / expands it.
+    if (active && maskFocused()) return setExpanded(!expanded);
+    setExpanded(true);
+    // Selecting the mask (also when one of its parts was selected) selects it
+    // as a whole — Delete removes the whole mask — with its first part highlighted.
+    maskActions.select(mask.id, mask.components[0]?.id ?? null, "mask");
+  };
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div
+        role="button"
+        tabIndex={0}
+        aria-pressed={active}
+        onClick={select}
+        onKeyDown={(e) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && select()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY });
+        }}
+        className={`-mx-1.5 flex cursor-pointer items-center ${compact ? "gap-1" : "gap-3"} rounded px-1.5 py-1 ${
+          (pick ? picked : active) ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
+        }`}
+      >
+        {/* Same accordion caret as Section headers (filled, rotates when closed);
+            while picking masks to delete, a checkbox in its place. */}
+        {pick ? (
+          <span className="inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
+            <KitCheckbox size="sm" checked={picked} onChange={() => pick.toggle(mask.id)} />
+          </span>
+        ) : (
+        <button
+          type="button"
+          aria-label={open ? "Collapse" : "Expand"}
+          onClick={(e) => {
+            e.stopPropagation();
+            // The caret always folds / unfolds (one click), whatever part is
+            // selected; on another mask it selects that mask, unfolded.
+            if (active) setExpanded(!expanded);
+            else select();
+          }}
+          // Collapsed card: no pull towards the thumbnail (it hid the caret's tip).
+          className={compact ? "shrink-0" : "-mr-1.5 shrink-0"}
+        >
+          <CaretDown
+            size={8}
+            weight="fill"
+            className={`text-neutral-500 transition-transform hover:text-neutral-300 ${open ? "" : "-rotate-90"}`}
+          />
+        </button>
+        )}
+        <Thumb mask={mask} size={compact ? 48 : 40} />
+        {compact ? null : renaming ? (
+          <RenameInput mask={mask} onDone={() => setRenaming(false)} />
+        ) : (
+          <span
+            className={`flex-1 truncate text-[12px] ${mask.hidden ? "text-neutral-500" : "text-white"}`}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              setRenaming(true);
+            }}
+          >
+            {mask.name}
+          </span>
+        )}
+        {!compact && (
+        <>
+        <IconTooltip label={mask.inverted ? "Un-invert mask" : "Invert mask"}>
+          <button
+            type="button"
+            aria-pressed={mask.inverted}
+            onClick={(e) => {
+              e.stopPropagation();
+              maskActions.updateMask(mask.id, { inverted: !mask.inverted });
+            }}
+            className={`rounded p-0.5 hover:bg-white/5 hover:text-white ${
+              mask.inverted ? "bg-white/[0.08] text-white" : "text-neutral-500"
+            }`}
+          >
+            <SelectionInverse size={16} weight="light" />
+          </button>
+        </IconTooltip>
+        <IconTooltip label={mask.hidden ? "Show mask" : "Hide mask"}>
+          <button
+            type="button"
+            aria-pressed={mask.hidden}
+            onClick={(e) => {
+              e.stopPropagation();
+              maskActions.updateMask(mask.id, { hidden: !mask.hidden });
+            }}
+            className="rounded p-0.5 text-neutral-500 hover:bg-white/5 hover:text-white"
+          >
+            {mask.hidden ? <EyeSlash size={16} weight="light" /> : <Eye size={16} weight="light" />}
+          </button>
+        </IconTooltip>
+        </>
+        )}
+      </div>
+
+      {/* Every part of the mask, in the order it's applied. */}
+      {open && listed.length > 0 && (
+        <div className={`${compact ? "ml-[5px] pl-2" : "ml-[58px] pl-3"} flex flex-col gap-1 border-l border-white/10`}>
+          {listed.map((c) => (
+            <ComponentRow key={c.id} mask={mask} comp={c} first={c.id === mask.components[0]?.id} />
+          ))}
+        </div>
+      )}
+
+      {/* Add / Subtract stay put (Intersect removed); the one being done is highlighted.
+          Versions 2 and 3 have them on the canvas instead (MaskCanvasBar). */}
+      {open && version === 1 && (
+        <div className={`${compact ? "" : "ml-[70px]"} flex gap-0.5 rounded-[4px] bg-white/[0.04] p-0.5`}>
+          {(["add", "subtract"] as const).map((m) => (
+            <AddButton key={m} mode={m} maskId={mask.id} on={doing === m} compact={compact} />
+          ))}
+        </div>
+      )}
+
+      {menu && (
+        <FloatingMenu
+          at={menu}
+          onClose={() => setMenu(null)}
+          items={[
+            { label: "Rename", onClick: () => setRenaming(true) },
+            { label: "Duplicate", onClick: () => maskActions.duplicateMask(mask.id) },
+            { label: "Duplicate and Invert", onClick: () => maskActions.duplicateMask(mask.id, true) },
+            {
+              label: "Intersect Mask With",
+              onClick: () => undefined,
+              // Keeps only where this mask and the new selection overlap.
+              submenu: ADD_TOOLS.map((k) => toolItem(k, () => void startTool(k, "intersect", mask.id))),
+            },
+            { label: "Delete", onClick: () => maskActions.deleteMask(mask.id) },
+          ]}
+        />
+      )}
+    </div>
+  );
+}
+
+function MaskRowLook({ mask, active }: { mask: Mask; active: boolean }) {
+  const { ui } = useMaskStore();
+  // No layers: a mask is one area. Add / Subtract / Intersect change it in
+  // place (applied in the order you do them); its parts aren't listed.
+  const pendingHere = !!ui.tool && ui.tool.target === mask.id && !ui.peoplePicker && !ui.landPicker;
+  // What's being done to this mask right now. Brush on a mask is Brush (adds)
+  // or Eraser (subtracts), whether just picked or carrying on its strokes.
+  const brushing =
+    (pendingHere && ui.tool!.kind === "brush" && ui.tool!.mode !== "intersect") ||
+    (!ui.tool && active && brushArmed());
+  // Painting on a layer (Brush / Eraser) is neither Add nor Subtract on the
+  // mask, so nothing is highlighted for it.
+  const doing: Mode | null = brushing
+    ? null
+    : pendingHere
+      ? ui.tool!.mode
+      : null;
+  const [renaming, setRenaming] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const version = useMaskVersion();
   const look = useMaskLook();
+  const pro = useMaskVersionId() === 6;
   const { masks } = useMaskStore();
   const listed = mask.components;
   // Version 4: a quiet second line, what's notable about the mask at a glance.
@@ -924,17 +2332,41 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
         tabIndex={0}
         aria-pressed={active}
         onClick={select}
+        // Versions 5 and 6: hovering a mask in the list spotlights it on the photo.
+        onMouseEnter={() => getMaskPick() && setDockHover(mask.id)}
+        onMouseLeave={() => getMaskPick() && setDockHover(null)}
         onKeyDown={(e) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && select()}
         onContextMenu={(e) => {
           e.preventDefault();
           setMenu({ x: e.clientX, y: e.clientY });
         }}
-        className={`group/row -mx-1.5 flex cursor-pointer items-center gap-3 rounded px-1.5 py-1 ${
-          active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
+        className={`group/row -mx-1.5 flex cursor-pointer items-center gap-3 rounded px-1.5 ${pro ? "py-1.5" : "py-1"} ${
+          pro
+            ? `rounded-[6px] ${active ? "bg-white/[0.07]" : "hover:bg-white/[0.035]"}`
+            : active
+              ? "bg-white/[0.08]"
+              : "hover:bg-white/[0.04]"
         }`}
       >
+        {/* Version 6: the same fold arrow as the MASKS header, in the same
+            column — every mask opens to its parts and Add / Subtract. */}
+        {pro && (
+          <button
+            type="button"
+            aria-label={open ? `Fold ${maskTitle(mask, masks)}` : `Open ${maskTitle(mask, masks)}`}
+            aria-expanded={open}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (active) setExpanded((v) => !v);
+              else select();
+            }}
+            className="-mr-1.5 flex h-6 w-2.5 shrink-0 items-center justify-center text-neutral-500 hover:text-white"
+          >
+            <CaretDown size={10} weight="bold" className={`transition-transform duration-150 ${open ? "" : "-rotate-90"}`} />
+          </button>
+        )}
         {/* Same accordion caret as Section headers (filled, rotates when closed). */}
-        <button
+        {!pro && <button
           type="button"
           aria-label={open ? "Collapse" : "Expand"}
           onClick={(e) => {
@@ -948,8 +2380,8 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
             weight="fill"
             className={`text-neutral-400 transition-transform ${open ? "" : "-rotate-90"}`}
           />
-        </button>
-        {look ? <PhotoThumb mask={mask} size={36} /> : <Thumb mask={mask} size={40} />}
+        </button>}
+        {look ? <PhotoThumb mask={mask} size={36} ring={pro ? (active ? "on" : "off") : undefined} /> : <Thumb mask={mask} size={40} />}
         {renaming ? (
           <RenameInput mask={mask} onDone={() => setRenaming(false)} />
         ) : look ? (
@@ -960,7 +2392,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
               setRenaming(true);
             }}
           >
-            <span className={`truncate text-[12px] ${mask.hidden ? "text-neutral-500" : "text-white"}`}>{maskTitle(mask, masks)}</span>
+            <span className={`truncate text-[12px] ${pro ? "font-medium" : ""} ${mask.hidden ? "text-neutral-500" : "text-white"}`}>{maskTitle(mask, masks)}</span>
             {summary && <span className="truncate text-[11px] text-neutral-500">{summary}</span>}
           </span>
         ) : (
@@ -980,6 +2412,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
             aria-pressed={mask.inverted}
             onClick={(e) => {
               e.stopPropagation();
+              if (getMaskPick()) return toggleMaskInverted(mask.id);
               maskActions.updateMask(mask.id, { inverted: !mask.inverted });
             }}
             className={`rounded p-0.5 hover:bg-white/5 hover:text-white focus-visible:opacity-100 ${
@@ -995,6 +2428,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
             aria-pressed={mask.hidden}
             onClick={(e) => {
               e.stopPropagation();
+              if (getMaskPick()) return toggleMaskHidden(mask.id);
               maskActions.updateMask(mask.id, { hidden: !mask.hidden });
             }}
             className={`rounded p-0.5 text-neutral-500 hover:bg-white/5 hover:text-white focus-visible:opacity-100 ${
@@ -1017,7 +2451,30 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
 
       {/* Version 4: the same parts and Add / Subtract, as one column under the
           mask: slim part rows (+ adds, − removes), then quiet text buttons. */}
-      {open && look && (listed.length > 0 || version === 1) && (
+      {open && look && pro && (
+        // Version 6: parts line up under the mask's name, every one marked the
+        // same way (+ adds, − takes away), then two small outlined buttons.
+        // One part is just the mask (its name is right above): only the buttons.
+        // Part rows and the button group share one left edge; names line up
+        // with the mask's name.
+        <div className="ml-[60px] flex flex-col gap-1.5 pb-1.5 pt-1.5">
+          {listed.length > 1 && (
+            <div className="flex flex-col">
+              {listed.map((c) => (
+                <ComponentRowV4 key={c.id} mask={mask} comp={c} name={partName(c)} first={false} />
+              ))}
+            </div>
+          )}
+          <div className="pl-[22px]">
+            <div className="inline-flex items-center divide-x divide-[#303030] overflow-hidden rounded-[6px] border border-[#303030] bg-white/[0.02]">
+              {(["add", "subtract"] as const).map((m) => (
+                <AddButtonLook key={m} mode={m} maskId={mask.id} on={doing === m} look pro />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {open && look && !pro && (listed.length > 0 || version === 1) && (
         <div className="ml-[22px] flex flex-col border-l border-white/10 pl-2">
           {listed.map((c) => (
             <ComponentRowV4 key={c.id} mask={mask} comp={c} name={partName(c)} first={c.id === mask.components[0]?.id} />
@@ -1025,7 +2482,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
           {version === 1 && (
             <div className="-ml-1.5 flex items-center gap-0.5 pt-0.5">
               {(["add", "subtract"] as const).map((m) => (
-                <AddButton key={m} mode={m} maskId={mask.id} on={doing === m} look />
+                <AddButtonLook key={m} mode={m} maskId={mask.id} on={doing === m} look />
               ))}
             </div>
           )}
@@ -1037,7 +2494,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
       {open && version === 1 && !look && (
         <div className="ml-[70px] flex gap-0.5 rounded-[4px] bg-white/[0.04] p-0.5">
           {(["add", "subtract"] as const).map((m) => (
-            <AddButton key={m} mode={m} maskId={mask.id} on={doing === m} />
+            <AddButtonLook key={m} mode={m} maskId={mask.id} on={doing === m} />
           ))}
         </div>
       )}
@@ -1048,9 +2505,9 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
           onClose={() => setMenu(null)}
           items={[
             { label: "Rename", onClick: () => setRenaming(true) },
-            { label: "Duplicate", onClick: () => maskActions.duplicateMask(mask.id) },
+            { label: "Duplicate", onClick: () => (getMaskPick() ? duplicateMaskNamed(mask.id) : maskActions.duplicateMask(mask.id)) },
             { label: "Duplicate and Invert", onClick: () => maskActions.duplicateMask(mask.id, true) },
-            { label: "Delete", onClick: () => maskActions.deleteMask(mask.id) },
+            { label: "Delete", onClick: () => (getMaskPick() ? removeMaskWithUndo(mask.id) : maskActions.deleteMask(mask.id)) },
           ]}
         />
       )}
@@ -1084,6 +2541,7 @@ function RenameInput({ mask, onDone }: { mask: Mask; onDone: () => void }) {
 function ComponentRow({ mask, comp, first }: { mask: Mask; comp: Component; first: boolean }) {
   const { ui } = useMaskStore();
   const active = !ui.tool && ui.selComp === comp.id;
+  const compact = useContext(Compact);
   return (
     <div
       role="button"
@@ -1094,7 +2552,25 @@ function ComponentRow({ mask, comp, first }: { mask: Mask; comp: Component; firs
         active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
       }`}
     >
-      <Thumb mask={{ components: [{ ...comp, mode: "add" }], inverted: false }} size={24} />
+      {compact ? (
+        // Collapsed card: the part's tool icon (Subject, Object, Brush, …), the
+        // same icons as the tool menus, in place of its thumbnail.
+        // In the same box as the thumbnails (Thumb's), so parts read as smaller
+        // versions of the mask's thumbnail above them.
+        <IconTooltip label={comp.label}>
+          <span
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded bg-white/[0.04] ${
+              active ? "text-white" : "text-neutral-400"
+            }`}
+          >
+            {ICON[comp.kind]}
+          </span>
+        </IconTooltip>
+      ) : (
+        <Thumb mask={{ components: [{ ...comp, mode: "add" }], inverted: false }} size={24} />
+      )}
+      {!compact && (
+        <>
       <span className="min-w-0 flex-1 truncate text-[12px] text-neutral-200">
         {!first && comp.mode !== "add" ? `${MODE_LABEL[comp.mode]} · ` : ""}
         {comp.label}
@@ -1126,6 +2602,8 @@ function ComponentRow({ mask, comp, first }: { mask: Mask; comp: Component; firs
           <X size={14} weight="light" />
         </button>
       </IconTooltip>
+        </>
+      )}
     </div>
   );
 }
@@ -1134,15 +2612,53 @@ function ComponentRow({ mask, comp, first }: { mask: Mask; comp: Component; firs
 
 /** The photo itself, seen through the mask: what it holds in full colour, the
  *  rest dim grey. Shaped like the photo (up to 3:2), so nothing is letterboxed. */
-function PhotoThumb({ mask, size }: { mask: Pick<Mask, "components" | "inverted">; size: number }) {
+function PhotoThumb({ mask, size, ring }: { mask: Pick<Mask, "components" | "inverted">; size: number; ring?: "on" | "off" }) {
   const a = usePhotoAspect();
   const { ui } = useMaskStore();
   const w = Math.round(size * Math.min(1.5, Math.max(0.75, a)));
   const img: CSSProperties = ui.src ? { backgroundImage: `url("${ui.src}")`, backgroundSize: "100% 100%" } : {};
+  // Version 6 (`ring` set): zoomed in on what the mask covers, with a little
+  // of the photo around it, so a small mask (a person at the edge) is the
+  // picture rather than a few bright pixels in a dark frame.
+  const crop = !!ring;
+  const bnd = crop && mask.components.length ? maskBounds(mask, a) : null;
+  let view: CSSProperties = { left: 0, top: 0, width: w, height: size };
+  if (bnd) {
+    const r = w / size; // the thumbnail's shape
+    const bw = (bnd.x1 - bnd.x0) * a; // the mask's box, photo height = 1
+    const bh = bnd.y1 - bnd.y0;
+    const maxV = Math.min(1, a / r);
+    const byWidth = (bw * 1.4) / r;
+    const byHeight = bh * 1.25;
+    // Fit the whole mask when it fits; a tall one (a standing person) is fitted
+    // by its width and kept from the top, so the face is in the picture.
+    const tall = byHeight > Math.max(byWidth, 0.2) && byHeight > maxV * 0.8;
+    const vh = Math.min(maxV, Math.max(0.2, byWidth, tall ? 0 : byHeight));
+    const sc = size / vh; // px per photo unit
+    const cx = ((bnd.x0 + bnd.x1) / 2) * a;
+    const cy = tall ? bnd.y0 - vh * 0.08 + vh / 2 : (bnd.y0 + bnd.y1) / 2;
+    view = {
+      left: Math.min(0, Math.max(w - a * sc, w / 2 - cx * sc)),
+      top: Math.min(0, Math.max(size - sc, size / 2 - cy * sc)),
+      width: a * sc,
+      height: sc,
+    };
+  }
   return (
-    <div className="relative shrink-0 overflow-hidden rounded-[3px] bg-black ring-1 ring-inset ring-white/10" style={{ width: w, height: size }}>
-      <div className="absolute inset-0" style={{ ...img, filter: "grayscale(1) brightness(0.22)" }} />
-      {mask.components.length > 0 && <div className="absolute inset-0" style={{ ...img, ...maskImageStyle(maskUrl(mask, a)) }} />}
+    <div
+      className={`relative shrink-0 overflow-hidden bg-black ${
+        // Version 6: rounder, and the selected mask's picture gets a bright ring.
+        ring === "on"
+          ? "rounded-[5px] shadow-[0_0_0_1px_#1c1c1c,0_0_0_2px_rgba(255,255,255,0.85)]"
+          : ring === "off"
+            ? "rounded-[5px] ring-1 ring-inset ring-white/10"
+            : "rounded-[3px] ring-1 ring-inset ring-white/10"
+      }`}
+      style={{ width: w, height: size }}
+    >
+      {/* Outside the mask: grey and dark, but still readable as the photo. */}
+      <div className="absolute" style={{ ...view, ...img, filter: `grayscale(1) brightness(${crop ? 0.34 : 0.22})` }} />
+      {mask.components.length > 0 && <div className="absolute" style={{ ...view, ...img, ...maskImageStyle(maskUrl(mask, a)) }} />}
     </div>
   );
 }
@@ -1152,6 +2668,7 @@ function PhotoThumb({ mask, size }: { mask: Pick<Mask, "components" | "inverted"
 function ComponentRowV4({ mask, comp, name, first }: { mask: Mask; comp: Component; name: string; first: boolean }) {
   const { ui } = useMaskStore();
   const active = !ui.tool && ui.selComp === comp.id;
+  const pro = useMaskVersionId() === 6;
   const op = first ? null : comp.mode;
   return (
     <div
@@ -1159,8 +2676,8 @@ function ComponentRowV4({ mask, comp, name, first }: { mask: Mask; comp: Compone
       tabIndex={0}
       onClick={() => maskActions.select(mask.id, comp.id)}
       onKeyDown={(e) => e.key === "Enter" && maskActions.select(mask.id, comp.id)}
-      className={`group/part -mx-1.5 flex h-7 cursor-pointer items-center gap-2 rounded px-1.5 ${
-        active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
+      className={`group/part -mx-1.5 flex h-7 cursor-pointer items-center gap-2 px-1.5 ${pro ? "rounded-[6px]" : "rounded"} ${
+        active ? (pro ? "bg-white/[0.06]" : "bg-white/[0.08]") : pro ? "hover:bg-white/[0.035]" : "hover:bg-white/[0.04]"
       }`}
     >
       <span
@@ -1199,6 +2716,9 @@ function ComponentRowV4({ mask, comp, name, first }: { mask: Mask; comp: Compone
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            // Versions 5 and 6: with Undo in the message (the last part takes the mask with it).
+            if (getMaskPick())
+              return mask.components.length > 1 ? removePartWithUndo(mask.id, comp.id) : removeMaskWithUndo(mask.id);
             maskActions.deleteComp(mask.id, comp.id);
           }}
           className="rounded p-0.5 text-neutral-500 opacity-0 hover:bg-white/5 hover:text-white focus-visible:opacity-100 group-hover/part:opacity-100"
@@ -1316,6 +2836,175 @@ function MaskTilesV4({ onPicked }: { onPicked: () => void }) {
   );
 }
 
+/* --------------------------------------- Version 6's start panel */
+
+const V6_DRAW: { kind: ToolKind; label: string }[] = [
+  { kind: "brush", label: "Brush" },
+  { kind: "object", label: "Object" },
+  { kind: "linear", label: "Linear" },
+  { kind: "radial", label: "Radial" },
+];
+
+/** A region tile: the photo, everything but the region dimmed, the name inside. */
+function RegionTileV6({ urls, label, onClick, dim = false }: { urls: string[]; label: string; onClick: () => void; dim?: boolean }) {
+  const { ui } = useMaskStore();
+  const photo: CSSProperties = ui.src ? { backgroundImage: `url("${ui.src}")`, backgroundSize: "cover", backgroundPosition: "center" } : {};
+  const through = (u: string): CSSProperties => ({
+    ...photo,
+    maskImage: `url("${u}")`,
+    WebkitMaskImage: `url("${u}")`,
+    maskSize: "cover",
+    WebkitMaskSize: "cover",
+    maskPosition: "center",
+    WebkitMaskPosition: "center",
+    maskRepeat: "no-repeat",
+    WebkitMaskRepeat: "no-repeat",
+  });
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className={`group relative aspect-[3/2] w-full overflow-hidden rounded-[6px] bg-black text-left ring-1 ring-inset ring-white/[0.08] transition-shadow ${
+        dim ? "cursor-default" : "hover:ring-2 hover:ring-white/70"
+      }`}
+    >
+      <span className="absolute inset-0" style={{ ...photo, filter: "grayscale(1) brightness(0.3)" }} />
+      {urls.map((u) => (
+        <span key={u} className="absolute inset-0 transition-transform duration-300 group-hover:scale-[1.03]" style={through(u)} />
+      ))}
+      <span className="absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/75 to-transparent" />
+      <span className={`absolute bottom-1.5 left-2 text-[12px] font-medium ${dim ? "text-neutral-500" : "text-white"}`}>{label}</span>
+    </button>
+  );
+}
+
+function LoadingRegionV6({ label }: { label: string }) {
+  return (
+    <div className="relative aspect-[3/2] w-full animate-pulse overflow-hidden rounded-[6px] bg-white/[0.05]">
+      <span className="absolute bottom-1.5 left-2 text-[12px] text-neutral-600">{label}</span>
+    </div>
+  );
+}
+
+/** A person as a round avatar, zoomed in on them and anchored at the top (the face). */
+function PersonAvatarV6({ item, size = 44 }: { item: AiMaskItem; size?: number }) {
+  const a = usePhotoAspect();
+  const { ui } = useMaskStore();
+  const mask = { components: regionComponents(item), inverted: false };
+  const b = maskBounds(mask, a);
+  const img: CSSProperties = ui.src ? { backgroundImage: `url("${ui.src}")`, backgroundSize: "100% 100%" } : {};
+  let view: CSSProperties = { left: 0, top: 0, width: size * a, height: size };
+  if (b) {
+    const vh = Math.min(1, Math.max(0.12, (b.x1 - b.x0) * a * 1.05)); // square view, the person's width
+    const sc = size / vh;
+    const cx = ((b.x0 + b.x1) / 2) * a;
+    const top = b.y0 - vh * 0.04;
+    view = {
+      left: Math.min(0, Math.max(size - a * sc, size / 2 - cx * sc)),
+      top: Math.min(0, Math.max(size - sc, -top * sc)),
+      width: a * sc,
+      height: sc,
+    };
+  }
+  return (
+    <span className="relative block shrink-0 overflow-hidden rounded-full bg-black" style={{ width: size, height: size }}>
+      <span className="absolute" style={{ ...view, ...img, filter: "grayscale(1) brightness(0.3)" }} />
+      <span className="absolute" style={{ ...view, ...img, ...maskImageStyle(maskUrl(mask, a)) }} />
+    </span>
+  );
+}
+
+function SubheadV6({ children }: { children: ReactNode }) {
+  return <span className="text-[11px] font-medium text-neutral-500">{children}</span>;
+}
+
+/** Version 6's start panel: the four drawing tools in one row, then what's
+ *  in the photo (regions as photo tiles, people as faces). */
+function MaskTilesV6() {
+  useMaskStore(); // re-render as the AI masks arrive
+  const ai = aiMasksOf() ?? [];
+  const pending = aiPending();
+  const subject = ai.find((m) => m.kind === "subject");
+  const sky = ai.find((m) => m.kind === "sky");
+  const background = ai.find((m) => m.kind === "background");
+  const people = ai.filter((m) => m.group === "people");
+  const land = ai.filter((m) => m.group === "landscape");
+  const [noSky, setNoSky] = useState(false);
+  const region = (m: AiMaskItem | undefined, label: string, wait: boolean) =>
+    wait ? <LoadingRegionV6 label={label} /> : m ? <RegionTileV6 urls={[m.url]} label={label} onClick={() => pickAi(m)} /> : null;
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-2">
+        <SubheadV6>Draw</SubheadV6>
+        <div className="grid grid-cols-4 gap-1.5">
+          {V6_DRAW.map((t) => (
+            <IconTooltip key={t.kind} label={TOOL_KEY[t.kind] ? `${TOOL_LABEL[t.kind]}  ·  ${TOOL_KEY[t.kind]}` : TOOL_LABEL[t.kind]}>
+              <button
+                type="button"
+                onClick={() => void startTool(t.kind, "add", "new")}
+                className="flex h-14 flex-col items-center justify-center gap-1.5 rounded-[6px] bg-white/[0.04] text-neutral-400 ring-1 ring-inset ring-white/[0.04] transition-colors hover:bg-white/[0.08] hover:text-white"
+              >
+                {ICON[t.kind]}
+                <span className="text-[11px]">{t.label}</span>
+              </button>
+            </IconTooltip>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <SubheadV6>In this photo</SubheadV6>
+        <div className="grid grid-cols-2 gap-2">
+          {region(subject, "Subject", pending.subject)}
+          {pending.land ? (
+            <LoadingRegionV6 label="Sky" />
+          ) : sky ? (
+            region(sky, "Sky", false)
+          ) : (
+            <RegionTileV6 urls={[]} label={noSky ? "No sky found" : "Sky"} dim={noSky} onClick={() => setNoSky(true)} />
+          )}
+          {region(background, "Background", pending.subject)}
+          {pending.land ? (
+            <LoadingRegionV6 label="Landscape" />
+          ) : (
+            land.length > 0 && <RegionTileV6 urls={land.map((m) => m.url)} label="Landscape" onClick={() => void startTool("landscape", "add", "new")} />
+          )}
+        </div>
+      </div>
+
+      {(pending.people || people.length > 0) && (
+        <div className="flex flex-col gap-2">
+          <SubheadV6>People</SubheadV6>
+          <div className="-mx-1.5 flex flex-wrap gap-x-1 gap-y-2">
+            {pending.people
+              ? [0, 1, 2].map((i) => (
+                  <span key={i} className="flex w-[60px] flex-col items-center gap-1.5 px-1.5 py-1">
+                    <span className="h-11 w-11 animate-pulse rounded-full bg-white/[0.06]" />
+                    <span className="h-2 w-9 rounded-full bg-white/[0.05]" />
+                  </span>
+                ))
+              : people.map((p) => (
+                  <button
+                    key={p.ref}
+                    type="button"
+                    onClick={() => pickAi(p)}
+                    className="group flex w-[60px] flex-col items-center gap-1.5 rounded-[6px] px-1.5 py-1 transition-colors hover:bg-white/[0.04]"
+                  >
+                    <span className="rounded-full ring-1 ring-white/[0.08] transition-shadow group-hover:ring-2 group-hover:ring-white/70">
+                      <PersonAvatarV6 item={p} />
+                    </span>
+                    <span className="w-full truncate text-center text-[11px] text-neutral-400 group-hover:text-white">{p.label}</span>
+                  </button>
+                ))}
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+}
+
 const MODE_LABEL: Record<Mode, string> = { add: "Add", subtract: "Subtract", intersect: "Intersect" };
 const MODE_ICON: Record<Mode, ReactNode> = {
   add: <UniteIcon size={13} weight="light" />,
@@ -1325,6 +3014,24 @@ const MODE_ICON: Record<Mode, ReactNode> = {
 
 /** The new mask a just-picked tool is about to make, shown selected until it exists. */
 function PendingMaskRow() {
+  const compact = useContext(Compact);
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="-mx-1.5 flex items-center gap-3 rounded bg-white/[0.08] px-1.5 py-1">
+        <Thumb mask={{ components: [], inverted: false }} size={40} />
+        {!compact && <span className="flex-1 truncate text-[12px] text-white">{nextName()}</span>}
+      </div>
+      {!compact && (
+        <div className="ml-[52px]">
+          <PendingStatus />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The new mask a just-picked tool is about to make, shown selected until it exists. */
+function PendingMaskRowLook() {
   const look = useMaskLook();
   return (
     <div className="flex flex-col gap-1">
@@ -1365,7 +3072,18 @@ function PendingStatus() {
 
 const ADD_TOOLS: ToolKind[] = ["subject", "sky", "background", "people", "landscape", "object", "brush", "linear", "radial"];
 
-function AddButton({ mode, maskId, on = false, look = false }: { mode: Mode; maskId: string; on?: boolean; look?: boolean }) {
+function AddButton({
+  mode,
+  maskId,
+  on = false,
+  compact = false,
+}: {
+  mode: Mode;
+  maskId: string;
+  on?: boolean;
+  /** Icon only (the collapsed Masks card). */
+  compact?: boolean;
+}) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   return (
@@ -1380,8 +3098,94 @@ function AddButton({ mode, maskId, on = false, look = false }: { mode: Mode; mas
           setAt({ x: r.left, y: r.bottom + 4 });
         }}
         aria-pressed={on}
+        aria-label={MODE_LABEL[mode]}
+        className={`flex h-6 flex-1 items-center justify-center gap-1.5 rounded-[3px] text-[12px] ${
+          on || at ? "bg-white/10 text-white" : "text-neutral-400 hover:text-neutral-200"
+        }`}
+      >
+        {compact ? mode === "add" ? <Plus size={14} weight="light" /> : <Minus size={14} weight="light" /> : MODE_ICON[mode]}
+        {!compact && MODE_LABEL[mode]}
+      </button>
+      {at && (
+        <FloatingMenu
+          at={at}
+          toggle={btn}
+          onClose={() => setAt(null)}
+          items={ADD_TOOLS.map((k) => toolItem(k, () => void startTool(k, mode, maskId)))}
+        />
+      )}
+    </>
+  );
+}
+
+function AddButtonLook({
+  mode,
+  maskId,
+  on = false,
+  look = false,
+  pro = false,
+  compact,
+}: {
+  mode: Mode;
+  maskId: string;
+  on?: boolean;
+  look?: boolean;
+  pro?: boolean;
+  /** Version 6's thumbnails strip: icon only, its menu opens beside the strip. */
+  compact?: string;
+}) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  if (compact)
+    return (
+      <>
+        <IconTooltip label={mode === "add" ? `Add to ${compact}` : `Subtract from ${compact}`}>
+          <button
+            ref={btn}
+            type="button"
+            aria-label={mode === "add" ? `Add to ${compact}` : `Subtract from ${compact}`}
+            aria-pressed={on}
+            onClick={(e) => {
+              if (at) return setAt(null);
+              const card = e.currentTarget.closest("div.absolute.z-30")?.getBoundingClientRect();
+              const r = e.currentTarget.getBoundingClientRect();
+              setAt({ x: (card?.right ?? r.right) + 8, y: r.top - 8 });
+            }}
+            className={`flex h-5 w-5 items-center justify-center transition-colors ${
+              on || at ? "bg-white/10 text-white" : "text-neutral-400 hover:bg-white/[0.06] hover:text-white"
+            }`}
+          >
+            {mode === "add" ? <Plus size={11} weight="bold" /> : <Minus size={11} weight="bold" />}
+          </button>
+        </IconTooltip>
+        {at && (
+          <FloatingMenu
+            at={at}
+            toggle={btn}
+            onClose={() => setAt(null)}
+            items={ADD_TOOLS.map((k) => toolItem(k, () => void startTool(k, mode, maskId)))}
+          />
+        )}
+      </>
+    );
+  return (
+    <>
+      <button
+        ref={btn}
+        type="button"
+        onClick={(e) => {
+          // Clicking it again closes its menu.
+          if (at) return setAt(null);
+          const r = e.currentTarget.getBoundingClientRect();
+          setAt({ x: r.left, y: r.bottom + 4 });
+        }}
+        aria-pressed={on}
         className={
-          look
+          pro
+            ? `flex h-6 items-center gap-1 px-2.5 text-[11px] transition-colors ${
+                on || at ? "bg-white/10 text-white" : "text-neutral-300 hover:bg-white/[0.05] hover:text-white"
+              }`
+            : look
             ? `flex h-7 items-center gap-1.5 rounded px-1.5 text-[12px] transition-colors ${
                 on || at ? "bg-white/10 text-white" : "text-neutral-400 hover:bg-white/5 hover:text-white"
               }`
@@ -1391,7 +3195,7 @@ function AddButton({ mode, maskId, on = false, look = false }: { mode: Mode; mas
         }
       >
         {look ? (mode === "add" ? <Plus size={11} weight="bold" /> : <Minus size={11} weight="bold" />) : MODE_ICON[mode]}
-        {look ? `${mode === "add" ? "Add" : "Remove"}…` : MODE_LABEL[mode]}
+        {pro ? (mode === "add" ? "Add" : "Subtract") : look ? `${mode === "add" ? "Add" : "Remove"}…` : MODE_LABEL[mode]}
       </button>
       {at && (
         <FloatingMenu
@@ -1414,10 +3218,28 @@ function AddButton({ mode, maskId, on = false, look = false }: { mode: Mode; mas
 export function MaskCanvasBar() {
   const { ui, masks } = useMaskStore();
   const version = useMaskVersion();
-  const [menu, setMenu] = useState<{ mode: "add" | "subtract"; x: number; y: number; up: boolean } | null>(null);
-  const addRef = useRef<HTMLButtonElement>(null);
-  const subRef = useRef<HTMLButtonElement>(null);
+  const [menu, setMenu] = useState<"add" | "subtract" | null>(null);
+  // Sky picked in a photo with none: the note shows from then until the menu closes.
+  const [skyTried, setSkyTried] = useState(false);
+  useEffect(() => {
+    if (!menu) setSkyTried(false);
+  }, [menu]);
+  const addRef = useRef<HTMLSpanElement>(null);
+  const subRef = useRef<HTMLSpanElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  // As in Object Removal's bar: the kit's Menu closes on mousedown, which the
+  // photo swallows (it prevents default to paint), so also close it on any
+  // pointer-down outside the menu and the bar.
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (t?.closest?.('[role="menu"]') || barRef.current?.contains(t)) return;
+      setMenu(null);
+    };
+    window.addEventListener("pointerdown", close, true);
+    return () => window.removeEventListener("pointerdown", close, true);
+  }, [menu]);
   const picking = ui.peoplePicker || ui.landPicker;
   // The mask the bar works on: the tool in hand's, else the selected one.
   const target = ui.tool ? ui.tool.target : ui.selMask;
@@ -1484,18 +3306,42 @@ export function MaskCanvasBar() {
     };
   }, [version]);
   const maskId = mask?.id ?? null;
+  // Dragged by hand: stays where it was put until another mask is picked.
+  const placedByHand = useRef(false);
+  useEffect(() => {
+    placedByHand.current = false;
+  }, [maskId]);
   useLayoutEffect(() => {
-    if (!visible) return;
+    if (!visible || drawing || placedByHand.current) return;
     const bar = barRef.current;
     const box = bar?.offsetParent as HTMLElement | null;
     const dot = maskId ? document.querySelector<HTMLElement>(`[data-mask-pin="${maskId}"]`) : null;
-    if (!bar || !box || !dot) return setPos(null);
+    if (!bar || !box) return setPos(null);
     const b = box.getBoundingClientRect();
-    const d = dot.getBoundingClientRect();
-    setPos(clamp(d.left + d.width / 2 - b.left - bar.offsetWidth / 2, d.bottom - b.top + 14));
-    // Re-place only when another mask is picked (or the bar shows again).
+    if (dot) {
+      const d = dot.getBoundingClientRect();
+      return setPos(clamp(d.left + d.width / 2 - b.left - bar.offsetWidth / 2, d.bottom - b.top + 14));
+    }
+    // No dot (a mask that starts with a Linear / Radial gradient shows its
+    // handles instead): sit just under the gradient's centre on the photo.
+    const surface = document.querySelector<HTMLElement>("[data-mask-surface]");
+    const m = masks.find((x) => x.id === maskId);
+    const selPart = m?.components.find((c) => c.id === ui.selComp);
+    const g = selPart && (selPart.shape.t === "linear" || selPart.shape.t === "radial") ? selPart.shape : null;
+    const at: [number, number] | null = g
+      ? g.t === "linear"
+        ? [(g.x1 + g.x2) / 2, (g.y1 + g.y2) / 2]
+        : [g.cx, g.cy]
+      : m
+        ? pinOf(m)
+        : null;
+    if (!surface || !at) return setPos(null);
+    const s = surface.getBoundingClientRect();
+    setPos(clamp(s.left + at[0] * s.width - b.left - bar.offsetWidth / 2, s.top + at[1] * s.height - b.top + 28));
+    // Re-placed when another mask is picked, the bar shows again, or a drag on
+    // the photo ends (a gradient just drawn or moved: follow it).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, maskId]);
+  }, [visible, maskId, drawing]);
   if (!visible || !target) return null;
 
   const onFrameDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1506,11 +3352,13 @@ export function MaskCanvasBar() {
     if (e.button !== 0 || !bar || t.closest("button")) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { dx: e.clientX - bar.offsetLeft, dy: e.clientY - bar.offsetTop };
+    placedByHand.current = true;
     setDragging(true);
   };
   const onFrameMove = (e: React.PointerEvent) => {
     const d = drag.current;
-    if (d) setPos(clamp(e.clientX - d.dx, e.clientY - d.dy));
+    if (!d) return;
+    setPos(clamp(e.clientX - d.dx, e.clientY - d.dy));
   };
   const endDrag = () => {
     drag.current = null;
@@ -1524,34 +3372,52 @@ export function MaskCanvasBar() {
     cancelTool();
     maskActions.select(null, null);
   };
-  // Clicking the button whose menu is open closes it.
-  const open = (mode: "add" | "subtract", e: React.MouseEvent<HTMLButtonElement>) => {
-    if (menu?.mode === mode) return setMenu(null);
-    const r = e.currentTarget.getBoundingClientRect();
-    // Opens below the bar (as in the design); above when there's no room.
-    const up = r.bottom + 380 > window.innerHeight;
-    setMenu({ mode, x: r.left, y: up ? r.top - 6 : r.bottom + 6, up });
-  };
+  // Same pieces and look as Object Removal's edit bar (RemovalEditBar): the
+  // kit's DropdownSelector + Menu for Add / Subtract, dividers, IconButtons.
+  // Lit: the Add or Subtract the tool in hand was picked from.
+  const inHand = ui.tool && ui.tool.target === target ? ui.tool.mode : null;
+  const entries = (mode: "add" | "subtract"): MenuEntry[] =>
+    ADD_TOOLS.map((k) => {
+      const sky = k === "sky" ? skyState() : "found";
+      // No sky in the photo: Sky looks like any other entry; picking it says
+      // "No sky found" (and does nothing). Still being looked for: "Finding…".
+      const note = sky === "pending" || (sky === "none" && skyTried) ? SKY_NOTE[sky] : null;
+      return {
+        key: k,
+        label: note ? `${TOOL_LABEL[k]} · ${note}` : TOOL_LABEL[k],
+        icon: ICON_COMP[k],
+        isChecked: inHand === mode && ui.tool?.kind === k,
+        keepOpen: sky !== "found",
+        onSelect: () => {
+          if (sky === "none") return setSkyTried(true);
+          if (sky !== "found") return;
+          if (ui.tool) cancelTool();
+          void startTool(k, mode, target);
+        },
+      };
+    });
   const modeBtn = (mode: "add" | "subtract") => {
-    const blocked = mode === "subtract" && !mask;
+    const ref = mode === "add" ? addRef : subRef;
     return (
-      <button
-        ref={mode === "add" ? addRef : subRef}
-        type="button"
-        disabled={blocked}
-        onClick={(e) => open(mode, e)}
-        className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors ${
-          menu?.mode === mode
-            ? "bg-white/[0.08] text-white"
-            : "text-neutral-300 hover:bg-white/5 hover:text-white"
-        } ${blocked ? "pointer-events-none opacity-30" : ""}`}
-      >
-        {mode === "add" ? <PlusCircle size={16} weight="light" /> : <MinusCircle size={16} weight="light" />}
-        {mode === "add" ? "Add" : "Subtract"}
-        <CaretDown size={9} weight="bold" className="text-neutral-500" />
-      </button>
+      <span ref={ref} className={`inline-flex ${!mask ? "pointer-events-none opacity-30" : ""}`}>
+        <DropdownSelector
+          icon={mode === "add" ? PlusCircle : MinusCircle}
+          label={mode === "add" ? "Add" : "Subtract"}
+          labelTextStyle="body-13"
+          active={inHand === mode}
+          isOpen={menu === mode}
+          onToggle={() => setMenu(menu === mode ? null : mode)}
+          onClose={() => setMenu(null)}
+        />
+        <KitMenu isOpen={menu === mode} onClose={() => setMenu(null)} anchorRef={ref} entries={entries(mode)} />
+      </span>
     );
   };
+  const divider = (
+    <div style={{ margin: `0 ${kitSpacing[2]}` }}>
+      <KitDivider orientation="vertical" size={20} />
+    </div>
+  );
 
   return (
     <div
@@ -1564,85 +3430,70 @@ export function MaskCanvasBar() {
       onPointerCancel={endDrag}
       onMouseDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
-      style={pos ? { left: pos.x, top: pos.y } : undefined}
-      className={`absolute z-30 flex touch-none select-none items-center gap-0.5 rounded-lg ${
+      style={{
+        ...(pos ? { left: pos.x, top: pos.y } : {}),
+        gap: kitSpacing[4],
+        padding: kitSpacing[4],
+        background: kitSurface.elevated,
+        border: `${kitStroke[0]} solid ${kitEdge.default}`,
+        borderRadius: kitRadius.lg,
+        boxShadow: kitShadow.elevated,
+      }}
+      className={`absolute z-30 flex touch-none select-none items-center ${
         pos ? "" : "bottom-4 left-1/2 -translate-x-1/2"
       } ${dragging ? "cursor-grabbing" : "cursor-grab"} ${
         drawing ? "pointer-events-none opacity-0" : ""
-      } transition-opacity duration-150 [body.as-mask-adjusting_&]:pointer-events-none [body.as-mask-adjusting_&]:opacity-0 border border-white/[0.08] bg-[#1a1a1a] p-1 shadow-2xl shadow-black/50`}
+      } transition-opacity duration-150 [body.as-mask-adjusting_&]:pointer-events-none [body.as-mask-adjusting_&]:opacity-0`}
     >
+      {/* Which mask (and part) the bar is working on. */}
+      {mask && (
+        <div className="flex max-w-[180px] items-center gap-2 pl-1.5 pr-2">
+          <Thumb mask={mask} size={22} />
+          <span className="min-w-0 truncate text-[12px] font-medium text-white">
+            {mask.name}
+            {part && <span className="font-normal text-neutral-400"> · {part.label}</span>}
+          </span>
+        </div>
+      )}
+      {mask && <div className="mx-1 h-5 w-px bg-white/10" />}
       {modeBtn("add")}
       {modeBtn("subtract")}
-      <div className="mx-1 h-5 w-px bg-white/10" />
+      {divider}
       {/* The mask's own Invert / Show-Hide, same as on its row in the Masks list. */}
-      <IconTooltip label={mask?.inverted ? "Un-invert mask" : "Invert mask"}>
-        <button
-          type="button"
-          disabled={!mask}
-          aria-pressed={!!mask?.inverted}
-          onClick={() => mask && maskActions.updateMask(mask.id, { inverted: !mask.inverted })}
-          className={`flex h-8 w-8 items-center justify-center rounded-md hover:bg-white/5 hover:text-white ${
-            mask?.inverted ? "bg-white/[0.08] text-white" : "text-neutral-300"
-          } ${mask ? "" : "pointer-events-none opacity-30"}`}
-        >
-          <SelectionInverse size={16} weight="light" />
-        </button>
-      </IconTooltip>
-      <IconTooltip label={mask?.hidden ? "Show mask" : "Hide mask"}>
-        <button
-          type="button"
-          disabled={!mask}
-          aria-pressed={!!mask?.hidden}
-          onClick={() => mask && maskActions.updateMask(mask.id, { hidden: !mask.hidden })}
-          className={`flex h-8 w-8 items-center justify-center rounded-md text-neutral-300 hover:bg-white/5 hover:text-white ${
-            mask ? "" : "pointer-events-none opacity-30"
-          }`}
-        >
-          {mask?.hidden ? <EyeSlash size={16} weight="light" /> : <Eye size={16} weight="light" />}
-        </button>
-      </IconTooltip>
-      <div className="mx-1 h-5 w-px bg-white/10" />
-      <IconTooltip label="Done">
-        <button
-          type="button"
-          onClick={done}
-          className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-300 hover:bg-white/5 hover:text-white"
-        >
-          <Check size={16} />
-        </button>
-      </IconTooltip>
+      <KitIconButton
+        icon={SelectionInverse}
+        label={mask?.inverted ? "Un-invert mask" : "Invert mask"}
+        active={!!mask?.inverted}
+        aria-pressed={!!mask?.inverted}
+        disabled={!mask}
+        onClick={() => mask && maskActions.updateMask(mask.id, { inverted: !mask.inverted })}
+      />
+      <KitIconButton
+        icon={mask?.hidden ? EyeSlash : Eye}
+        label={mask?.hidden ? "Show mask" : "Hide mask"}
+        aria-pressed={!!mask?.hidden}
+        disabled={!mask}
+        onClick={() => mask && maskActions.updateMask(mask.id, { hidden: !mask.hidden })}
+      />
+      {divider}
       {/* Deletes what's selected: the whole mask if the mask was selected, else
           the selected part (Subject, Brush, a gradient, …). */}
-      <IconTooltip label={part ? `Delete ${part.label}` : "Delete mask"}>
-        <button
-          type="button"
-          disabled={!mask}
-          onClick={() => {
-            if (ui.tool) cancelTool();
-            if (!mask) return;
-            if (!part) return maskActions.deleteMask(mask.id);
-            const rest = mask.components.filter((c) => c.id !== part.id);
-            maskActions.deleteComp(mask.id, part.id);
-            // Carry on with the mask's first remaining part.
-            if (rest.length) maskActions.select(mask.id, rest[0].id);
-          }}
-          className={`flex h-8 w-8 items-center justify-center rounded-md text-neutral-300 hover:bg-white/5 hover:text-white ${
-            mask ? "" : "pointer-events-none opacity-30"
-          }`}
-        >
-          <Trash size={16} weight="light" />
-        </button>
-      </IconTooltip>
-
-      {menu && (
-        <FloatingMenu
-          at={{ x: menu.x, y: menu.y }}
-          above={menu.up}
-          toggle={menu.mode === "add" ? addRef : subRef}
-          onClose={() => setMenu(null)}
-          items={ADD_TOOLS.map((k) => toolItem(k, () => void startTool(k, menu.mode, target)))}
-        />
-      )}
+      <KitIconButton
+        icon={Trash}
+        label={part ? `Delete ${part.label}` : "Delete mask"}
+        disabled={!mask}
+        onClick={() => {
+          if (ui.tool) cancelTool();
+          if (!mask) return;
+          if (!part) return maskActions.deleteMask(mask.id);
+          const rest = mask.components.filter((c) => c.id !== part.id);
+          maskActions.deleteComp(mask.id, part.id);
+          // Carry on with the mask's first remaining part.
+          if (rest.length) maskActions.select(mask.id, rest[0].id);
+        }}
+      />
+      {/* Done sits last, at the bar's right end: the action that finishes. */}
+      <KitIconButton icon={Check} label="Done" onClick={done} />
     </div>
   );
 }
@@ -1930,6 +3781,10 @@ type MenuItem = {
   note?: string;
   /** Looks like a normal entry; picking it shows this note (greyed out) instead. */
   missing?: string;
+  /** Its keyboard shortcut, shown at the right. */
+  shortcut?: string;
+  /** Opens a second menu beside this entry (hover or click), e.g. "Intersect Mask With". */
+  submenu?: MenuItem[];
 };
 
 /** Sky isn't in every photo: "found", still being looked for, or "none". */
@@ -1964,6 +3819,10 @@ function FloatingMenu({
 }) {
   // Entries picked that aren't available (e.g. Sky with none): they show their note.
   const [tried, setTried] = useState<string[]>([]);
+  // The entry whose submenu is open.
+  const [sub, setSub] = useState<string | null>(null);
+  // Submenus open to the right, or to the left near the window's right edge.
+  const subLeft = at.x + 2 * 220 > window.innerWidth;
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const close = (e: PointerEvent) => {
@@ -2003,11 +3862,54 @@ function FloatingMenu({
         (() => {
           const off = it.disabled || tried.includes(it.label);
           const note = it.note ?? (tried.includes(it.label) ? it.missing : undefined);
+          if (it.submenu)
+            return (
+              <div key={it.label} className="relative" onMouseEnter={() => setSub(it.label)}>
+                <button
+                  type="button"
+                  onClick={() => setSub((v) => (v === it.label ? null : it.label))}
+                  className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-neutral-200 ${
+                    sub === it.label ? "bg-white/[0.07]" : "hover:bg-white/[0.07]"
+                  }`}
+                >
+                  {it.icon && <span className="text-neutral-400">{it.icon}</span>}
+                  {it.label}
+                  <CaretRight size={10} weight="bold" className="ml-auto pl-0 text-neutral-500" />
+                </button>
+                {sub === it.label && (
+                  <div
+                    className={`absolute top-[-5px] z-10 flex min-w-[180px] flex-col rounded-md border border-white/10 bg-[#1f1f1f] py-1 shadow-xl ${
+                      subLeft ? "right-full mr-1" : "left-full ml-1"
+                    }`}
+                  >
+                    {it.submenu.map((x) => (
+                      <button
+                        key={x.label}
+                        type="button"
+                        disabled={x.disabled}
+                        onClick={() => {
+                          onClose();
+                          x.onClick();
+                        }}
+                        className={`flex items-center gap-2 px-3 py-1.5 text-left text-[12px] ${
+                          x.disabled ? "cursor-default text-neutral-500" : "text-neutral-200 hover:bg-white/[0.07]"
+                        }`}
+                      >
+                        {x.icon && <span className={x.disabled ? "text-neutral-600" : "text-neutral-400"}>{x.icon}</span>}
+                        {x.label}
+                        {x.note && <span className="ml-auto pl-4 text-[11px] text-neutral-500">{x.note}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
           return (
             <button
               key={it.label}
               type="button"
               disabled={off}
+              onMouseEnter={() => setSub(null)}
               onClick={() => {
                 // Not available: say so here, keep the menu open.
                 if (it.missing) return setTried((t) => [...t, it.label]);
@@ -2021,6 +3923,7 @@ function FloatingMenu({
               {it.icon && <span className={off ? "text-neutral-600" : "text-neutral-400"}>{it.icon}</span>}
               {it.label}
               {note && <span className="ml-auto pl-4 text-[11px] text-neutral-500">{note}</span>}
+              {!note && it.shortcut && <span className="ml-auto pl-6 text-[11px] tabular-nums text-neutral-500">{it.shortcut}</span>}
             </button>
           );
         })()
@@ -2030,3 +3933,681 @@ function FloatingMenu({
     document.body,
   );
 }
+
+/* ------------------------------------------------ Version 5: the glass dock */
+
+/** Version 5's side panel: what the selected mask is made of (Version 4's part
+ *  rows: pick one to edit it, invert or remove it on hover). */
+function MaskPartsV5({ mask }: { mask: Mask }) {
+  const listed = mask.components;
+  const partName = (c: Component) => {
+    const same = listed.filter((x) => x.label === c.label);
+    return same.length > 1 ? `${c.label} ${same.indexOf(c) + 1}` : c.label;
+  };
+  // One part is just the mask itself (the dock already names it): the list
+  // only earns its place once there's something to tell apart.
+  if (listed.length < 2) return null;
+  return (
+    <section className="flex flex-col gap-1.5">
+      <div className="flex h-6 items-center gap-2">
+        <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">Parts</span>
+        <span className="text-[12px] text-neutral-500">{listed.length}</span>
+      </div>
+      <div className="flex flex-col">
+        {listed.map((c) => (
+          <ComponentRowV4 key={c.id} mask={mask} comp={c} name={partName(c)} first={c.id === listed[0]?.id} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// Version 5 ("how Apple might do it"): no list to manage. Click anything in
+// the photo to mask it; the masks sit in a glass dock under the photo, each
+// shown as the photo through its mask. Above the dock, a small capsule holds
+// what you can do to the selected mask, and turns into the tool's own status
+// (what to do, Done / Cancel) while you draw. The side panel keeps the sliders.
+
+// Same surface as the app's floating bars (brush toolbar, Masks card).
+const glass = "border border-[#303030] bg-[#1c1c1c] shadow-xl shadow-black/40";
+const DOCK_TOOLS: ToolKind[] = ["brush", "linear", "radial", "object"];
+
+/** One mask in the dock: the photo seen through it, framed on the mask
+ *  itself (so a face or a sky reads at a glance, not a dark whole photo). */
+function DockTile({ mask, size }: { mask: Pick<Mask, "components" | "inverted">; size: number }) {
+  const a = usePhotoAspect();
+  const { ui } = useMaskStore();
+  const b = mask.components.length ? maskBounds(mask, a) : null;
+  // Square view in photo units (height = 1, width = a): the mask's box plus a margin.
+  const fit = Math.min(a, 1);
+  const cx = b ? ((b.x0 + b.x1) / 2) * a : a / 2;
+  const cy = b ? (b.y0 + b.y1) / 2 : 0.5;
+  const e = b ? Math.min(fit, Math.max(0.18, Math.max((b.x1 - b.x0) * a, b.y1 - b.y0) * 1.15)) : fit;
+  const s = size / e;
+  const left = Math.min(0, Math.max(size - a * s, size / 2 - cx * s));
+  const top = Math.min(0, Math.max(size - s, size / 2 - cy * s));
+  const box: CSSProperties = {
+    left,
+    top,
+    width: a * s,
+    height: s,
+    backgroundImage: ui.src ? `url("${ui.src}")` : undefined,
+    backgroundSize: "100% 100%",
+  };
+  return (
+    <div className="relative overflow-hidden bg-black" style={{ width: size, height: size }}>
+      <div className="absolute" style={{ ...box, filter: "grayscale(1) brightness(0.22)" }} />
+      {b && <div className="absolute" style={{ ...box, ...maskImageStyle(maskUrl(mask, a)) }} />}
+    </div>
+  );
+}
+
+
+/** A dock item: a 32px square (a mask's tile, or an icon); its name shows on hover. */
+function DockItem({
+  label,
+  onClick,
+  children,
+  selected,
+  dim,
+  dashed,
+  btnRef,
+  hoverId,
+  onDoubleClick,
+  onRemove,
+  onContextMenu,
+}: {
+  onDoubleClick?: () => void;
+  /** A mask: a × on hover removes it. */
+  onRemove?: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
+  label: string;
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  children: ReactNode;
+  selected?: boolean;
+  dim?: boolean;
+  dashed?: boolean;
+  btnRef?: React.Ref<HTMLButtonElement>;
+  /** A mask: spotlit on the photo while the pointer is on it. */
+  hoverId?: string;
+}) {
+  return (
+    <div className="group/tile relative shrink-0">
+      <IconTooltip label={label}>
+        <button
+          ref={btnRef}
+          type="button"
+          aria-label={label}
+          aria-pressed={selected}
+          onClick={onClick}
+          onDoubleClick={onDoubleClick}
+          onContextMenu={onContextMenu}
+          onPointerEnter={hoverId ? () => setDockHover(hoverId) : undefined}
+          onPointerLeave={hoverId ? () => setDockHover(null) : undefined}
+          onFocus={hoverId ? () => setDockHover(hoverId) : undefined}
+          onBlur={hoverId ? () => setDockHover(null) : undefined}
+          className={`flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-sm outline-none transition-[box-shadow,background-color,color] ${
+            selected
+              ? "shadow-[0_0_0_1px_#1c1c1c,0_0_0_2px_#e2e2e2]"
+              : dashed
+                ? "border border-transparent text-[#ababab] hover:bg-white/5 hover:text-white"
+                : "ring-1 ring-white/10 hover:ring-[#5e5e5e]"
+          } ${dim ? "opacity-40" : ""}`}
+        >
+          {children}
+        </button>
+      </IconTooltip>
+      {onRemove && (
+        <button
+          type="button"
+          aria-label={`Delete ${label.split("·")[0].trim()}`}
+          title="Delete mask"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove();
+          }}
+          className="absolute -right-1 -top-1 z-10 flex h-4 w-4 items-center justify-center rounded-full border border-[#303030] bg-[#2a2a2a] text-[#e2e2e2] opacity-0 shadow-md transition-opacity hover:bg-[#ff453a] hover:text-white group-hover/tile:opacity-100 focus-visible:opacity-100"
+        >
+          <X size={8} weight="bold" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+
+const pillBtn = (on: boolean) =>
+  `flex h-8 shrink-0 items-center gap-1 rounded-sm border px-2 text-[12px] transition-colors ${
+    on ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent text-[#e2e2e2] hover:bg-white/5"
+  }`;
+
+type DockMenu = "new" | "add" | "subtract" | "more" | "overflow";
+/** Past this many masks the dock keeps the rest in a "+N" stack. */
+const DOCK_MAX = 8;
+/** Masking's own keys for a new mask with each tool (MaskLayer). */
+const TOOL_KEY: Partial<Record<ToolKind, string>> = { brush: "⇧B", linear: "⇧M", radial: "⇧R", subject: "⇧S" };
+
+/** The app's toolbar button (BrushToolbar): 32px, a thin border when on. */
+const appBtn = (on: boolean) =>
+  `flex h-8 w-8 shrink-0 items-center justify-center rounded-sm border text-[#ababab] transition-colors ${
+    on ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent hover:bg-white/5 hover:text-white"
+  }`;
+
+/** The message line ("Deleted Person 2 · Undo") — above Version 5's dock, or
+ *  on its own at the foot of the photo in Version 6. */
+function ToastView({ className }: { className: string }) {
+  const toast = useDockToast();
+  if (!toast) return null;
+  return (
+    <div
+      key={toast.id}
+      role="status"
+      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      className={`${toast.action ? "pointer-events-auto" : "pointer-events-none"} flex items-center gap-2 whitespace-nowrap rounded px-3 py-1.5 text-[12px] ${glass} ${className}`}
+      style={{ animation: "as-dock-pop 180ms cubic-bezier(.2,.8,.2,1)" }}
+    >
+      <style>{`@keyframes as-dock-pop{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}`}</style>
+      {toast.info ? (
+        <span className="h-1.5 w-1.5 rounded-full bg-[#ababab]" />
+      ) : (
+        <Check size={13} weight="bold" className="text-[#e2e2e2]" />
+      )}
+      <span className="text-[#e2e2e2]">{toast.text}</span>
+      {toast.hint && <span className="text-[#777]">{toast.hint}</span>}
+      {toast.action && (
+        <button
+          type="button"
+          onClick={() => {
+            const run = toast.action!.run;
+            clearDockToast();
+            run();
+          }}
+          className="-my-0.5 -mr-1 ml-1 rounded-sm border border-[#5e5e5e] bg-white/10 px-2 py-0.5 text-[12px] font-medium text-white hover:bg-white/15"
+        >
+          {toast.action.label}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Version 6: no dock, so its messages sit at the foot of the photo. */
+export function MaskToast() {
+  const v = useMaskVersionId();
+  if (v !== 6) return null;
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center">
+      <ToastView className="" />
+    </div>
+  );
+}
+
+// One part on its own, for its picture (a stable array per part, so the
+// mask canvas cache holds).
+const partAlone = new WeakMap<Component, Component[]>();
+const alone = (c: Component) => {
+  let a = partAlone.get(c);
+  if (!a) partAlone.set(c, (a = [{ ...c, mode: "add", invert: false }]));
+  return a;
+};
+
+/** Version 5: the selected mask's parts, in a small strip above the dock.
+ *  Click one to work on it; a part taken away shows a minus. */
+function DockParts({ mask }: { mask: Mask }) {
+  const { ui } = useMaskStore();
+  const parts = mask.components;
+  // One part is the mask itself: nothing to choose between.
+  if (parts.length < 2) return null;
+  const name = (c: Component) => {
+    const same = parts.filter((x) => x.label === c.label);
+    return same.length > 1 ? `${c.label} ${same.indexOf(c) + 1}` : c.label;
+  };
+  const partOn = !maskFocused() ? ui.selComp : null;
+  return (
+    <div
+      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      className={`pointer-events-auto absolute bottom-[calc(100%+10px)] left-[-1px] flex h-8 items-center gap-0.5 whitespace-nowrap rounded px-0.5 ${glass}`}
+    >
+      {/* The whole mask, or one of its parts: what Add, Subtract and the sliders work on. */}
+      <IconTooltip label="Work on the whole mask">
+        <button
+          type="button"
+          aria-pressed={!partOn}
+          onClick={() => maskActions.select(mask.id, null, "mask")}
+          className={`flex h-6 items-center rounded-sm border px-2 text-[12px] transition-colors ${
+            !partOn ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent text-[#ababab] hover:bg-white/5 hover:text-white"
+          }`}
+        >
+          Whole mask
+        </button>
+      </IconTooltip>
+      <span className="mx-0.5 h-4 w-px bg-[#303030]" />
+      {parts.map((c) => {
+        const on = partOn === c.id;
+        return (
+          <div key={c.id} className="group/part relative">
+            <IconTooltip label={`${c.mode === "subtract" ? "Subtracting" : "Adding"} ${name(c)}`}>
+              <button
+                type="button"
+                aria-pressed={on}
+                onClick={() => maskActions.select(mask.id, c.id, "part")}
+                className={`flex h-6 items-center gap-1.5 rounded-sm border pl-0.5 pr-2 text-[12px] transition-colors ${
+                  on ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent text-[#ababab] hover:bg-white/5 hover:text-white"
+                }`}
+              >
+                <span className="relative overflow-hidden rounded-[3px]">
+                  <DockTile mask={{ components: alone(c), inverted: false }} size={18} />
+                  {c.mode === "subtract" && (
+                    <span className="absolute inset-0 flex items-center justify-center bg-black/55 text-white">
+                      <Minus size={9} weight="bold" />
+                    </span>
+                  )}
+                </span>
+                {name(c)}
+              </button>
+            </IconTooltip>
+            {(
+              <button
+                type="button"
+                aria-label={`Remove ${name(c)}`}
+                title={`Remove ${name(c)}`}
+                onClick={() => removePartWithUndo(mask.id, c.id)}
+                className="absolute -right-1 -top-1 z-10 flex h-4 w-4 items-center justify-center rounded-full border border-[#303030] bg-[#2a2a2a] text-[#e2e2e2] opacity-0 shadow-md transition-opacity hover:bg-[#ff453a] hover:text-white group-hover/part:opacity-100 focus-visible:opacity-100"
+              >
+                <X size={8} weight="bold" />
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function MaskDock() {
+  const apple = useMaskApple();
+  const { ui, masks } = useMaskStore();
+  const [menu, setMenu] = useState<{ kind: DockMenu; x: number; y: number; ctx?: boolean } | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  // The brush settings panel (Brush Size / Feather / Opacity), as on the app's toolbar.
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRef = useRef<HTMLDivElement>(null);
+  const refs = {
+    settings: useRef<HTMLButtonElement>(null),
+    new: useRef<HTMLButtonElement>(null),
+    add: useRef<HTMLButtonElement>(null),
+    subtract: useRef<HTMLButtonElement>(null),
+    more: useRef<HTMLButtonElement>(null),
+    overflow: useRef<HTMLButtonElement>(null),
+  };
+  // The same brush settings the side panel's brush toolbar uses.
+  const brush = useMaskBrush(true);
+  const toast = useDockToast();
+  useEffect(() => () => setDockHover(null), []);
+  useEffect(() => setRenaming(false), [ui.selMask]);
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const close = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (settingsRef.current?.contains(t) || refs.settings.current?.contains(t)) return;
+      setSettingsOpen(false);
+    };
+    window.addEventListener("pointerdown", close, true);
+    return () => window.removeEventListener("pointerdown", close, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsOpen]);
+  useEffect(() => setSettingsOpen(false), [ui.tool?.kind, ui.selMask]);
+  if (!apple) return null;
+
+  const ai = aiMasksOf();
+  const picking = ui.peoplePicker || ui.landPicker;
+  const sel = masks.find((m) => m.id === ui.selMask) ?? null;
+  const pendingNew = !!ui.tool && ui.tool.target === "new" && !picking;
+  const toolTarget = ui.tool && ui.tool.target !== "new" ? masks.find((m) => m.id === ui.tool!.target) : undefined;
+  // Painting a brush part / refining an object part that's selected (no tool picked).
+  const partTool = !ui.tool && sel ? (brushArmed() ? "brush" : objectArmed() ? "object" : null) : null;
+  const empty = masks.length === 0 && !pendingNew;
+  // The mask whose tile opens up: the one a tool is drawing into, else the selected one.
+  const expandId = ui.tool ? (pendingNew ? null : ui.tool.target) : (sel?.id ?? null);
+  // Many masks: the first ones as tiles (the open one always among them), the
+  // rest behind "+N", so the dock never grows wider than the photo.
+  const shown = (() => {
+    if (masks.length <= DOCK_MAX) return masks;
+    const head = masks.slice(0, DOCK_MAX - 1);
+    const open = masks.find((m) => m.id === expandId);
+    if (open && !head.includes(open)) head[head.length - 1] = open;
+    return head;
+  })();
+  const overflow = masks.filter((m) => !shown.includes(m));
+
+  const open = (kind: DockMenu, e: React.MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu(menu?.kind === kind ? null : { kind, x: kind === "more" ? r.right - 180 : r.left, y: r.top - 8 });
+  };
+  const stop = {
+    onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
+    onMouseDown: (e: React.MouseEvent) => e.stopPropagation(),
+    onWheel: (e: React.WheelEvent) => e.stopPropagation(),
+  };
+
+  // The right-hand panel: what the selected mask can do, or the tool in use.
+  let panel: ReactNode = null;
+  if (ui.tool || partTool) {
+    // The app's own brush toolbar, laid flat: Brush / Eraser (or Box / Brush
+    // for Object), ○ size opening the same settings panel, Reset, then Done.
+    const kind = (ui.tool?.kind ?? partTool) as ToolKind;
+    const painting = kind === "brush";
+    const object = kind === "object";
+    const objBrush = object && ui.objectMode === "brush";
+    const hint = !painting && !object ? TOOL_HINT[kind] : null;
+    panel = (
+      <>
+        {painting && (
+          <>
+            <IconTooltip label="Brush">
+              <button type="button" aria-pressed={!ui.brush.erase} onClick={() => maskActions.brush({ erase: false })} className={appBtn(!ui.brush.erase)}>
+                <span className="relative">
+                  <PaintBrush size={16} />
+                  <Plus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
+                </span>
+              </button>
+            </IconTooltip>
+            <IconTooltip label="Eraser (hold ⌥)">
+              <button type="button" aria-pressed={ui.brush.erase} onClick={() => maskActions.brush({ erase: true })} className={appBtn(ui.brush.erase)}>
+                <Eraser size={16} />
+              </button>
+            </IconTooltip>
+          </>
+        )}
+        {object && (
+          <>
+            <IconTooltip label="Object Box">
+              <button type="button" aria-pressed={!objBrush} onClick={() => maskActions.objectMode("box")} className={appBtn(!objBrush)}>
+                <BoundingBox size={16} />
+              </button>
+            </IconTooltip>
+            <IconTooltip label="Object Brush">
+              <button type="button" aria-pressed={objBrush} onClick={() => maskActions.objectMode("brush")} className={appBtn(objBrush)}>
+                <ScribbleLoop size={16} />
+              </button>
+            </IconTooltip>
+          </>
+        )}
+        {(painting || object) && (
+          <div className="relative">
+            <IconTooltip label={painting || objBrush ? "Brush size  ·  [ ]" : "Settings"}>
+              <button
+                ref={refs.settings}
+                type="button"
+                onClick={() => setSettingsOpen((v) => !v)}
+                className={`flex h-8 items-center gap-1.5 rounded-sm border px-2 transition-colors ${
+                  settingsOpen ? "border-[#5e5e5e] bg-white/10" : "border-transparent hover:bg-white/5"
+                }`}
+              >
+                {painting || objBrush ? (
+                  <>
+                    <Circle size={16} className="text-[#ababab]" />
+                    <span className="text-[10px] font-medium leading-none tabular-nums text-[#ababab]">{brush.size}</span>
+                  </>
+                ) : (
+                  <SlidersHorizontal size={18} className="text-[#ababab]" />
+                )}
+              </button>
+            </IconTooltip>
+            {settingsOpen && (
+              <div ref={settingsRef} className="absolute bottom-[calc(100%+14px)] left-1/2 z-40 -translate-x-1/2">
+                <SettingsPanel brush={brush} />
+              </div>
+            )}
+          </div>
+        )}
+        {painting && (
+          <IconTooltip label="Reset brush strokes">
+            <button type="button" onClick={brush.clear} className={appBtn(false)}>
+              <ArrowCounterClockwise size={18} />
+            </button>
+          </IconTooltip>
+        )}
+        {hint && <span className="min-w-0 truncate px-1.5 text-[12px] text-[#ababab]">{hint}</span>}
+        <div className="ml-auto mx-1 h-5 w-px shrink-0 bg-[#303030]" />
+        <IconTooltip label={ui.tool && pendingNew ? "Cancel (Esc)" : "Done (Esc)"}>
+          <button
+            type="button"
+            onClick={() => (ui.tool ? cancelTool() : maskActions.select(sel?.id ?? null, null, "mask"))}
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-sm border border-transparent px-2.5 text-[12px] font-medium text-[#e2e2e2] transition-colors hover:bg-white/5"
+          >
+            {ui.tool && pendingNew ? <X size={14} /> : <Check size={14} />}
+            {ui.tool && pendingNew ? "Cancel" : "Done"}
+          </button>
+        </IconTooltip>
+      </>
+    );
+  } else if (sel) {
+    const title = maskTitle(sel, masks);
+    const on = (x: boolean) =>
+      `flex h-8 w-8 shrink-0 items-center justify-center rounded-sm border transition-colors ${
+        x ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent text-[#ababab] hover:bg-white/5 hover:text-white"
+      }`;
+    panel = (
+      <>
+        <div className="flex min-w-0 flex-1 items-center pr-1">
+          {renaming ? (
+            <input
+              autoFocus
+              defaultValue={title}
+              onBlur={(e) => {
+                const v = e.currentTarget.value.trim();
+                if (v && v !== title) maskActions.updateMask(sel.id, { name: v });
+                setRenaming(false);
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") setRenaming(false);
+              }}
+              onFocus={(e) => e.currentTarget.select()}
+              className="h-7 w-full rounded-sm border border-[#5e5e5e] bg-black/40 px-1.5 text-[12px] font-medium text-white outline-none"
+            />
+          ) : (
+            <button
+              type="button"
+              title="Click to rename"
+              aria-label={`Rename ${title}`}
+              onClick={() => setRenaming(true)}
+              className="h-7 max-w-full cursor-text truncate rounded-sm border border-transparent px-1.5 text-left text-[12px] font-medium text-[#e2e2e2] transition-colors hover:border-[#5e5e5e] hover:bg-white/5"
+            >
+              {title}
+              {(sel.hidden || sel.inverted) && (
+                <span className="font-normal text-white/45">
+                  {sel.hidden ? " · Hidden" : ""}
+                  {sel.inverted ? " · Inverted" : ""}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+        <IconTooltip label={`Add more to ${title}`}>
+          <button ref={refs.add} type="button" onClick={(e) => open("add", e)} className={pillBtn(menu?.kind === "add")}>
+            <Plus size={13} weight="bold" />
+            <span className="@max-[640px]:hidden">Add</span>
+            <CaretDown size={9} weight="bold" className="text-[#777]" />
+          </button>
+        </IconTooltip>
+        <IconTooltip label={`Take away from ${title}`}>
+          <button ref={refs.subtract} type="button" onClick={(e) => open("subtract", e)} className={pillBtn(menu?.kind === "subtract")}>
+            <Minus size={13} weight="bold" />
+            <span className="@max-[640px]:hidden">Subtract</span>
+            <CaretDown size={9} weight="bold" className="text-[#777]" />
+          </button>
+        </IconTooltip>
+        {/* Everything else (hide, invert, duplicate, rename, delete) in one menu. */}
+        <IconTooltip label="More">
+          <button ref={refs.more} type="button" aria-label="More mask actions" aria-expanded={menu?.kind === "more"} onClick={(e) => open("more", e)} className={on(menu?.kind === "more")}>
+            <DotsThree size={18} weight="bold" />
+          </button>
+        </IconTooltip>
+      </>
+    );
+  }
+
+  const toggleHide = (m: Mask) => toggleMaskHidden(m.id);
+  const toggleInvert = (m: Mask) => toggleMaskInverted(m.id);
+  const menuItems = (): MenuItem[] => {
+    if (!menu) return [];
+    if (menu.kind === "new") return newMaskItems(ai);
+    if (menu.kind === "overflow")
+      return overflow.map((m) => {
+        const i = masks.indexOf(m);
+        return {
+          label: maskTitle(m, masks) + (m.hidden ? " (hidden)" : ""),
+          icon: <DockTile mask={m} size={20} />,
+          shortcut: i < 9 ? `⌥${i + 1}` : undefined,
+          onClick: () => maskActions.select(m.id, null, "mask"),
+        };
+      });
+    if (!sel) return [];
+    const title = maskTitle(sel, masks);
+    if (menu.kind === "more") {
+      const all: (MenuItem & { onBar?: boolean })[] = [
+        { label: "Rename", icon: <PencilSimple size={16} weight="light" />, onClick: () => setRenaming(true) },
+        {
+          label: "Duplicate",
+          icon: <Copy size={16} weight="light" />,
+          shortcut: "⌘J",
+          onClick: () => duplicateMaskNamed(sel.id),
+        },
+        // On the bar already; the right-click menu lists them too.
+        { label: sel.hidden ? "Show Mask" : "Hide Mask", icon: sel.hidden ? <Eye size={16} weight="light" /> : <EyeSlash size={16} weight="light" />, shortcut: "⇧H", onClick: () => toggleHide(sel), onBar: true },
+        { label: sel.inverted ? "Uninvert" : "Invert", icon: <SelectionInverse size={16} weight="light" />, shortcut: "⇧I", onClick: () => toggleInvert(sel), onBar: true },
+        { label: "Delete Mask", icon: <Trash size={16} weight="light" />, shortcut: "⌫", onClick: () => removeMaskWithUndo(sel.id), onBar: true },
+      ];
+      return all.map(({ onBar: _, ...i }) => i);
+    }
+    return [
+      { label: `${menu.kind === "add" ? "Add to" : "Subtract from"} ${title}`, heading: true, onClick: () => undefined },
+      ...ADD_TOOLS.map((k) => toolItem(k, () => void startTool(k, menu.kind as Mode, sel.id))),
+    ];
+  };
+
+  return (
+    <div
+      className="@container pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-center px-3"
+      style={{ height: DOCK_SPACE }}
+    >
+      {/* Above the dock: what just happened (a few seconds), then the selected
+          mask's parts, so what a mask is made of is always in view. */}
+      <div className="absolute bottom-[calc(100%-2px)] left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5">
+        <ToastView className="" />
+        {/* Room for the parts strip, so a message never covers it. */}
+        {sel && !ui.tool && !picking && sel.components.length > 1 && <div className="h-8" />}
+      </div>
+      {/* No masks yet: the side panel is where you start (it shows the photo's
+          subjects too), so the dock waits until there's a mask to hold. */}
+      <div {...stop} className={`pointer-events-auto flex h-12 max-w-full items-center rounded px-1 ${glass} ${empty && !picking ? "hidden" : ""}`}>
+        {picking ? (
+          <div className="flex h-8 items-center gap-2 px-3 text-[12px] text-white/80">
+            <UsersThree size={15} weight="light" />
+            Choose what to mask in the panel on the right
+          </div>
+        ) : (
+          <>
+            {/* Your masks. The selected one opens up in place — its picture, name
+                and actions together (or the tool you're drawing into it with);
+                the others stay small. */}
+            {empty ? null : (
+              <div className="flex min-w-0 items-center gap-1.5 px-1 py-1">
+                {shown.map((m) => {
+                  const on = !pendingNew && ui.selMask === m.id;
+                  const title = maskTitle(m, masks);
+                  const nth = masks.indexOf(m);
+                  return (
+                    <DockItem
+                      key={m.id}
+                      label={`${m.hidden ? `${title} (hidden)` : title}${nth < 9 ? `  ·  ⌥${nth + 1}` : ""}`}
+                      selected={on || m.id === expandId}
+                      dim={m.hidden}
+                      hoverId={m.id}
+                      onClick={() => (expandId === m.id ? undefined : maskActions.select(m.id, null, "mask"))}
+                      onDoubleClick={() => {
+                        maskActions.select(m.id, null, "mask");
+                        setRenaming(true);
+                      }}
+                      onRemove={() => removeMaskWithUndo(m.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        maskActions.select(m.id, null, "mask");
+                        setMenu({ kind: "more", x: e.clientX, y: e.clientY - 4, ctx: true });
+                      }}
+                    >
+                      <DockTile mask={m} size={32} />
+                    </DockItem>
+                  );
+                })}
+                {overflow.length > 0 && (
+                  <DockItem label={`${overflow.length} more masks`} dashed btnRef={refs.overflow} onClick={(e) => open("overflow", e)}>
+                    <span className="text-[11px] font-medium tabular-nums">+{overflow.length}</span>
+                  </DockItem>
+                )}
+              </div>
+            )}
+            {/* The selected mask's actions (or the tool in use), in one slot of
+                fixed width after the tiles: selecting, drawing and finishing
+                never resize the dock, so nothing on it shifts. */}
+            {!empty && (
+              <div className="relative mx-1 flex h-10 w-[320px] shrink-0 items-center gap-1 rounded-sm border border-[#303030] bg-white/[0.04] py-1 pl-1.5 pr-0.5">
+                {pendingNew && (
+                  <DockItem label="New mask" dashed onClick={() => cancelTool()}>
+                    {ui.tool && ICON[ui.tool.kind]}
+                  </DockItem>
+                )}
+                {panel ? (
+                  <div key={ui.tool ? "tool" : partTool ? "part" : "sel"} className="flex min-w-0 flex-1 items-center gap-1">
+                    {panel}
+                  </div>
+                ) : (
+                  <span className="truncate px-1.5 text-[12px] text-[#777]">Select a mask, or click the photo to make one</span>
+                )}
+                {sel && !ui.tool && !picking && <DockParts mask={sel} />}
+              </div>
+            )}
+            <div className="flex items-center gap-1.5 px-1">
+              {empty &&
+                DOCK_TOOLS.map((k) => (
+                  <DockItem key={k} label={`${TOOL_LABEL[k]}${TOOL_KEY[k] ? `  ·  ${TOOL_KEY[k]}` : ""}`} dashed onClick={() => void startTool(k, "add", "new")}>
+                    {ICON[k]}
+                  </DockItem>
+                ))}
+              {/* The dock's main action: filled, with a word, so it reads first. */}
+              <IconTooltip label="New mask">
+                <button
+                  ref={refs.new}
+                  type="button"
+                  aria-label="New mask"
+                  aria-expanded={menu?.kind === "new"}
+                  onClick={(e) => open("new", e)}
+                  className={`flex h-8 shrink-0 items-center gap-1 rounded-sm px-2.5 text-[12px] font-medium text-[#1c1c1c] transition-colors ${
+                    menu?.kind === "new" ? "bg-white" : "bg-[#e2e2e2] hover:bg-white"
+                  }`}
+                >
+                  <Plus size={13} weight="bold" />
+                  New
+                </button>
+              </IconTooltip>
+            </div>
+
+            {/* 3 — How masks are shown on the photo (all masks). */}
+
+          </>
+        )}
+      </div>
+      <style>{`@keyframes as-dock-pop{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}`}</style>
+
+      {menu && (
+        <FloatingMenu above at={menu} toggle={refs[menu.kind]} onClose={() => setMenu(null)} items={menuItems()} />
+      )}
+    </div>
+  );
+}
+

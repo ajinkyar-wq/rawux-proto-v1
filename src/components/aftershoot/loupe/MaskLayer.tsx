@@ -3,17 +3,23 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { sliderKey, useAlbumHistoryContext } from "../history/album-history";
 import { prefetchAnalyses, warmObjectModel } from "./ai-masks";
 import { SAMPLE_COUNT, sampleUrl } from "../cull-data";
-import { RemovalActionBar, RemovedFills } from "./RemovalCanvas";
+import { RemovalActionBar, RemovalEditBar, RemovalPins, RemovedFills } from "./RemovalCanvas";
 import { scanPreviewOf } from "./removal-tools";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
 import { BrushToolbar, BrushToolbarDocked, type ToolbarBrush } from "./BrushToolbar";
 import { useMaskHistory } from "./mask-history";
+import { getMaskPick, useMaskApple, useMaskPick } from "./mask-version";
+import { dockToast, duplicateMaskNamed, removeMaskWithUndo, removePartWithUndo, maskAt, maskTitle, regionsAt, regionComponents, toggleMaskHidden, toggleMaskInverted, useDockHover } from "./region-pick";
 import { BoundingBox, PaintBrush, ScribbleLoop } from "@phosphor-icons/react";
 import {
   brushArmed,
   cancelTool,
   commitColorAt,
   commitComponent,
+  createAiMask,
+  restoreMasks,
+  aiMasksOf,
+  type AiMaskItem,
   commitObjectRect,
   maskFocused,
   objectArmed,
@@ -47,6 +53,7 @@ import {
   type Shape,
   type P,
   type Scope,
+  objectPartInHand,
 } from "./mask-store";
 
 // Everything masking draws on the photo, inside the photo's own box (so it
@@ -65,7 +72,7 @@ export const maskImageStyle = (u: string): CSSProperties => ({
   WebkitMaskRepeat: "no-repeat",
 });
 
-const TOOL_HINT: Record<string, string> = {
+export const TOOL_HINT: Record<string, string> = {
   linear: "Click and drag to draw a Linear Gradient",
   radial: "Click and drag to draw a Radial Gradient",
   object: "Drag a box around the object",
@@ -131,6 +138,36 @@ export function MaskLayer({
   const [dragging, setDragging] = useState(false);
   const [space, setSpace] = useState(false);
   const [altDown, setAltDown] = useState(false);
+  // Version 5: point and click on the photo.
+  // Versions 5 and 6 (point and click); `dock`: Version 5's dock under the photo.
+  const apple = useMaskPick();
+  const dock = useMaskApple();
+  const [shiftDown, setShiftDown] = useState(false);
+  // What a click here would take. `level` / `next`: where Tab is on the ladder
+  // of regions under the pointer (Person 2 → Subject → Background).
+  type Pick = { item: AiMaskItem | null; mask: Mask | null; level: number; count: number; next: string | null };
+  const [hover, setHover] = useState<Pick | null>(null);
+  const pickLevel = useRef(0);
+  const ladderKey = useRef("");
+  const lastPt = useRef<P | null>(null);
+  const tabPt = useRef<P | null>(null);
+  const cycleRef = useRef<(dir: 1 | -1) => boolean>(() => false);
+  // A click made before the photo's analysis is ready: done when it lands.
+  const [queued, setQueued] = useState<{ p: P; shift: boolean; alt: boolean; photo: string } | null>(null);
+  const hoverFrame = useRef(0);
+  // Version 5: a mask just picked (in the dock or on the photo) flashes once.
+  const [flash, setFlash] = useState<string | null>(null);
+  const lastSel = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = lastSel.current;
+    lastSel.current = ui.selMask;
+    if (!apple || !interactive || !ui.selMask || ui.selMask === prev || ui.overlay.show) return;
+    setFlash(`${ui.selMask}:${Date.now()}`);
+    const t = window.setTimeout(() => setFlash(null), 1150);
+    return () => window.clearTimeout(t);
+  }, [ui.selMask, apple, interactive, ui.overlay.show]);
+  const chipRef = useRef<HTMLDivElement>(null);
+  const chipPos = useRef({ x: 0, y: 0, flip: false });
   const [draft, setDraft] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [objStroke, setObjStroke] = useState<P[] | null>(null);
   const [lasso, setLasso] = useState<P[] | null>(null);
@@ -139,11 +176,12 @@ export function MaskLayer({
     maskActions.setPhoto(key, src);
   }, [key, src]);
 
-  // Object select: load the object model and encode this photo as soon as
-  // Masking opens, so the first box gets a mask at once.
+  // Version 5: Masking opens on a clean photo — nothing picked, so no mask is
+  // drawn over it until you choose one (in the dock or on the photo). Also on
+  // moving to another photo, and on switching to Version 5.
   useEffect(() => {
-    if (interactive && src) warmObjectModel(src);
-  }, [interactive, src]);
+    if (interactive && apple && scope === "mask" && !getUi().tool) maskActions.select(null);
+  }, [interactive, apple, scope, key]);
   // The store follows the rail this layer is open in — re-asserted whenever
   // they differ (e.g. after the store module reloads), not just on rail change.
   useEffect(() => {
@@ -154,6 +192,12 @@ export function MaskLayer({
     if (!interactive || scope !== "removal") draftActions.discard();
   }, [interactive, scope]);
   useEffect(() => () => draftActions.discard(), []);
+
+  // Object select: load the object model and encode this photo as soon as
+  // Masking or Object Removal opens, so the first box gets a mask at once.
+  useEffect(() => {
+    if (interactive && src) warmObjectModel(src);
+  }, [interactive, src]);
 
   // Opening Masking analyses the photo with the AI models — once per photo
   // file, kept forever (IndexedDB), so Subject / People / Background are instant.
@@ -219,6 +263,7 @@ export function MaskLayer({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Alt") setAltDown(e.type === "keydown");
+      if (e.key === "Shift") setShiftDown(e.type === "keydown");
       if (e.code === "Space" && !typing(e.target)) setSpace(e.type === "keydown");
       // ⌘Z / ⇧⌘Z while a removal is being drawn: the draft's own undo / redo
       // (ahead of the album's, which never sees it).
@@ -237,6 +282,22 @@ export function MaskLayer({
         else draftActions.undo();
         return;
       }
+      // Version 5: ⌘J duplicates the selected mask (as a layer in Photoshop).
+      if (
+        e.type === "keydown" &&
+        (e.metaKey || e.ctrlKey) &&
+        e.code === "KeyJ" &&
+        !typing(e.target) &&
+        getMaskPick() &&
+        getUi().scope === "mask" &&
+        getUi().selMask
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        duplicateMaskNamed(getUi().selMask!);
+        return;
+      }
       if (e.type !== "keydown" || typing(e.target) || e.metaKey || e.ctrlKey) return;
       const u = getUi();
       const stop = () => {
@@ -246,12 +307,18 @@ export function MaskLayer({
       };
       const k = e.key;
       if (k === "Escape") {
+        setQueued(null);
         if (u.tool || u.peoplePicker) {
           cancelTool();
           return stop();
         }
         if (u.selComp) {
           maskActions.select(u.selMask, null);
+          return stop();
+        }
+        // Version 5: Esc again clears the selection (nothing picked in the dock).
+        if (getMaskPick() && u.scope === "mask" && u.selMask) {
+          maskActions.select(null);
           return stop();
         }
         return;
@@ -291,6 +358,13 @@ export function MaskLayer({
         const s = selected();
         if (!s.mask) return;
         if (u.tool) cancelTool();
+        // Version 5: a part only when one of several is picked (Parts list);
+        // otherwise the mask — always with Undo in the message.
+        if (getMaskPick()) {
+          if (s.comp && !maskFocused() && s.mask.components.length > 1) removePartWithUndo(s.mask.id, s.comp.id);
+          else removeMaskWithUndo(s.mask.id);
+          return stop();
+        }
         if (s.comp && !maskFocused()) {
           const rest = s.mask.components.filter((c) => c.id !== s.comp!.id);
           maskActions.deleteComp(s.mask.id, s.comp.id);
@@ -304,6 +378,36 @@ export function MaskLayer({
           maskActions.overlay({ mode: OVERLAY_MODES[(i + 1) % OVERLAY_MODES.length].id, show: true });
         } else maskActions.overlay({ show: !u.overlay.show });
         return stop();
+      }
+      // Version 5 keys (none of them taken by the app: 1–9 rate, G is Grid…).
+      if (getMaskPick() && u.scope === "mask" && !u.tool) {
+        const ms = masksOf(u.photo);
+        // ⌥1–⌥9: the mask in that place in the dock.
+        if (e.altKey && /^Digit[1-9]$/.test(e.code)) {
+          const m = ms[Number(e.code.slice(5)) - 1];
+          if (m) maskActions.select(m.id, null, "mask");
+          return stop();
+        }
+        // ⌥[ / ⌥]: the previous / next mask.
+        if (e.altKey && (e.code === "BracketLeft" || e.code === "BracketRight")) {
+          if (ms.length) {
+            const d = e.code === "BracketRight" ? 1 : -1;
+            const i = ms.findIndex((m) => m.id === u.selMask);
+            const n = i < 0 ? (d > 0 ? 0 : ms.length - 1) : (i + d + ms.length) % ms.length;
+            maskActions.select(ms[n].id, null, "mask");
+          }
+          return stop();
+        }
+        if (e.shiftKey && !e.altKey && e.code === "KeyH" && u.selMask) {
+          toggleMaskHidden(u.selMask);
+          return stop();
+        }
+        if (e.shiftKey && !e.altKey && e.code === "KeyI" && u.selMask) {
+          toggleMaskInverted(u.selMask);
+          return stop();
+        }
+        // Tab over the photo: step up what a click would take (Person → Subject → Background).
+        if (k === "Tab" && !e.altKey && cycleRef.current(e.shiftKey ? -1 : 1)) return stop();
       }
       if (k === "[" || k === "]") {
         const f = k === "]" ? 1.15 : 1 / 1.15;
@@ -352,6 +456,9 @@ export function MaskLayer({
   };
   // Moves are coalesced to one per frame (latest point wins): mouse moves come
   // faster than a mask can be re-rendered. `raw` passes every point (strokes).
+  // Where the last drag (a stroke, a box, a lasso) let go: Object Removal's
+  // Cancel / Remove Object bar appears there.
+  const [lastUp, setLastUp] = useState<P | null>(null);
   const track = (onMove: (p: P) => void, onUp?: (p: P) => void, raw = false) => {
     setDragging(true);
     let frame = 0;
@@ -372,7 +479,9 @@ export function MaskLayer({
       cancelAnimationFrame(frame);
       flush();
       setDragging(false);
-      onUp?.(toPt(ev));
+      const end = toPt(ev);
+      setLastUp(end);
+      onUp?.(end);
     };
     window.addEventListener("pointermove", mv);
     window.addEventListener("pointerup", up);
@@ -382,10 +491,117 @@ export function MaskLayer({
     e.preventDefault();
   };
 
+  // Version 5: point and click is on whenever nothing else takes the pointer.
+  const canPick = () => {
+    const u = getUi();
+    return (
+      apple && interactive && scope === "mask" && !u.tool && !brushArmed() && !objectArmed() &&
+      !u.peoplePicker && !u.landPicker && !space
+    );
+  };
+  const pickAt = (p: P): Pick => {
+    const ladder = regionsAt(p, aspect);
+    const lk = ladder.map((x) => x?.ref ?? "-").join("|");
+    // A new spot starts at the smallest thing again.
+    const t = tabPt.current;
+    const moved = !!t && Math.hypot(p[0] - t[0], p[1] - t[1]) > 0.03;
+    if (lk !== ladderKey.current || moved) {
+      ladderKey.current = lk;
+      pickLevel.current = 0;
+      tabPt.current = null;
+    }
+    const level = Math.min(pickLevel.current, ladder.length - 1);
+    const n = ladder.length > 1 ? ladder[(level + 1) % ladder.length] : undefined;
+    return {
+      item: ladder[level] ?? null,
+      // Stepped up with Tab: you want the region, not the mask that's there.
+      mask: level === 0 ? maskAt(masksOf(getUi().photo), p, aspect) : null,
+      level,
+      count: ladder.length,
+      next: n === undefined ? null : (n?.label ?? "Nothing"),
+    };
+  };
+  cycleRef.current = (dir) => {
+    const p = lastPt.current;
+    if (!p || !hover || hover.count < 2) return false;
+    pickLevel.current = (hover.level + dir + hover.count) % hover.count;
+    tabPt.current = p;
+    setHover(pickAt(p));
+    return true;
+  };
+  // Click: select the mask that's there, or make one from what's there.
+  // ⇧-click / ⌥-click: add it to / take it from the selected mask.
+  const doPick = (p: P, shift: boolean, alt: boolean) => {
+    const h = pickAt(p);
+    const photo = getUi().photo;
+    const cur = selected().mask;
+    const all = masksOf(photo);
+    const it = h.item;
+    if (cur && it && (shift || alt)) {
+      const mode = alt ? "subtract" : "add";
+      const name = maskTitle(cur, all);
+      // Already there the same way: nothing to do (no duplicate parts).
+      if (cur.components.some((c) => c.shape.t === "raster" && c.shape.ref === it.ref && c.mode === mode))
+        return dockToast(`${it.label} is already ${mode === "add" ? "in" : "taken out of"} ${name}`, undefined, true);
+      commitComponent(it.kind, { t: "raster", ref: it.ref }, { label: it.label, mode, target: cur.id });
+      dockToast(mode === "add" ? `Added ${it.label} to ${name}` : `Took ${it.label} out of ${name}`, undefined, false, {
+        label: "Undo",
+        run: () => {
+          restoreMasks(photo, all);
+          maskActions.select(cur.id, null, "mask");
+        },
+      });
+    } else if (h.mask) maskActions.select(h.mask.id, null, "mask");
+    else if (it) {
+      createAiMask(it.kind, it.ref, it.label);
+      // A click that made a mask you didn't want is one tap away from gone.
+      dockToast(`Masked ${it.label}`, undefined, false, {
+        label: "Undo",
+        run: () => {
+          restoreMasks(photo, all);
+          maskActions.select(cur?.id ?? null, null, "mask");
+        },
+      });
+    } else maskActions.select(null);
+  };
+  // The queued click, once the photo's regions are in.
+  const aiReady = !!aiMasksOf()?.length;
+  useEffect(() => {
+    if (!queued) return;
+    if (getUi().photo !== queued.photo || !canPick()) return setQueued(null);
+    if (!aiReady) return;
+    setQueued(null);
+    doPick(queued.p, queued.shift, queued.alt);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queued, aiReady, key]);
+
   const onSurfaceDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || space) return;
     stopDown(e);
     const p = toPt(e);
+    // Click: select the mask that's there, or make one from what's there.
+    // ⇧-click / ⌥-click: add it to / take it from the selected mask.
+    // Acts on release, and only if the pointer stayed put: a press that
+    // wanders off is not a click (nothing is made by accident).
+    if (canPick()) {
+      const sx = e.clientX;
+      const sy = e.clientY;
+      const up = (ev: PointerEvent) => {
+        window.removeEventListener("pointerup", up, true);
+        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 5 || !canPick()) return;
+        setHover(null);
+        // The photo is still being looked at: keep the click and do it the
+        // moment the regions are in, rather than doing nothing.
+        if (!aiMasksOf()?.length) {
+          setQueued({ p, shift: ev.shiftKey, alt: ev.altKey, photo: getUi().photo });
+          dockToast("Finding what's in this photo…", "Your click is kept: it'll be masked in a moment", true);
+          return;
+        }
+        doPick(p, ev.shiftKey, ev.altKey);
+      };
+      window.addEventListener("pointerup", up, true);
+      return;
+    }
     const tool = ui.tool;
     const W = box.w || 1;
     const H = box.h || 1;
@@ -540,6 +756,25 @@ export function MaskLayer({
   };
 
   const onSurfaceMove = (e: React.PointerEvent) => {
+    // No hover preview until the photo has a mask: a clean photo stays clean
+    // (clicking still makes the first mask).
+    if (canPick() && masksOf(getUi().photo).length > 0) {
+      const p = toPt(e);
+      const el = rootRef.current;
+      if (el) {
+        // Near the right edge the label sits on the cursor's left.
+        chipPos.current = { x: p[0] * el.offsetWidth, y: p[1] * el.offsetHeight, flip: p[0] > 0.72 };
+        if (chipRef.current) chipRef.current.style.transform = `translate(${chipPos.current.x}px, ${chipPos.current.y}px)`;
+      }
+      lastPt.current = p;
+      cancelAnimationFrame(hoverFrame.current);
+      hoverFrame.current = requestAnimationFrame(() => {
+        const h = pickAt(p);
+        setHover((o) =>
+          o && o.item?.ref === h.item?.ref && o.mask?.id === h.mask?.id && o.level === h.level && o.count === h.count ? o : h,
+        );
+      });
+    } else if (hover) setHover(null);
     const c = cursorRef.current;
     if (!c || !rootRef.current) return;
     // The layer sits inside the zoomed (maybe turned) photo: place the cursor
@@ -583,9 +818,13 @@ export function MaskLayer({
     pickPreview ||
     // Overlay = the selected mask, only while Show Overlay is on. Nothing
     // appears / disappears on hover or while dragging.
-    (ui.overlay.show && sel.mask) ||
-    // A drawn area waiting for Remove / Cancel always shows, overlay on or off.
-    (removing && sel.mask && removalPending(sel.mask) && sel.mask) ||
+    // A tool picked for a NEW mask (Brush, Object, gradients, …) starts
+    // clean: the previously selected mask's overlay goes right away.
+    (ui.overlay.show && !(ui.tool && ui.tool.target === "new") && sel.mask) ||
+    // Object Removal: the selected area always shows (the draft, or a removed
+    // area opened from its pin), overlay on or off; else the one whose pin is hovered.
+    (removing && sel.mask) ||
+    (removing && !ui.tool && layers.find((l) => l.id === ui.hoverMask)) ||
     null;
   const objArmed = interactive && objectArmed();
   const objBrush = objArmed && objectVariant() === "brush" && !space;
@@ -598,6 +837,49 @@ export function MaskLayer({
     : sel.comp?.shape.t === "brush" && sel.comp.mode === "subtract";
   const takesAway = erasing !== subtractBrush;
   const cursorPx = ui.brush.size * (box.w || 1);
+
+  // Version 5: the dock item under the pointer is spotlit on the photo.
+  const dockHoverId = useDockHover();
+  const dockMask = apple && interactive ? (masks.find((m) => m.id === dockHoverId && m.components.length) ?? null) : null;
+  // What a click would do here, shown on the photo before you click.
+  const pickOn = apple && interactive && scope === "mask" && !ui.tool && !brushOn && !objArmed && !ui.peoplePicker && !ui.landPicker && !space;
+  const selMaskObj = ui.selMask ? (masks.find((m) => m.id === ui.selMask) ?? null) : null;
+  const pick: { url: string; tint: string; title: string; hint: string } | null = (() => {
+    if (!pickOn || !hover || dockMask) return null;
+    const it = hover.item;
+    if (!it && !hover.mask && !aiMasksOf()?.length)
+      return { url: "", tint: "#ffffff", title: "Finding what's in this photo…", hint: "Clicking works in a moment" };
+    const regionUrl = (x: AiMaskItem) => maskUrl({ components: regionComponents(x), inverted: false }, aspect);
+    const tabHint = hover.next ? `  ·  Tab: ${hover.next}` : "";
+    if (selMaskObj && it && (shiftDown || altDown)) {
+      const add = !altDown;
+      return {
+        url: regionUrl(it),
+        tint: add ? "#0a84ff" : "#ff453a",
+        title: `${add ? "Add" : "Remove"} ${it.label}`,
+        hint: `${add ? "to" : "from"} ${maskTitle(selMaskObj, masks)}`,
+      };
+    }
+    if (hover.mask) {
+      const isSel = hover.mask.id === ui.selMask;
+      return {
+        url: maskUrl(hover.mask, aspect),
+        tint: "#ffffff",
+        title: maskTitle(hover.mask, masks),
+        hint: (isSel ? (it ? `⇧ Add ${it.label}  ·  ⌥ Remove` : "Selected") : "Click to select") + tabHint,
+      };
+    }
+    if (it)
+      return {
+        url: regionUrl(it),
+        tint: "#ffffff",
+        title: it.label,
+        hint: (selMaskObj ? "Click for a new mask  ·  ⇧ Add  ·  ⌥ Remove" : "Click to mask") + tabHint,
+      };
+    return null;
+  })();
+  // Spotlight: the dock's hovered mask, else what a click would take.
+  const spot = dockMask ? maskUrl(dockMask, aspect, true) : null;
 
   return (
     // Outside Masking it only paints (mask previews): it must never take the
@@ -652,6 +934,61 @@ export function MaskLayer({
         </div>
       )}
 
+      {/* Version 5: the dock's hovered mask stays lit, the rest of the photo dims. */}
+      {apple && interactive && (
+        <div
+          className="pointer-events-none absolute inset-0 bg-black transition-opacity duration-200"
+          style={{ opacity: spot ? 0.6 : 0, ...(spot ? maskImageStyle(spot) : {}) }}
+        />
+      )}
+
+      {/* Version 5: what a click would take, softly lit, and its name at the pointer. */}
+      {/* Version 5: the mask you just picked flashes on the photo (overlay off),
+          so it's always clear where it is. */}
+      {apple && interactive && flash && selMaskObj && selMaskObj.components.length > 0 && (
+        <div
+          key={flash}
+          className="pointer-events-none absolute inset-0"
+          style={{ background: ui.overlay.color, animation: "as-mask-flash 1100ms ease-out forwards", ...maskImageStyle(maskUrl(selMaskObj, aspect)) }}
+        />
+      )}
+      {apple && interactive && <style>{`@keyframes as-mask-flash{0%{opacity:0}18%{opacity:.55}100%{opacity:0}}`}</style>}
+
+      {/* A click waiting for the photo's analysis: a spinner where it was made. */}
+      {apple && interactive && queued && queued.photo === key && (
+        <div
+          aria-label="Masking here when the photo is ready"
+          className="pointer-events-none absolute z-10 -ml-3 -mt-3 h-6 w-6 animate-spin rounded-full border-2 border-white/30 border-t-white shadow-[0_0_0_1px_rgba(0,0,0,0.4)]"
+          style={{ left: `${queued.p[0] * 100}%`, top: `${queued.p[1] * 100}%`, ...unscale() }}
+        />
+      )}
+
+      {pick && (
+        <>
+          {pick.url && <div
+            className="pointer-events-none absolute inset-0 transition-opacity duration-150"
+            style={{ background: pick.tint, opacity: pick.tint === "#ffffff" ? 0.3 : 0.42, ...maskImageStyle(pick.url) }}
+          />}
+          <div
+            ref={chipRef}
+            className="pointer-events-none absolute left-0 top-0"
+            style={{ zIndex: 6, transform: `translate(${chipPos.current.x}px, ${chipPos.current.y}px)` }}
+          >
+            <div
+              style={{
+                transform: `scale(${1 / k}) translate(${chipPos.current.flip ? "calc(-100% - 14px)" : "14px"}, 18px)`,
+                transformOrigin: "0 0",
+              }}
+            >
+              <div className="whitespace-nowrap rounded-[10px] border border-white/15 bg-[#1c1c1e]/75 px-2.5 py-1.5 leading-tight text-white shadow-2xl shadow-black/40 backdrop-blur-xl">
+                <div className="text-[12px] font-semibold tracking-[-0.01em]">{pick.title}</div>
+                <div className="text-[11px] text-white/55">{pick.hint}</div>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
       {interactive && (
         <>
           {/* Pointer surface */}
@@ -664,11 +1001,15 @@ export function MaskLayer({
             data-loupe-ui={brushOn || ui.tool || objArmed ? "brush" : undefined}
             style={{
               pointerEvents: space ? "none" : "auto",
-              cursor: brushOn ? "none" : ui.tool || objArmed ? "crosshair" : "default",
+              cursor: brushOn ? "none" : ui.tool || objArmed ? "crosshair" : pick ? "pointer" : "default",
             }}
             onPointerDown={onSurfaceDown}
             onPointerMove={onSurfaceMove}
-            onPointerLeave={() => cursorRef.current && (cursorRef.current.style.opacity = "0")}
+            onPointerLeave={() => {
+              if (cursorRef.current) cursorRef.current.style.opacity = "0";
+              cancelAnimationFrame(hoverFrame.current);
+              setHover(null);
+            }}
             onContextMenu={(e) => {
               if (ui.tool) e.preventDefault();
             }}
@@ -743,13 +1084,34 @@ export function MaskLayer({
             )
           )}
 
-          {/* Pins */}
+          {/* Object Removal: a dot on each removed area (hover: name · click to
+              edit), and the selected one's Add / Subtract / ✓ / delete bar. */}
+          {removing && ui.pins && !ui.tool && !dragging && <RemovalPins photo={key} onPointerDown={stopDown} />}
+          {removing && (
+            <RemovalEditBar
+              photo={key}
+              hidden={dragging}
+              onPointerDown={stopDown}
+              onPointerMove={(e) => {
+                e.stopPropagation();
+                if (cursorRef.current) cursorRef.current.style.opacity = "0";
+              }}
+            />
+          )}
+
+          {/* Pins — hidden while dragging (a gradient's handles, a stroke, …)
+              so they don't sit on top of what you're working on. */}
           {ui.pins &&
+            !removing &&
             !ui.tool &&
+            !dragging &&
             layers.map((m) => {
               const pin = pinOf(m);
               if (!pin) return null;
               const active = m.id === ui.selMask;
+              // Version 5: the photo stays clean — only the mask you picked
+              // shows its dot / handles (click the photo to pick another).
+              if (apple && !removing && !active) return null;
               const first = m.components[0];
               // No layers: the selected mask shows a pin on EVERY gradient in it,
               // so each stays editable (click → its handles) without a parts list.
@@ -848,8 +1210,8 @@ export function MaskLayer({
             </div>
           )}
 
-          {/* Tool hint */}
-          {(ui.tool && TOOL_HINT[ui.tool.kind]) || brushOn ? (
+          {/* Tool hint (Version 5 shows it in its dock) */}
+          {!(dock && !removing) && ((ui.tool && TOOL_HINT[ui.tool.kind]) || brushOn) ? (
             <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/75 px-3 py-1 text-[11px] text-white/90" style={{ zIndex: 5 }}>
               {objBrush
                 ? TOOL_HINT.objectBrush
@@ -886,6 +1248,7 @@ export function MaskLayer({
             <RemovalActionBar
               photo={key}
               k={k}
+              at={lastUp}
               onPointerDown={stopDown}
               onPointerMove={(e) => {
                 e.stopPropagation();
@@ -1006,6 +1369,8 @@ export function useMaskBrush(docked = false): ToolbarBrush {
   // The tool in hand wins; otherwise the one last picked in the pill.
   const current: BarTool = objArmed ? (ui.objectMode === "brush" ? "objBrush" : "objBox") : armed ? "brush" : picked;
   const isObj = current !== "brush";
+  // An existing Object part being tuned: the sliders show (and change) its own values.
+  const objPartHand = isObj ? objectPartInHand() : null;
   // Where a tool picked here goes: the tool in hand's mask, else the selected one.
   const target = ui.tool ? ui.tool.target : (ui.selMask ?? "new");
   // Size: the photo-width fraction shown on the proto's 1–200 scale.
@@ -1059,8 +1424,8 @@ export function useMaskBrush(docked = false): ToolbarBrush {
           ...(current === "objBrush"
             ? [{ label: "Brush Size", value: size, min: 1, max: 200, initial: 50, onChange: (n: number) => maskActions.brush({ size: Math.max(0.004, Math.min(0.4, n * 0.002)) }) }]
             : []),
-          { label: "Feather", value: ui.objectOpts.feather, min: 0, max: 100, initial: 0, onChange: (v: number) => maskActions.objectOpts({ feather: v }) },
-          { label: "Edge", value: ui.objectOpts.edge, min: -100, max: 100, initial: 0, centered: true, onChange: (v: number) => maskActions.objectOpts({ edge: v }) },
+          { label: "Feather", value: objPartHand?.feather ?? ui.objectOpts.feather, min: 0, max: 100, initial: 0, onChange: (v: number) => maskActions.objectOpts({ feather: v }) },
+          { label: "Edge", value: objPartHand?.edge ?? ui.objectOpts.edge, min: -100, max: 100, initial: 0, centered: true, onChange: (v: number) => maskActions.objectOpts({ edge: v }) },
         ]
       : undefined,
     // Docked (side panel): only the tool in hand's own controls, no tool picks.

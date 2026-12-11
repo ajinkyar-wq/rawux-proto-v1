@@ -1,15 +1,27 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { Eye, EyeSlash, X } from "@phosphor-icons/react";
+import {
+  edge,
+  radius,
+  spacing,
+  stroke,
+  surface,
+  textStyle,
+  type as typeColor,
+} from "@/features/import/ui-kit";
 import { IconTooltip } from "../IconTooltip";
-import { SliderHistoryContext } from "../history/album-history";
-import { SliderRow } from "./slider-primitives";
-import { Section } from "./EditPanel";
 import {
   deleteRemoval,
   maskActions,
   maskUrl,
   useMaskStore,
-  type Component,
   type Layer,
   type MaskLike,
   type Mode,
@@ -93,6 +105,86 @@ export function RemovalMenu({
         ),
       )}
     </div>
+  );
+}
+
+/* --------------------------------------------------- manual patch tiles */
+
+/**
+ * A Manual Patch tool: Masking's tool tile (54px box, 4px corners, 20px icon,
+ * 12px label, in a 4-column grid), regular-weight icon. Lit while the tool is
+ * in hand.
+ */
+export function RemovalToolTile({
+  icon: Icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: ComponentType<{ size?: number; weight?: "light" | "regular" | "fill"; color?: string }>;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className="group flex min-w-0 flex-col items-center gap-1.5"
+    >
+      <span
+        className={`relative flex h-[54px] w-full items-center justify-center overflow-hidden rounded-[4px] border transition-colors ${
+          active
+            ? "border-white/40 bg-white/[0.12] text-white"
+            : "border-transparent bg-white/[0.06] text-neutral-400 group-hover:bg-white/[0.1] group-hover:text-white"
+        }`}
+      >
+        <Icon size={20} weight="regular" />
+      </span>
+      <span
+        className={`w-full truncate text-center text-[12px] ${active ? "text-white" : "text-neutral-300 group-hover:text-white"}`}
+      >
+        {label}
+      </span>
+    </button>
+  );
+}
+
+/* ------------------------------------------------- distraction type chip */
+
+/**
+ * One of the types Smart Object Removal looks for, in its opening state: an
+ * icon and the name. It reads the list out — nothing to pick here, so unlike
+ * the ui-kit's Pill it isn't a button (what gets removed is chosen after the
+ * scan, by the checkboxes).
+ */
+export function DistractionChip({
+  icon: Icon,
+  label,
+}: {
+  icon: ComponentType<{ size?: number; weight?: "light" | "regular" }>;
+  label: string;
+}) {
+  return (
+    <span
+      className="inline-flex items-center"
+      style={{
+        gap: spacing[6],
+        height: 28,
+        boxSizing: "border-box",
+        padding: `0 ${spacing[10]}`,
+        borderRadius: radius.sm,
+        border: `${stroke[0]} solid ${edge.subtle}`,
+        background: surface.elevated,
+        color: typeColor.muted,
+      }}
+    >
+      <Icon size={14} weight="regular" />
+      <span style={{ ...textStyle("body-13"), color: typeColor.secondary, whiteSpace: "nowrap" }}>
+        {label}
+      </span>
+    </span>
   );
 }
 
@@ -262,26 +354,5 @@ function AddButton({ mode, items }: { mode: Mode; items: RemovalMenuItem[] }) {
       </button>
       {at && <RemovalMenu at={at} anchorTop={at.top} onClose={() => setAt(null)} items={items} />}
     </>
-  );
-}
-
-/* ------------------------------------------------------------ tool options */
-
-/** A selected object in a removal: tune its Feather / Edge after it's made. */
-export function RemovalObjectEdgeOptions({ comp, layerId }: { comp: Component; layerId: string }) {
-  const upd = (patch: Partial<Component>) => maskActions.updateComp(layerId, comp.id, (c) => ({ ...c, ...patch }));
-  return (
-    <SliderHistoryContext.Provider value={null}>
-      <Section title={comp.label}>
-        <SliderRow
-          key={`feather-${comp.id}`}
-          label="Feather"
-          signed={false}
-          initial={comp.feather ?? 0}
-          onChange={(v) => upd({ feather: v })}
-        />
-        <SliderRow key={`edge-${comp.id}`} label="Edge" initial={comp.edge ?? 0} onChange={(v) => upd({ edge: v })} />
-      </Section>
-    </SliderHistoryContext.Provider>
   );
 }

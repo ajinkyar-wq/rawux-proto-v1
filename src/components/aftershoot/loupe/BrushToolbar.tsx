@@ -71,7 +71,9 @@ import { GradientSlider, ResetLabel } from "./slider-primitives";
 
 // One controlled row in the brush settings: label · slider · readout. Same
 // slider look as the edit panels, but the value lives in the brush state.
-function BrushSliderRow({
+/** One labelled slider with its readout. Also used by Object Removal's panel,
+ *  so a brush setting looks and resets the same in both places. */
+export function BrushSliderRow({
   label,
   value,
   min,
@@ -79,6 +81,7 @@ function BrushSliderRow({
   initial,
   onChange,
   centered = false,
+  labelWidth = 72,
 }: {
   label: string;
   value: number;
@@ -87,6 +90,8 @@ function BrushSliderRow({
   initial: number;
   onChange: (v: number) => void;
   centered?: boolean;
+  /** Narrower in the panel, where the label is one short word. */
+  labelWidth?: number;
 }) {
   const [focused, setFocused] = useState(false);
   const toPos = (v: number) => ((v - min) / (max - min)) * 100;
@@ -102,7 +107,7 @@ function BrushSliderRow({
         label={label}
         canReset={focused && value !== initial}
         onReset={reset}
-        width={72}
+        width={labelWidth}
         textClassName={focused ? "text-[#e2e2e2]" : "text-[#777]"}
       />
       <div className="flex-1">

@@ -34,9 +34,12 @@ export function AppBar({
   albumName = "Album Name",
   onAdd,
   onOpenSettings,
+  showTabs = true,
 }: {
   tab: AppTab;
   onChangeTab: (tab: AppTab) => void;
+  // Tethered albums are always in Edit & Retouch, so the switcher is hidden.
+  showTabs?: boolean;
   // Home returns to the Home screen.
   onHome?: () => void;
   albumName?: string;
@@ -73,19 +76,21 @@ export function AppBar({
       </div>
 
       {/* CULL / EDIT & RETOUCH feature switcher */}
-      <div className="flex items-center rounded bg-[#111] p-0.5">
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            onClick={() => onChangeTab(t.key)}
-            className={`flex min-w-20 items-center justify-center whitespace-nowrap rounded px-3 py-1.5 text-[11px] font-semibold uppercase leading-3 tracking-[0.5px] ${
-              tab === t.key ? "bg-[#303030] text-[#e2e2e2]" : "text-[#777] hover:text-[#ababab]"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      {showTabs && (
+        <div className="flex items-center rounded bg-[#111] p-0.5">
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              onClick={() => onChangeTab(t.key)}
+              className={`flex min-w-20 items-center justify-center whitespace-nowrap rounded px-3 py-1.5 text-[11px] font-semibold uppercase leading-3 tracking-[0.5px] ${
+                tab === t.key ? "bg-[#303030] text-[#e2e2e2]" : "text-[#777] hover:text-[#ababab]"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Right controls */}
       <div className="flex w-[400px] shrink-0 items-center justify-end gap-2">

@@ -1,4 +1,5 @@
 import { imageOf } from "./duplicates";
+import { getTetherShots } from "./tether-shots";
 
 // Shared cull dataset — the single source of truth that BOTH the FilterBar
 // (star + color filters) and the side-panel Cull Filters filter against, and
@@ -111,6 +112,8 @@ const thumbOf = (set: number, url: string) => (SET_DIRS[set] ? THUMBS.get(`${SET
 let active = SAMPLE_SETS[0];
 let activeSet = 0;
 let SAMPLE_URLS = active.urls;
+// A tethered album's photo shows the sample its capture stands in for.
+const sampleOfImage = (image: number) => getTetherShots()?.[image]?.sample ?? image;
 const sampleIndex = (id: number) => ((id % SAMPLE_URLS.length) + SAMPLE_URLS.length) % SAMPLE_URLS.length;
 
 /** Switches every photo in the app to an album's sample set (call before the album renders). */
@@ -131,7 +134,8 @@ export function registerSampleSet(urls: string[], portrait: number[] = []): numb
 export const sampleSetCover = (i: number) => (SAMPLE_SETS[i] ?? SAMPLE_SETS[0]).urls[0];
 
 /** Native width:height of an image's photo (3:2 landscape or 2:3 portrait). */
-export const photoAspect = (id: number) => (active.portrait.has(sampleIndex(imageOf(id))) ? 2 / 3 : 3 / 2);
+export const photoAspect = (id: number) =>
+  active.portrait.has(sampleIndex(sampleOfImage(imageOf(id)))) ? 2 / 3 : 3 / 2;
 
 /** Number of distinct sample photos. */
 export let SAMPLE_COUNT = SAMPLE_URLS.length;
@@ -142,6 +146,6 @@ export const sampleUrl = (n: number) => SAMPLE_URLS[((n % SAMPLE_URLS.length) + 
 // picks the small thumbnail copy (≤ 480) or the full photo.
 // Thumbnail sizes (≤ 480) get the small copy when there is one.
 export const photoUrl = (id: number, width = 1200) => {
-  const url = sampleUrl(imageOf(id));
+  const url = sampleUrl(sampleOfImage(imageOf(id)));
   return (width <= 480 && thumbOf(activeSet, url)) || url;
 };

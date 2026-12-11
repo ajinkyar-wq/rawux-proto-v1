@@ -4,14 +4,15 @@ import {
   ArrowClockwise,
   ArrowCounterClockwise,
   CaretRight,
-  ClipboardText,
   Clock,
   Copy,
+  CornersOut,
   Crosshair,
   Flag,
   FolderSimple,
   ImageSquare,
   Monitor,
+  StarFour,
   SquareSplitHorizontal,
   Star,
   Trash,
@@ -37,6 +38,8 @@ export type PhotoMenuApi = {
   /** Multi-selection in Grid; other surfaces act on the one photo clicked. */
   selection: Set<number>;
   flagged: Set<number>;
+  /** Culling: photos added to Highlights. */
+  highlighted: Set<number>;
   busy: boolean;
   surveyAvailable: boolean;
   canPaste: boolean;
@@ -46,6 +49,9 @@ export type PhotoMenuApi = {
   /** Current rating 0..5 (stars and colour are the same value; 0 = none). */
   ratingOf: (id: number) => number;
   toggleFlag: (ids: number[]) => void;
+  toggleHighlight: (ids: number[]) => void;
+  clone: (ids: number[]) => void;
+  openFullscreen: (id: number) => void;
   openLoupe: (id: number) => void;
   openSurvey: (id: number) => void;
   rotate: (ids: number[], dir: "left" | "right") => void;
@@ -82,7 +88,25 @@ const CELL =
   "flex cursor-default select-none items-center gap-1.5 rounded px-2 py-2 text-[12px] font-medium leading-4 text-[#ababab] outline-none data-[highlighted]:bg-[rgba(226,226,226,0.1)] data-[highlighted]:text-[#e2e2e2] data-[state=open]:bg-[rgba(226,226,226,0.1)] data-[state=open]:text-[#e2e2e2] data-[disabled]:pointer-events-none data-[disabled]:text-[#5a5a5a]";
 const PANEL =
   "z-[200] flex flex-col gap-0.5 rounded-lg border border-[#474747] bg-[#242424] p-1 font-[Geist,-apple-system,BlinkMacSystemFont,'Segoe_UI',sans-serif] shadow-2xl";
-const ICON = 16;
+// RawUX menu (Figma "Context Menu - RawUX": Cull grid node 1:287, Edit grid
+// node 1:370): 240px wide, 12px icons, keyboard badges on the right.
+const ICON = 12;
+
+// Keyboard badge (Figma "Trailing Icon" key): 16px, 0.5px #303030 edge.
+function Keys({ keys }: { keys: string[] }) {
+  return (
+    <span className="ml-auto flex shrink-0 gap-0.5">
+      {keys.map((k) => (
+        <kbd
+          key={k}
+          className="flex size-4 items-center justify-center rounded-[2px] border-[0.5px] border-[#303030] bg-[#242424] font-[inherit] text-[11px] font-normal leading-none text-[#e2e2e2]"
+        >
+          {k}
+        </kbd>
+      ))}
+    </span>
+  );
+}
 
 function Divider() {
   return <CM.Separator className="h-px shrink-0 bg-[#474747]" />;
@@ -93,11 +117,14 @@ function Item({
   label,
   onSelect,
   disabled,
+  keys,
 }: {
   icon: ReactNode;
   label: string;
   onSelect: () => void;
   disabled?: boolean;
+  /** Keyboard shortcut shown as badges on the right. */
+  keys?: string[];
 }) {
   return (
     <CM.Item disabled={disabled} onSelect={onSelect} className={CELL}>
@@ -105,6 +132,7 @@ function Item({
         <span className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
       )}
       <span className="flex-1 truncate">{label}</span>
+      {keys && <Keys keys={keys} />}
     </CM.Item>
   );
 }
@@ -171,6 +199,7 @@ export function PhotoContextMenu({
   const noun = `${ids.length} photos`;
   const cull = api.tab === "Culling";
   const allFlagged = ids.every((i) => api.flagged.has(i));
+  const allHighlighted = ids.every((i) => api.highlighted.has(i));
   // The photo(s) the menu acts on: one rating shared by all → that star and
   // colour show as active; mixed ratings → nothing is active.
   const firstRating = api.ratingOf(ids[0]);
@@ -182,52 +211,40 @@ export function PhotoContextMenu({
         {children}
       </CM.Trigger>
       <CM.Portal>
-        <CM.Content className={`${PANEL} w-[218px]`} alignOffset={4} collisionPadding={8}>
-          {/* Export (Editing and Retouching only) */}
-          {!cull && (
-            <>
-              <SubItem
-                icon={<UploadSimple size={ICON} />}
-                label={multi ? `Export ${noun}` : "Export Photo"}
-              >
-                <Item
-                  icon={<FolderSimple size={ICON} weight="fill" />}
-                  label="Export to Folder…"
-                  onSelect={() => api.exportTo(ids, "Folder")}
-                />
-                <Divider />
-                <SectionTitle>Export to</SectionTitle>
-                <Item
-                  icon={null}
-                  label="Lightroom Classic"
-                  onSelect={() => api.exportTo(ids, "Lightroom Classic")}
-                />
-                <Item
-                  icon={null}
-                  label="Photoshop"
-                  onSelect={() => api.exportTo(ids, "Photoshop")}
-                />
-                <SubItem label="Other Apps">
-                  <Item
-                    icon={null}
-                    label="Lightroom"
-                    onSelect={() => api.exportTo(ids, "Lightroom")}
-                  />
-                  <Item
-                    icon={null}
-                    label="Capture One"
-                    onSelect={() => api.exportTo(ids, "Capture One")}
-                  />
-                  <Item
-                    icon={null}
-                    label="Adobe Bridge"
-                    onSelect={() => api.exportTo(ids, "Adobe Bridge")}
-                  />
-                </SubItem>
-              </SubItem>
-              <Divider />
-            </>
-          )}
+        <CM.Content className={`${PANEL} w-[240px]`} alignOffset={4} collisionPadding={8}>
+          {/* Export */}
+          <SubItem
+            icon={<UploadSimple size={ICON} />}
+            label={multi ? `Export ${noun}` : "Export Image"}
+          >
+            <Item
+              icon={<FolderSimple size={ICON} weight="fill" />}
+              label="Export to Folder…"
+              onSelect={() => api.exportTo(ids, "Folder")}
+            />
+            <Divider />
+            <SectionTitle>Export to</SectionTitle>
+            <Item
+              icon={null}
+              label="Lightroom Classic"
+              onSelect={() => api.exportTo(ids, "Lightroom Classic")}
+            />
+            <Item icon={null} label="Photoshop" onSelect={() => api.exportTo(ids, "Photoshop")} />
+            <SubItem label="Other Apps">
+              <Item icon={null} label="Lightroom" onSelect={() => api.exportTo(ids, "Lightroom")} />
+              <Item
+                icon={null}
+                label="Capture One"
+                onSelect={() => api.exportTo(ids, "Capture One")}
+              />
+              <Item
+                icon={null}
+                label="Adobe Bridge"
+                onSelect={() => api.exportTo(ids, "Adobe Bridge")}
+              />
+            </SubItem>
+          </SubItem>
+          <Divider />
 
           {/* Rate & label */}
           <SubItem strip icon={<Star size={ICON} weight="fill" />} label="Change Stars">
@@ -251,9 +268,7 @@ export function PhotoContextMenu({
           </SubItem>
           <SubItem
             strip
-            icon={
-              <span className="size-3.5 rounded-full" style={{ background: COLOR_HEX.green }} />
-            }
+            icon={<span className="size-3 rounded-full" style={{ background: COLOR_HEX.green }} />}
             label="Change Colors"
           >
             {/* Figma node 14:2092: 20px tags, 1px apart, 12px dot; hover rings it. */}
@@ -278,16 +293,24 @@ export function PhotoContextMenu({
           </SubItem>
           <Item
             icon={<Flag size={ICON} />}
-            label={allFlagged ? "Unflag the image" : "Flag the image"}
+            label={allFlagged ? "Unflag Image" : "Flag Image"}
+            keys={["D"]}
             onSelect={() => api.toggleFlag(ids)}
+          />
+          <Item
+            icon={<StarFour size={ICON} />}
+            label={allHighlighted ? "Remove from Highlights" : "Add to Highlights"}
+            keys={["Y"]}
+            onSelect={() => api.toggleHighlight(ids)}
           />
 
           {/* View */}
-          {(surface !== "loupe" || (cull && api.view !== "survey")) && <Divider />}
+          <Divider />
           {surface !== "loupe" && (
             <Item
               icon={<Monitor size={ICON} />}
-              label="Open in Loupe view"
+              label="Open in Loupe View"
+              keys={["L"]}
               onSelect={() => api.openLoupe(id)}
             />
           )}
@@ -296,41 +319,31 @@ export function PhotoContextMenu({
               icon={<SquareSplitHorizontal size={ICON} />}
               label="Open in Survey Mode"
               disabled={!api.surveyAvailable}
+              keys={["N"]}
               onSelect={() => api.openSurvey(id)}
             />
           )}
+          <Item
+            icon={<CornersOut size={ICON} />}
+            label="Open in Fullscreen"
+            keys={["F"]}
+            onSelect={() => api.openFullscreen(id)}
+          />
 
           {/* Transform */}
           <Divider />
           <Item
             icon={<ArrowCounterClockwise size={ICON} />}
             label={multi ? `Rotate ${noun} left` : "Rotate Image Left"}
+            keys={["⌘", "["]}
             onSelect={() => api.rotate(ids, "left")}
           />
           <Item
             icon={<ArrowClockwise size={ICON} />}
             label={multi ? `Rotate ${noun} right` : "Rotate Image Right"}
+            keys={["⌘", "]"]}
             onSelect={() => api.rotate(ids, "right")}
           />
-
-          {/* Edit settings (Editing and Retouching only) */}
-          {!cull && (
-            <>
-              <Divider />
-              <Item
-                icon={<Copy size={ICON} />}
-                label="Copy Edit Settings"
-                disabled={multi}
-                onSelect={() => api.copyEdits(id)}
-              />
-              <Item
-                icon={<ClipboardText size={ICON} />}
-                label={multi ? `Paste Edit Settings to ${noun}` : "Paste Edit Settings"}
-                disabled={!api.canPaste}
-                onSelect={() => api.pasteEdits(ids)}
-              />
-            </>
-          )}
 
           {/* File & export */}
           <Divider />
@@ -355,16 +368,25 @@ export function PhotoContextMenu({
           <Divider />
           <Item
             icon={<WarningCircle size={ICON} />}
-            label="Report AI issues"
+            label="Report AI Issues"
             onSelect={() => api.reportIssue(id)}
           />
 
-          {/* Delete */}
+          {/* Clone (Editing / Retouching) & Delete */}
           <Divider />
+          {!cull && (
+            <Item
+              icon={<Copy size={ICON} />}
+              label={multi ? `Clone ${noun}` : "Clone Image"}
+              keys={["⌘", "'"]}
+              onSelect={() => api.clone(ids)}
+            />
+          )}
           <Item
             icon={<Trash size={ICON} />}
-            label={multi ? `Delete ${noun}` : "Delete Photo"}
+            label={multi ? `Delete ${noun}` : "Delete Image"}
             disabled={api.busy}
+            keys={["⌫"]}
             onSelect={() => api.remove(ids)}
           />
         </CM.Content>

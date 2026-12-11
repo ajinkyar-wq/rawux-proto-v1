@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { buildMockAlbums } from '../data/mockAlbums'
-import { setSampleSet } from '@/components/aftershoot/cull-data'
+import { SAMPLE_COUNT, setSampleSet } from '@/components/aftershoot/cull-data'
+import { setTetherShots, type TetherShot } from '@/components/aftershoot/tether-shots'
 import type { Album } from '../types'
 
 // The Home and import screens come from aftershoot-web-prototype, where this store also ran that
@@ -36,6 +37,22 @@ interface CullState {
 	tetheredAlbumNames: Set<string>
 	/** Whether the open album is a tethered one (shows the Tethering tool). */
 	isAlbumTethered: boolean
+	/** The tethered-shoot setup dialog; shown the first time tethering starts in a session. */
+	isTetherSetupOpen: boolean
+	hasSeenTetherSetup: boolean
+	closeTetherSetup: () => void
+	/** Each tethered album's captured photos, by album name. */
+	tetherShots: Record<string, TetherShot[]>
+	/** Tethering panel → Camera → Import: which files a capture brings in. */
+	tetherImport: { raw: boolean; jpeg: boolean }
+	setTetherImport: (v: Partial<{ raw: boolean; jpeg: boolean }>) => void
+	/** Tethering panel → Auto Advance to Next: jump to each new capture. */
+	tetherAutoAdvance: boolean
+	setTetherAutoAdvance: (v: boolean) => void
+	/** The latest capture (index of its first photo); `at` changes every time. */
+	lastCapture: { index: number; at: number } | null
+	/** Capture (floating button): one photo, or a CR3 + JPG pair with both imports on. */
+	captureTether: () => void
 
 	setAlbumName: (name: string) => void
 	setActiveSection: (section: AppSection) => void
@@ -55,6 +72,7 @@ interface CullState {
 
 export type ToastAction = { label: string; onClick: () => void }
 
+const EMPTY_SHOTS: TetherShot[] = []
 const TOAST_DURATION_MS = 2600
 /** A toast with a button stays a little longer, so there's time to press it. */
 const ACTION_TOAST_DURATION_MS = 5000
@@ -74,17 +92,46 @@ export const useCullStore = create<CullState>((set) => ({
 	albumSession: 0,
 	tetheredAlbumNames: new Set(),
 	isAlbumTethered: false,
+	isTetherSetupOpen: false,
+	hasSeenTetherSetup: false,
+	closeTetherSetup: () => set({ isTetherSetupOpen: false }),
+	tetherShots: {},
+	tetherImport: { raw: true, jpeg: true },
+	setTetherImport: (v) => set((s) => ({ tetherImport: { ...s.tetherImport, ...v } })),
+	tetherAutoAdvance: true,
+	setTetherAutoAdvance: (v) => set({ tetherAutoAdvance: v }),
+	lastCapture: null,
+	captureTether: () =>
+		set((s) => {
+			if (!s.isAlbumTethered) return {}
+			const shots = s.tetherShots[s.albumName] ?? []
+			const n = (shots.at(-1)?.n ?? 0) + 1
+			const sample = (n - 1) % SAMPLE_COUNT
+			const { raw, jpeg } = s.tetherImport
+			const exts: TetherShot['ext'][] = raw && jpeg ? ['CR3', 'JPG'] : jpeg ? ['JPG'] : ['CR3']
+			const next = [...shots, ...exts.map((ext) => ({ n, sample, ext }))]
+			return {
+				tetherShots: { ...s.tetherShots, [s.albumName]: next },
+				lastCapture: { index: shots.length, at: Date.now() },
+			}
+		}),
 
 	setAlbumName: (name) => set({ albumName: name }),
 	setActiveSection: (section) => set({ activeSection: section }),
 	openAlbum: (name, section) => set((s) => {
 		setSampleSet(s.albums.find((a) => a.name === name)?.sampleSet ?? 0)
-		return { screen: 'album', albumName: name, activeSection: section, isAlbumNew: s.newAlbumNames.has(name), isAlbumTethered: s.tetheredAlbumNames.has(name), albumSession: s.albumSession + 1 }
+		// A tethered album is always in Edit & Retouch, however it is opened.
+		const isAlbumTethered = s.tetheredAlbumNames.has(name)
+		return { screen: 'album', albumName: name, activeSection: isAlbumTethered && section === 'cull' ? 'edit' : section, isAlbumNew: s.newAlbumNames.has(name), isAlbumTethered, albumSession: s.albumSession + 1 }
 	}),
 	startTethered: (name) => {
 		const s = useCullStore.getState()
 		if (!s.albums.some((a) => a.name === name)) s.addAlbum({ id: `album-${Date.now()}`, name, photoCount: 1, coverUrl: null, action: 'edit' })
-		set((st) => ({ tetheredAlbumNames: new Set([...st.tetheredAlbumNames, name]) }))
+		set((st) => ({
+			tetheredAlbumNames: new Set([...st.tetheredAlbumNames, name]),
+			// First tethered shoot this session: set it up before shooting.
+			...(st.hasSeenTetherSetup ? {} : { isTetherSetupOpen: true, hasSeenTetherSetup: true }),
+		}))
 		useCullStore.getState().openAlbum(name, 'edit')
 	},
 	openOneClick: (genre = null) => set({ oneClick: { isOpen: true, genre } }),
@@ -113,3 +160,10 @@ export const useCullStore = create<CullState>((set) => ({
 		)
 	},
 }))
+
+// Photo lookups (photoUrl, photoName, album size) read the open tethered
+// album's captures outside React; keep them in step before anything renders.
+useCullStore.subscribe((s) =>
+	setTetherShots(s.screen === 'album' && s.isAlbumTethered ? (s.tetherShots[s.albumName] ?? EMPTY_SHOTS) : null),
+)
+

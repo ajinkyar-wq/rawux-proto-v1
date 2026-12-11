@@ -20,6 +20,13 @@ export const REMOVAL_TOOLS: {
   { id: "lasso", label: "Lasso", icon: Lasso, kind: "lasso" },
 ];
 
+/**
+ * The tools the Manual Patch row offers as tiles. Object Brush isn't one of
+ * them: it's going under Brush. It stays in REMOVAL_TOOLS, so the toolbar and
+ * the Add / Subtract menus still reach it until that lands.
+ */
+export const PANEL_TOOLS = REMOVAL_TOOLS.filter((t) => t.id !== "objBrush");
+
 export const removalTool = (id: RemovalToolId) => REMOVAL_TOOLS.find((t) => t.id === id)!;
 
 /** The tool in hand (an object tool by its Box / Brush variant), or null. */
