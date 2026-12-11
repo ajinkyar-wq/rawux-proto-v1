@@ -36,6 +36,7 @@ import {
 import {
   Button as KitButton,
   Checkbox as KitCheckbox,
+  MenuItem as KitMenuItem,
   Divider as KitDivider,
   DropdownSelector,
   IconButton as KitIconButton,
@@ -875,10 +876,10 @@ function AdjustingArea({ children }: { children: ReactNode }) {
 /* ------------------------------------------------- tiles (create a mask) */
 
 const MANUAL_TILES: { kind: ToolKind; label: string; icon: ReactNode }[] = [
-  { kind: "brush", label: "Brush", icon: <PaintBrush size={20} weight="light" /> },
-  { kind: "object", label: "Object", icon: <Cube size={20} weight="light" /> },
-  { kind: "linear", label: "Linear", icon: <Gradient size={20} weight="light" /> },
-  { kind: "radial", label: "Radial", icon: <CircleHalf size={20} weight="light" /> },
+  { kind: "brush", label: "Brush", icon: <PaintBrush size={16} weight="light" /> },
+  { kind: "object", label: "Object", icon: <Cube size={16} weight="light" /> },
+  { kind: "linear", label: "Linear", icon: <Gradient size={16} weight="light" /> },
+  { kind: "radial", label: "Radial", icon: <CircleHalf size={16} weight="light" /> },
 ];
 
 const tileBox =
@@ -985,59 +986,44 @@ function MaskTiles({ onPicked }: { onPicked: () => void }) {
     void startTool(kind, "add", "new");
     onPicked();
   };
-  // Subject (Subject, Sky, Background) first, then Tools — with one Landscape
-  // tile that opens the landscape picker, as People does — and People last.
+  // Like Lightroom: the three AI tiles on top, then every other way to make a
+  // mask as a plain list (Landscape first), then People.
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
-          {/* Subject, Sky, Background — Sky always has a card (loading, or
-              greyed out when the photo has none) so it's clear it exists. */}
-          {pending.subject ? <LoadingTile label="Subject" /> : subject.filter((m) => m.kind === "subject").map((m) => <AiTile key={m.ref} m={m} />)}
-          {subject.find((m) => m.kind === "sky") ? (
-            <AiTile m={subject.find((m) => m.kind === "sky")!} />
-          ) : pending.land ? (
-            <LoadingTile label="Sky" />
-          ) : (
-            <NoSkyTile />
-          )}
-          {pending.subject ? <LoadingTile label="Background" /> : subject.filter((m) => m.kind !== "subject" && m.kind !== "sky").map((m) => <AiTile key={m.ref} m={m} />)}
-        </div>
+      <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
+        {/* Subject, Sky, Background — Sky always has a card (loading, or
+            greyed out when the photo has none) so it's clear it exists. */}
+        {pending.subject ? <LoadingTile label="Subject" /> : subject.filter((m) => m.kind === "subject").map((m) => <AiTile key={m.ref} m={m} />)}
+        {subject.find((m) => m.kind === "sky") ? (
+          <AiTile m={subject.find((m) => m.kind === "sky")!} />
+        ) : pending.land ? (
+          <LoadingTile label="Sky" />
+        ) : (
+          <NoSkyTile />
+        )}
+        {pending.subject ? <LoadingTile label="Background" /> : subject.filter((m) => m.kind !== "subject" && m.kind !== "sky").map((m) => <AiTile key={m.ref} m={m} />)}
       </div>
-      <div className="flex flex-col gap-2 border-t border-white/5 pt-4">
-        <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
+      {/* Every other way to make a mask: the design system's menu rows. Pulled
+          out by the row padding so the icons line up with the tiles. */}
+      <div className="border-t border-white/5 pt-3">
+        <div className="-mx-2 flex flex-col gap-0.5">
           {MANUAL_TILES.map((t) => (
-            <button
-              key={t.kind}
-              type="button"
-              onClick={() => tool(t.kind)}
-              className="group flex min-w-0 flex-col items-center gap-1.5"
-            >
-              <span className={tileBox}>{t.icon}</span>
-              <span className={tileLabel}>{t.label}</span>
-            </button>
+            <KitMenuItem isProminent key={t.kind} label={t.label} icon={ICON_COMP[t.kind]} onSelect={() => tool(t.kind)} />
           ))}
           {pending.land ? (
-            <LoadingTile label="Landscape" />
+            <div className="flex items-center gap-2 p-2 text-[12px] text-neutral-500">
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#ababab] border-t-transparent" />
+              Landscape
+            </div>
           ) : (
-            land.length > 0 && (
-              <button
-                type="button"
-                onClick={() => tool("landscape")}
-                className="group flex min-w-0 flex-col items-center gap-1.5"
-              >
-                <span className={tileBox}>
-                  <span className="scale-125">{ICON.landscape}</span>
-                </span>
-                <span className={tileLabel}>Landscape</span>
-              </button>
-            )
+            land.length > 0 && <KitMenuItem isProminent label="Landscape" icon={ICON_COMP.landscape} onSelect={() => tool("landscape")} />
           )}
         </div>
       </div>
-      {/* People: always a row, so a photo without anyone says so instead of
+      {/* People: always shown, so a photo without anyone says so instead of
           the section just not being there. */}
-      <div className="flex flex-col gap-2 border-t border-white/5 pt-4">
+      <div className="flex flex-col gap-2.5 border-t border-white/5 pt-3">
+        <span className="text-[12px] text-neutral-400">People</span>
         <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
           {pending.people ? (
             <LoadingTile label="People" />

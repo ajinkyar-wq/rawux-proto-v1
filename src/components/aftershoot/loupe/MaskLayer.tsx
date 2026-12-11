@@ -592,7 +592,8 @@ export function MaskLayer({
     // appears / disappears on hover or while dragging.
     // A tool picked for a NEW mask (Brush, Object, gradients, …) starts
     // clean: the previously selected mask's overlay goes right away.
-    (ui.overlay.show && !(ui.tool && ui.tool.target === "new") && sel.mask) ||
+    // A hidden mask shows no overlay either.
+    (ui.overlay.show && !(ui.tool && ui.tool.target === "new") && sel.mask && !sel.mask.hidden && sel.mask) ||
     // Object Removal: the selected area always shows (the draft, or a removed
     // area opened from its pin), overlay on or off; else the one whose pin is hovered.
     (removing && sel.mask) ||
