@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef } from "react";
 import { Flag, GalleryVerticalEnd } from "lucide-react";
+import { StarFour } from "@phosphor-icons/react";
 import { dupOf, duplicateCount, imageOf, photoName } from "./duplicates";
 import { CULL_IMAGES, photoUrl } from "./cull-data";
 import { RatingChip } from "./RatingChip";
@@ -30,6 +31,11 @@ export function zoomToCols(zoom: number) {
   return MAX_COLS - Math.round((clamped / 100) * span);
 }
 
+/** Tile to scroll into view; `n` re-triggers. "start" (default) glides the
+ *  tile to the top (Undo/Redo landing); "nearest" scrolls only as far as
+ *  needed to show it (arrow-key navigation). */
+export type GridScrollTarget = { id: number; n: number; block?: "start" | "nearest" };
+
 export function CanvasGrid({
   selected,
   selection,
@@ -54,7 +60,7 @@ export function CanvasGrid({
   /** Shared rating state (override → cull rating → unrated). */
   ratings: Ratings;
   /** Scroll this tile into view (Undo/Redo landing in Grid). `n` re-triggers. */
-  scrollTarget?: { id: number; n: number } | null;
+  scrollTarget?: GridScrollTarget | null;
   /** Culling (after a cull): the duplicates marker on stacked photos. */
   showDuplicates?: boolean;
   /** The photo in view (a duplicate when one is picked). */
@@ -72,6 +78,10 @@ export function CanvasGrid({
     const scroller = scrollerRef.current;
     const el = scroller?.querySelector<HTMLElement>(`[data-tile-id="${scrollTarget.id}"]`);
     if (!scroller || !el) return;
+    if (scrollTarget.block === "nearest") {
+      el.scrollIntoView({ block: "nearest" });
+      return;
+    }
     // Smooth-scroll so the user sees the grid travel to the affected images;
     // fall back to an instant jump if smooth scrolling didn't get there.
     el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -89,7 +99,9 @@ export function CanvasGrid({
   // Unstacked (Edit & Retouch, or Culling without Cull Filters): every duplicate gets its own tile.
   const flat = filter.flat;
   const active = activeId ?? selected;
-  const flagged = useContext(PhotoMenuContext)?.flagged;
+  const menu = useContext(PhotoMenuContext);
+  const flagged = menu?.flagged;
+  const highlighted = menu?.highlighted;
 
   return (
     // Scroller fills the canvas; the grid inside only takes the height its
@@ -157,8 +169,13 @@ export function CanvasGrid({
                     before={before}
                   />
 
-                  {/* Status footer: rating chip (clickable stars) + flag */}
+                  {/* Status footer: highlight + rating chip (clickable stars) + flag */}
                   <div className="flex items-center justify-center gap-2 pt-0.5">
+                    <StarFour
+                      aria-label={highlighted?.has(id) ? "In Highlights" : undefined}
+                      className={`h-3.5 w-3.5 shrink-0 ${highlighted?.has(id) ? "text-white" : "text-neutral-500"}`}
+                      weight={highlighted?.has(id) ? "fill" : "regular"}
+                    />
                     <RatingChip rating={rating} onRate={(v) => setRating(id, v)} />
                     <Flag
                       className={`h-3.5 w-3.5 shrink-0 ${flagged?.has(id) ? "text-white" : "text-neutral-500"}`}

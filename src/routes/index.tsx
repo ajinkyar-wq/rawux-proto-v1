@@ -4,7 +4,7 @@ import { EditedThumbsSync } from "@/components/aftershoot/loupe/edited-thumbs";
 
 import { BottomBar } from "@/components/aftershoot/BottomBar";
 import { useShortcuts } from "@/components/aftershoot/shortcuts/shortcutRegistry";
-import { CanvasGrid, zoomToCols } from "@/components/aftershoot/CanvasGrid";
+import { CanvasGrid, zoomToCols, type GridScrollTarget } from "@/components/aftershoot/CanvasGrid";
 import { Rail } from "@/components/aftershoot/Rail";
 import {
   PhotoMenuContext,
@@ -84,6 +84,7 @@ import {
   nextShown,
   nextShownPhoto,
   PhotoFilterContext,
+  tilesOf,
   toggleIn,
   updateFilters,
   useFilters,
@@ -345,9 +346,12 @@ function Workspace({
 
   // Grid multi-selection (⌘-click toggles, ⇧-click selects a range).
   // Undo/Redo landing in Grid scrolls the affected images into view.
-  const [gridScrollTarget, setGridScrollTarget] = useState<{ id: number; n: number } | null>(null);
+  const [gridScrollTarget, setGridScrollTarget] = useState<GridScrollTarget | null>(null);
   const [gridSelection, setGridSelection] = useState<Set<number>>(() => new Set([startImage]));
+  // The moving end of a range (⇧-click / ⇧-arrow); the primary image is its anchor.
+  const gridRangeEndRef = useRef(startImage);
   const selectInGrid = (i: number, mode: "single" | "toggle" | "range") => {
+    gridRangeEndRef.current = i;
     if (mode === "single") {
       setGridSelection(new Set([i]));
     } else if (mode === "toggle") {
@@ -584,7 +588,7 @@ function Workspace({
         if (id !== null) {
           e.preventDefault();
           selectGridPhoto(id, "single");
-          if (viewMode === "grid") setGridScrollTarget({ id, n: Date.now() });
+          if (viewMode === "grid") setGridScrollTarget({ id, n: Date.now(), block: "nearest" });
         }
         return;
       }
@@ -600,9 +604,80 @@ function Workspace({
         e.preventDefault();
         if (viewMode === "grid") {
           selectInGrid(n, "single");
-          setGridScrollTarget({ id: n, n: Date.now() });
+          setGridScrollTarget({ id: n, n: Date.now(), block: "nearest" });
         } else changeImage(n);
       }
+      return;
+    }
+    // The grid's tiles in order, as photo ids: one per image when stacked,
+    // every duplicate when unstacked; only the ones the filter bar shows.
+    const visibleTiles = () =>
+      CULL_IMAGES.flatMap((img) => tilesOf(img.id, photoFilter.flat)).filter((id) =>
+        photoFilter.flat ? photoFilter.showPhoto(id) : photoFilter.showImage(id),
+      );
+    // The tile the selection sits on.
+    const currentTile = photoFilter.flat ? activePhoto : selectedGridTile;
+    const selectTile = (id: number) =>
+      photoFilter.flat ? selectGridPhoto(id, "single") : selectInGrid(id, "single");
+    // ⇧ + arrows in Grid grow / shrink a range from the primary photo (the
+    // anchor, as with ⇧-click): ← / → by one tile, ↑ / ↓ by one row.
+    if (
+      e.key.startsWith("Arrow") &&
+      e.shiftKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.defaultPrevented &&
+      viewMode === "grid"
+    ) {
+      e.preventDefault();
+      const visible = visibleTiles();
+      const cols = zoomToCols(zoom);
+      const step =
+        e.key === "ArrowRight"
+          ? 1
+          : e.key === "ArrowLeft"
+            ? -1
+            : e.key === "ArrowDown"
+              ? cols
+              : -cols;
+      // Start from the anchor unless a range is already being extended.
+      const extending =
+        gridRangeEndRef.current !== currentTile &&
+        visible.includes(gridRangeEndRef.current) &&
+        gridSelection.has(imageOf(gridRangeEndRef.current));
+      const from = extending ? gridRangeEndRef.current : currentTile;
+      const pos = visible.indexOf(from);
+      const end = pos < 0 ? undefined : visible[pos + step];
+      if (end === undefined) return;
+      gridRangeEndRef.current = end;
+      const a = visible.indexOf(currentTile);
+      const b = pos + step;
+      const range = a < 0 ? [end] : visible.slice(Math.min(a, b), Math.max(a, b) + 1);
+      setGridSelection(new Set([selectedGridTile, ...range.map(imageOf)]));
+      setGridScrollTarget({ id: end, n: Date.now(), block: "nearest" });
+      return;
+    }
+    // ↑ / ↓ in Grid move the selection one row up / down (instead of scrolling
+    // the grid), over the tiles the filter bar leaves visible.
+    if (
+      (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !e.defaultPrevented &&
+      viewMode === "grid"
+    ) {
+      e.preventDefault();
+      const visible = visibleTiles();
+      const pos = visible.indexOf(currentTile);
+      const step = zoomToCols(zoom) * (e.key === "ArrowDown" ? 1 : -1);
+      const n = pos < 0 ? visible[0] : visible[pos + step];
+      if (n === undefined || n === currentTile) return;
+      selectTile(n);
+      gridRangeEndRef.current = n;
+      setGridScrollTarget({ id: n, n: Date.now(), block: "nearest" });
       return;
     }
     if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[0-5]$/.test(e.key)) {
@@ -707,6 +782,7 @@ function Workspace({
   // ---- Right-click photo menu (same menu in every tab and view) ----
   const showToast = useCullStore((st) => st.showToast);
   const [flagged, setFlagged] = useState<Set<number>>(() => new Set());
+  const [highlighted, setHighlighted] = useState<Set<number>>(() => new Set());
   const copiedEdits = useCopiedEdits();
   // Image whose edits ⌘C is about to copy, while the settings modal asks.
   const [copyFrom, setCopyFrom] = useState<number | null>(null);
@@ -747,6 +823,7 @@ function Workspace({
     view: viewMode,
     selection: gridSelection,
     flagged,
+    highlighted,
     busy: Object.values(actionStatuses).some((st) => st === "running"),
     surveyAvailable: actionStatuses.cull === "complete",
     canPaste: copiedEdits !== null,
@@ -762,6 +839,19 @@ function Workspace({
         ids.forEach((i) => (all ? next.delete(i) : next.add(i)));
         return next;
       }),
+    toggleHighlight: (ids) => {
+      const all = ids.every((i) => highlighted.has(i));
+      setHighlighted((prev) => {
+        const next = new Set(prev);
+        ids.forEach((i) => (all ? next.delete(i) : next.add(i)));
+        return next;
+      });
+      showToast(
+        all ? `Removed ${photos(ids)} from Highlights` : `Added ${photos(ids)} to Highlights`,
+      );
+    },
+    openFullscreen: () => showToast("Open in Fullscreen"),
+    clone: (ids) => showToast(`Cloned ${photos(ids)}`),
     openLoupe: (id) => openInLoupe(imageOf(id)),
     openSurvey: (id) => {
       changeView("survey");
@@ -820,6 +910,131 @@ function Workspace({
     else changeImage(n);
   };
   useEffect(() => reselectRef.current(), [filters]);
+
+  // ---- Photo menu keyboard shortcuts (the keys shown in the right-click menu) ----
+  // Grid acts on the selection; Loupe / Survey on the photo in view. Skipped
+  // while a modal, dialog or menu is open. A ref keeps the handlers current.
+  const cullKeysRef = useRef({
+    photoMenu,
+    viewMode,
+    changeView,
+    gridSelection,
+    activePhoto,
+    blocked: false,
+  });
+  cullKeysRef.current = {
+    photoMenu,
+    viewMode,
+    changeView,
+    gridSelection,
+    activePhoto,
+    blocked: !!activeModal || shortcutsOpen || settingsOpen || importDialogOpen,
+  };
+  useShortcuts(() => {
+    const cull = appTab === "cull";
+    const act = (fn: (k: typeof cullKeysRef.current, ids: number[]) => void) => () => {
+      const k = cullKeysRef.current;
+      if (k.blocked || document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]'))
+        return;
+      const ids =
+        k.viewMode === "grid" ? [...k.gridSelection].sort((x, y) => x - y) : [k.activePhoto];
+      fn(k, ids);
+    };
+    const sc = (id: string, key: string, label: string, run: () => void, mod = false) => ({
+      id: `menu.${id}`,
+      combo: { key, mod },
+      label,
+      section: cull ? "Cull" : "Edit",
+      run,
+    });
+    return [
+      sc(
+        "flag",
+        "d",
+        "Flag Image",
+        act((k, ids) => k.photoMenu.toggleFlag(ids)),
+      ),
+      sc(
+        "highlight",
+        "y",
+        "Add to Highlights",
+        act((k, ids) => k.photoMenu.toggleHighlight(ids)),
+      ),
+      sc(
+        "loupe",
+        "l",
+        "Open in Loupe View",
+        act((k, ids) => k.viewMode !== "loupe" && k.photoMenu.openLoupe(ids[0])),
+      ),
+      ...(cull
+        ? []
+        : [
+            sc(
+              "clone",
+              "'",
+              "Clone Image",
+              act((k, ids) => k.photoMenu.clone(ids)),
+              true,
+            ),
+          ]),
+      sc(
+        "survey",
+        "n",
+        "Open in Survey Mode",
+        act(
+          (k, ids) =>
+            cull &&
+            k.viewMode !== "survey" &&
+            k.photoMenu.surveyAvailable &&
+            k.photoMenu.openSurvey(ids[0]),
+        ),
+      ),
+      sc(
+        "fullscreen",
+        "f",
+        "Open in Fullscreen",
+        act((k, ids) => k.photoMenu.openFullscreen(ids[0])),
+      ),
+      sc(
+        "rotateLeft",
+        "[",
+        "Rotate Image Left",
+        act((k, ids) => k.photoMenu.rotate(ids, "left")),
+        true,
+      ),
+      sc(
+        "rotateRight",
+        "]",
+        "Rotate Image Right",
+        act((k, ids) => k.photoMenu.rotate(ids, "right")),
+        true,
+      ),
+      sc(
+        "delete",
+        "backspace",
+        "Delete Image",
+        act((k, ids) => !k.photoMenu.busy && k.photoMenu.remove(ids)),
+      ),
+    ];
+  }, [appTab]);
+  // G: back to Grid from Loupe / Survey (every tab).
+  useShortcuts(
+    () => [
+      {
+        id: "view.grid",
+        combo: { key: "g" },
+        label: "Go to Grid",
+        section: "View",
+        run: () => {
+          const k = cullKeysRef.current;
+          if (k.blocked || k.viewMode === "grid") return;
+          if (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return;
+          k.changeView("grid");
+        },
+      },
+    ],
+    [],
+  );
 
   return (
     <PhotoMenuContext.Provider value={stablePhotoMenu}>
@@ -1043,7 +1258,7 @@ function GridView({
   selectedGridTile: number;
   gridSelection: Set<number>;
   onSelectInGrid: (i: number, mode: "single" | "toggle" | "range") => void;
-  gridScrollTarget: { id: number; n: number } | null;
+  gridScrollTarget: GridScrollTarget | null;
   actionStatuses: ActionStatuses;
   zoom: number;
   setZoom: (v: number) => void;
