@@ -53,7 +53,16 @@ export default defineConfig({
     // Same cross-origin isolation as the dev server (see aiMaskStore), so the
     // deployed app's AI masks also run on every CPU core. Nitro writes these
     // into Vercel's Build Output routes.
+    // "/assets/**" needs its own rule: Vercel's built-in /assets route (long
+    // cache) ends routing there, so the "/**" headers never reach the bundled
+    // worker scripts, and the isolated page then refuses to start them.
     routeRules: {
+      "/assets/**": {
+        headers: {
+          "Cross-Origin-Opener-Policy": "same-origin",
+          "Cross-Origin-Embedder-Policy": "credentialless",
+        },
+      },
       "/**": {
         headers: {
           "Cross-Origin-Opener-Policy": "same-origin",
