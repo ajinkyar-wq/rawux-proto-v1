@@ -17,7 +17,6 @@ import {
 import { effectiveCropOf, straightenOf } from "./crop-config";
 import { useWbPickerActive, wbPicker } from "./wb-picker";
 import { MaskBrushToolbar, MaskLayer } from "./MaskLayer";
-import { RemovalBrushToolbar } from "./RemovalCanvas";
 import { EditedPhotoGL } from "./PhotoGL";
 import { maskKeyFor, masksOf, removalsOf, useMaskStore } from "./mask-store";
 import { toolOfKey } from "../history/edit-state";
@@ -640,9 +639,9 @@ export function LoupeView({
               }
               canvasOverlay={
                 <>
-                  {/* Brush toolbar: Masking's, and Object Removal's own (same toolbar, its own settings). */}
+                  {/* Brush toolbar: Masking only. Object Removal's tools are in its
+                      panel and on each removed area's edit bar. */}
                   {activeRail === "mask" && <MaskBrushToolbar />}
-                  {activeRail === "patch" && <RemovalBrushToolbar />}
                   {/* Image info floats over the canvas (ⓘ in the bottom bar). */}
                   {infoOpen && (
                     <ImageInfoCard

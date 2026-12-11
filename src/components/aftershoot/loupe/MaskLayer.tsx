@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { sliderKey, useAlbumHistoryContext } from "../history/album-history";
 import { prefetchAnalyses, warmObjectModel } from "./ai-masks";
 import { SAMPLE_COUNT, sampleUrl } from "../cull-data";
-import { RemovalActionBar, RemovedFills } from "./RemovalCanvas";
+import { RemovalActionBar, RemovalEditBar, RemovalPins, RemovedFills } from "./RemovalCanvas";
 import { scanPreviewOf } from "./removal-tools";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
 import { BrushToolbar, type ToolbarBrush } from "./BrushToolbar";
@@ -344,6 +344,9 @@ export function MaskLayer({
   };
   // Moves are coalesced to one per frame (latest point wins): mouse moves come
   // faster than a mask can be re-rendered. `raw` passes every point (strokes).
+  // Where the last drag (a stroke, a box, a lasso) let go: Object Removal's
+  // Cancel / Remove Object bar appears there.
+  const [lastUp, setLastUp] = useState<P | null>(null);
   const track = (onMove: (p: P) => void, onUp?: (p: P) => void, raw = false) => {
     setDragging(true);
     let frame = 0;
@@ -364,7 +367,9 @@ export function MaskLayer({
       cancelAnimationFrame(frame);
       flush();
       setDragging(false);
-      onUp?.(toPt(ev));
+      const end = toPt(ev);
+      setLastUp(end);
+      onUp?.(end);
     };
     window.addEventListener("pointermove", mv);
     window.addEventListener("pointerup", up);
@@ -574,8 +579,10 @@ export function MaskLayer({
     // Overlay = the selected mask, only while Show Overlay is on. Nothing
     // appears / disappears on hover or while dragging.
     (ui.overlay.show && sel.mask) ||
-    // A drawn area waiting for Remove / Cancel always shows, overlay on or off.
-    (removing && sel.mask && removalPending(sel.mask) && sel.mask) ||
+    // Object Removal: the selected area always shows (the draft, or a removed
+    // area opened from its pin), overlay on or off; else the one whose pin is hovered.
+    (removing && sel.mask) ||
+    (removing && !ui.tool && layers.find((l) => l.id === ui.hoverMask)) ||
     null;
   const objBrush = interactive && ui.tool?.kind === "object" && objectVariant() === "brush" && !space;
   const brushOn = (interactive && brushArmed() && !space) || objBrush;
@@ -730,8 +737,24 @@ export function MaskLayer({
             )
           )}
 
+          {/* Object Removal: a dot on each removed area (hover: name · click to
+              edit), and the selected one's Add / Subtract / ✓ / delete bar. */}
+          {removing && ui.pins && !ui.tool && !dragging && <RemovalPins photo={key} onPointerDown={stopDown} />}
+          {removing && (
+            <RemovalEditBar
+              photo={key}
+              hidden={dragging}
+              onPointerDown={stopDown}
+              onPointerMove={(e) => {
+                e.stopPropagation();
+                if (cursorRef.current) cursorRef.current.style.opacity = "0";
+              }}
+            />
+          )}
+
           {/* Pins */}
           {ui.pins &&
+            !removing &&
             !ui.tool &&
             layers.map((m) => {
               const pin = pinOf(m);
@@ -869,6 +892,7 @@ export function MaskLayer({
             <RemovalActionBar
               photo={key}
               k={k}
+              at={lastUp}
               onPointerDown={stopDown}
               onPointerMove={(e) => {
                 e.stopPropagation();

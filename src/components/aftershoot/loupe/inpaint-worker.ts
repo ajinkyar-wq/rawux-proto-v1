@@ -103,12 +103,19 @@ async function inpaint({ src, rect, mask }: InpaintReq) {
   return c.convertToBlob({ type: "image/png" });
 }
 
-self.onmessage = async (e: MessageEvent<InpaintReq | { id: number; warm: true }>) => {
+// One request at a time: an ONNX Runtime session can't run twice at once
+// ("Session already started"), e.g. two removals re-filling after a reload.
+let queue: Promise<unknown> = Promise.resolve();
+
+self.onmessage = (e: MessageEvent<InpaintReq | { id: number; warm: true }>) => {
   const { id } = e.data;
-  try {
-    const result = "warm" in e.data ? await migan().then(() => null) : await inpaint(e.data);
-    self.postMessage({ id, ok: true, result });
-  } catch (err) {
-    self.postMessage({ id, ok: false, error: err instanceof Error ? err.message : String(err) });
-  }
+  const req = e.data;
+  queue = queue.then(async () => {
+    try {
+      const result = "warm" in req ? await migan().then(() => null) : await inpaint(req);
+      self.postMessage({ id, ok: true, result });
+    } catch (err) {
+      self.postMessage({ id, ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
 };

@@ -228,7 +228,7 @@ type SavedSettings = Partial<Pick<ScopeSettings, "overlay" | "brush" | "pins">>;
 // Mask settings stay at the top level (the shape saved before removal had its own).
 const savedUi = load(LS_UI, {} as SavedSettings & { removal?: SavedSettings });
 
-function settingsFrom(saved: SavedSettings | undefined, keepOpacity = false): ScopeSettings {
+function settingsFrom(saved: SavedSettings | undefined, removal = false): ScopeSettings {
   return {
     overlay: {
       show: true,
@@ -239,7 +239,7 @@ function settingsFrom(saved: SavedSettings | undefined, keepOpacity = false): Sc
       // Show Overlay is remembered (Object Removal also keeps its opacity);
       // colour / mode are fixed (no UI for them).
       ...(saved?.overlay ? { show: saved.overlay.show } : {}),
-      ...(saved?.overlay && keepOpacity ? { opacity: saved.overlay.opacity ?? 50 } : {}),
+      ...(saved?.overlay && removal ? { opacity: saved.overlay.opacity ?? 50 } : {}),
     },
     pins: saved?.pins ?? true,
     brush: {
@@ -249,10 +249,14 @@ function settingsFrom(saved: SavedSettings | undefined, keepOpacity = false): Sc
       erase: false,
       autoMask: false,
       ...(saved?.brush ?? {}),
+      // Object Removal's brush has only a Size: its feather / flow are fixed.
+      ...(removal ? REMOVAL_BRUSH : {}),
     },
     objectOpts: { feather: 0, edge: 0 },
   };
 }
+/** Object Removal's brush: only Size is the user's; feather and flow are these. */
+export const REMOVAL_BRUSH = { feather: 0.5, flow: 1 } as const;
 /** The settings of the rail NOT in view (the one in view lives in `ui`). */
 const stash: Record<Scope, ScopeSettings> = {
   mask: settingsFrom(savedUi),
@@ -450,7 +454,8 @@ export function removeDraft() {
     const r: Removal = { id: uid(), name: nextName("removal"), components: comps, hidden: false, done: comps };
     draft = null;
     setRemovals((rs) => [...rs, r], photo);
-    setUi({ selMask: r.id, selComp: null });
+    // Removed: just its pin on the photo; clicking the pin opens its edit bar.
+    setUi({ selMask: null, selComp: null });
     useCullStore.getState().showToast(`${r.name} removed`, {
       label: "Undo",
       onClick: () => {
@@ -481,6 +486,28 @@ export function deleteRemoval(id: string) {
       setRemovals((xs) => (xs.some((x) => x.id === r.id) ? xs : [...xs.slice(0, at), r, ...xs.slice(at)]), photo);
       if (ui.photo === photo && ui.scope === "removal") setUi({ selMask: r.id, selComp: null });
     },
+  });
+}
+/**
+ * A section's reset. "manual": every hand-drawn removal on this photo (and the
+ * draft); "smart": only what Smart Object Removal removed. Each leaves the
+ * other's removals alone. Undo in the toast.
+ */
+export function resetRemovals(only: "manual" | "smart") {
+  const photo = ui.photo;
+  const all = removalsOf(photo);
+  const gone = all.filter((r) => (only === "smart" ? r.smart : !r.smart));
+  const dropDraft = only === "manual" && hasDraft();
+  if (!gone.length && !dropDraft) return;
+  if (ui.tool) cancelTool();
+  if (dropDraft) draft = null;
+  if (gone.some((r) => r.id === ui.selMask || r.id === ui.editing) || dropDraft)
+    ui = { ...ui, editing: null, selMask: null, selComp: null };
+  setRemovals((xs) => xs.filter((x) => !gone.some((g) => g.id === x.id)), photo);
+  if (!gone.length) return;
+  useCullStore.getState().showToast(only === "smart" ? "Smart removals reset" : "Manual patches reset", {
+    label: "Undo",
+    onClick: () => setRemovals((xs) => [...gone, ...xs.filter((x) => !gone.some((b) => b.id === x.id))], photo),
   });
 }
 export function getUi() {
@@ -1099,8 +1126,8 @@ export function commitObjectStroke(points: P[]) {
 export const REMOVAL_TYPES: { type: string; one: string }[] = [
   { type: "Exit Signs", one: "Exit Sign" },
   { type: "Fire Alarms", one: "Fire Alarm" },
-  { type: "Fire Extinguishers", one: "Fire Extinguisher" },
   { type: "Thermostats", one: "Thermostat" },
+  { type: "Fire Extinguishers", one: "Fire Extinguisher" },
 ];
 export type Detected = { type: string; label: string; blob: P[] };
 
@@ -1139,19 +1166,28 @@ export function scanResultsOf(photo = ui.photo): Detected[] | null {
   return scans[photo] ?? null;
 }
 
-/** Scans the current photo — once; cached after. Never blocks the tools. */
-export function scanPhoto() {
+/** Scans the current photo — once; cached after (`again`: scan anew). Never
+ *  blocks the tools. Finding nothing says so in a toast. */
+export function scanPhoto(again = false) {
   const photo = ui.photo;
-  if (!photo || scans[photo] || scanning.has(photo)) return;
+  if (!photo || scanning.has(photo)) return;
+  // Retry: forget the cached result and scan again.
+  if (again && scans[photo]) {
+    const { [photo]: _, ...rest } = scans;
+    scans = rest;
+  }
+  if (scans[photo]) return;
   scanning.add(photo);
   const aspect = ui.aspect;
   setUi({ scanning: SCAN_STATUS });
   setTimeout(() => {
     scanning.delete(photo);
-    scans = { ...scans, [photo]: detectObjects(photo, aspect) };
+    const found = detectObjects(photo, aspect);
+    scans = { ...scans, [photo]: found };
     save(LS_SCAN, scans);
     if (ui.photo === photo) ui = { ...ui, scanning: null };
     emit(false);
+    if (!found.length && ui.photo === photo) useCullStore.getState().showToast("No distractions found");
   }, SCAN_MS);
 }
 
@@ -1161,21 +1197,29 @@ export function removeDetected(types: string[]) {
   const objs = (scanResultsOf(photo) ?? []).filter((o) => types.includes(o.type));
   if (!objs.length || ui.busy) return;
   setUi({ busy: objs.length > 1 ? `Removing ${objs.length} objects…` : "Removing object…", tool: null });
-  // One removal, one component per object — removed right away (this was its Remove).
-  const comps: Component[] = objs.map((o) => ({
-    id: uid(),
-    kind: "object",
-    label: o.label,
-    mode: "add",
-    invert: false,
-    shape: { t: "blobs", blobs: [o.blob], feather: 0.004 },
-  }));
-  void fillThen(comps, () => {
+  // One removal per object (each gets its own pin), removed right away (this
+  // was its Remove). All are filled first, then added together.
+  const each: Component[][] = objs.map((o) => [
+    {
+      id: uid(),
+      kind: "object",
+      label: o.label,
+      mode: "add",
+      invert: false,
+      shape: { t: "blobs", blobs: [o.blob], feather: 0.004 },
+    },
+  ]);
+  const src = ui.src;
+  const aspect = ui.aspect;
+  void Promise.all(each.map((comps) => ensureFill(src, comps, aspect))).then(() => {
     ui = { ...ui, busy: null };
     if (ui.photo !== photo) return emit(false);
-    const r: Removal = { id: uid(), name: nextName("removal"), components: comps, hidden: false, done: comps, smart: true };
-    setRemovals((rs) => [...rs, r], photo);
-    setUi({ selMask: r.id, selComp: null, tool: null });
+    // One at a time, so each takes the next free name (Removal 2, 3, …).
+    for (const comps of each) {
+      const r: Removal = { id: uid(), name: nextName("removal"), components: comps, hidden: false, done: comps, smart: true };
+      setRemovals((xs) => [...xs, r], photo);
+    }
+    setUi({ selMask: null, selComp: null, tool: null });
   });
 }
 
@@ -1194,6 +1238,8 @@ export function removeArea(id: string) {
   const comps = r.components;
   void fillThen(comps, () => {
     ui = { ...ui, busy: null, editing: ui.editing === id ? null : ui.editing };
+    // Saved: back to just the pin.
+    if (ui.selMask === id) ui = { ...ui, selMask: null, selComp: null };
     setRemovals((rs) => rs.map((x) => (x.id === id ? { ...x, done: comps } : x)), photo);
   });
 }
@@ -1294,7 +1340,9 @@ export const maskActions = {
     const last = ls[ls.length - 1];
     setUi({
       scope,
-      selMask: kept?.id ?? last?.id ?? null,
+      // Object Removal opens with nothing selected: just the pins; a click on
+      // one selects it.
+      selMask: scope === "removal" ? null : (kept?.id ?? last?.id ?? null),
       selComp: kept
         ? (kept.components.some((c) => c.id === back!.selComp) ? back!.selComp : null)
         : scope === "removal"
@@ -1318,8 +1366,8 @@ export const maskActions = {
       ...ui,
       photo,
       src,
-      selMask: ms[ms.length - 1]?.id ?? null,
-      // A removal is selected as a whole (no part, so nothing gets armed).
+      // Object Removal: nothing selected, just the pins (a click on one selects it).
+      selMask: ui.scope === "removal" ? null : (ms[ms.length - 1]?.id ?? null),
       selComp: ui.scope === "removal" ? null : (ms[ms.length - 1]?.components[0]?.id ?? null),
       hoverMask: null,
       pickHover: null,
@@ -1435,14 +1483,17 @@ export const maskActions = {
     setUi({ overlay: { ...ui.overlay, ...patch } }, true);
   },
   brush(patch: Partial<UiState["brush"]>) {
-    setUi({ brush: { ...ui.brush, ...patch } }, true);
+    // Object Removal's feather / flow stay fixed (REMOVAL_BRUSH).
+    const fixed = ui.scope === "removal" ? REMOVAL_BRUSH : {};
+    setUi({ brush: { ...ui.brush, ...patch, ...fixed } }, true);
   },
   togglePins() {
     setUi({ pins: !ui.pins }, true);
   },
   /** Brush painting: begins a stroke in the selected brush component (creating one when needed). */
   beginStroke(pt: P, eraseOverride: boolean): { maskId: string; compId: string } | null {
-    const b = ui.brush;
+    // Object Removal ignores feather / flow (see REMOVAL_BRUSH).
+    const b = ui.scope === "removal" ? { ...ui.brush, ...REMOVAL_BRUSH } : ui.brush;
     const stroke: Stroke = {
       pts: [pt],
       size: b.size,
