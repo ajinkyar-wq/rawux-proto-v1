@@ -15,6 +15,8 @@ import {
   Bell,
   Button,
   Checkbox,
+  CircleNotch,
+  textStyle,
   DoorOpen,
   FireExtinguisher,
   IconButton,
@@ -30,6 +32,8 @@ import {
   getUi,
   hasDraft,
   pendingDetected,
+  resetSmartType,
+  smartRemovedTypes,
   removalsOf,
   resetRemovals,
   maskActions,
@@ -123,9 +127,11 @@ export function PatchPanel() {
   const toggle = (label: string) =>
     setPicks({ ...picks.value, [label]: picks.value[label] ? 0 : 1 });
 
-  const selectedCount = counts
-    .filter((r) => selected.has(r.label))
-    .reduce((sum, r) => sum + (r.count ?? 0), 0);
+  // Types with objects removed here: a reset button on their row.
+  const removedTypes = smartRemovedTypes();
+  // Only what's still on the photo counts toward Remove.
+  const pending = scanned ? pendingDetected() : [];
+  const selectedCount = pending.filter((o) => selected.has(o.type)).length;
   const canRemove = selectedCount > 0 && !ui.busy;
   const removeLabel = selectedCount > 1 ? `Remove ${selectedCount} Objects` : "Remove Object";
 
@@ -154,7 +160,7 @@ export function PatchPanel() {
   const objectsWord = (n: number) => (n === 1 ? "Object" : "Objects");
   const progress = (text: string, done: number, total: number) => (
     <div className="mt-2 flex flex-col items-center gap-3 py-4">
-      <div className="h-6 w-6 animate-spin rounded-full border-2 border-white/20 border-t-white" />
+      <CircleNotch size={24} className="animate-spin text-[#e2e2e2]" />
       <span className="text-[13px] leading-5 text-[#ababab]">
         {text} {done} / {total}
       </span>
@@ -205,14 +211,14 @@ export function PatchPanel() {
                   disabled={!r.count}
                   onChange={() => toggleAlbumPick(r.label)}
                 />
-                <span className="shrink-0 text-[10px] font-medium leading-3 text-[#777]">{r.count}</span>
+                <span className="shrink-0" style={{ ...textStyle("body-13"), color: "#777" }}>{r.count}</span>
               </div>
             ))}
         </div>
         {hereTotal > 0 && <div className="mt-2">{overlayToggle}</div>}
         <div className="mt-2 flex flex-col gap-2">
           {albumNothing ? (
-            <PrimaryButton onClick={() => void findInAlbum(true)}>Retry</PrimaryButton>
+            <SecondaryButton onClick={() => void findInAlbum(true)}>Retry</SecondaryButton>
           ) : (
             <>
               <PrimaryButton disabled={!albumTotal || !!ui.busy} onClick={() => void removeFromAlbum()}>
@@ -294,7 +300,7 @@ export function PatchPanel() {
           ) : !results ? (
             // Scanning: a loader in place of the types and buttons.
             <div className="mt-2 flex flex-col items-center gap-3 py-4">
-              <div className="h-6 w-6 animate-spin rounded-full border-2 border-white/20 border-t-white" />
+              <CircleNotch size={24} className="animate-spin text-[#e2e2e2]" />
               <span className="text-[13px] leading-5 text-[#ababab]">Finding distractions…</span>
             </div>
           ) : (
@@ -307,40 +313,61 @@ export function PatchPanel() {
                       <Checkbox
                         size="sm"
                         label={r.label}
-                        checked={selected.has(r.label)}
+                        // Removed types stay ticked (their reset button brings them back).
+                        checked={selected.has(r.label) || removedTypes.has(r.label)}
                         disabled={!r.count}
-                        onChange={() => toggle(r.label)}
+                        onChange={() => {
+                          if (!removedTypes.has(r.label)) toggle(r.label);
+                        }}
                       />
-                      <span className="shrink-0 text-[10px] font-medium leading-3 text-[#777]">
+                      <span className="shrink-0" style={{ ...textStyle("body-13"), color: "#777" }}>
                         {r.count ?? "…"}
                       </span>
+                      {removedTypes.has(r.label) && (
+                        <IconButton
+                          icon={ArrowCounterClockwise}
+                          label={`Reset ${r.label}`}
+                          size="sm"
+                          variant="flat"
+                          disabled={!!ui.busy}
+                          onClick={() => {
+                            resetSmartType(r.label);
+                            setPicks({ ...picks.value, [r.label]: 0 });
+                          }}
+                        />
+                      )}
                     </div>
                   ))}
               </div>
               {hasObjects && <div className="mt-2">{overlayToggle}</div>}
               <div className="mt-2 flex flex-col gap-2">
                 {nothingFound ? (
-                  // Nothing found: every type shows 0 (greyed); scan again instead.
-                  <PrimaryButton
-                    onClick={() => {
-                      preselect.current = true;
-                      scanPhoto(true);
-                    }}
-                  >
-                    Retry
-                  </PrimaryButton>
+                  // Nothing found here: look across the album first; scanning again is secondary.
+                  <>
+                    <PrimaryButton onClick={() => void findInAlbum()}>Find in All Images</PrimaryButton>
+                    <SecondaryButton
+                      onClick={() => {
+                        preselect.current = true;
+                        scanPhoto(true);
+                      }}
+                    >
+                      Retry
+                    </SecondaryButton>
+                  </>
                 ) : (
-                  <PrimaryButton
-                    disabled={!canRemove}
-                    onClick={() => {
-                      removeDetected([...selected]);
-                      setPicks(NO_OBJECTS);
-                    }}
-                  >
-                    {removeLabel}
-                  </PrimaryButton>
+                  <>
+                    <PrimaryButton
+                      disabled={!canRemove}
+                      onClick={() => {
+                        removeDetected([...selected]);
+                        setPicks(NO_OBJECTS);
+                      }}
+                    >
+                      {removeLabel}
+                    </PrimaryButton>
+                    <SecondaryButton onClick={() => void findInAlbum()}>Find in All Images</SecondaryButton>
+                  </>
                 )}
-                <SecondaryButton onClick={() => void findInAlbum()}>Find in All Images</SecondaryButton>
               </div>
             </>
           )}
@@ -430,11 +457,10 @@ function BrushOptions() {
         labelWidth={44}
         onChange={(n) => maskActions.brush({ size: Math.max(0.004, Math.min(0.4, n * 0.002)) })}
       />
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-col gap-1">
         <Checkbox size="sm" label="Object brush" checked={objectBrush} onChange={setObjectBrush} />
-        <span className="min-w-0 truncate text-[12px] leading-4 text-[#777]">
-          finds the object you paint over
-        </span>
+        {/* Lined up with the label: the kit's sm box (12px) + its gap (6px). */}
+        <span className="pl-[18px] text-[12px] leading-4 text-[#777]">Finds the object you paint over</span>
       </div>
     </div>
   );

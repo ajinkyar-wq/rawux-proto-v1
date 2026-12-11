@@ -471,6 +471,8 @@ export function LoupeImage({
       ref={canvasRef}
       // The photo canvas: the floating Masks card can be dragged out of the side panel onto it.
       data-loupe-canvas
+      // Retouch's toasts sit at the bottom centre of this area (ToastHost).
+      data-toast-anchor
       style={{
         touchAction: "none",
         cursor: marquee || modHeld

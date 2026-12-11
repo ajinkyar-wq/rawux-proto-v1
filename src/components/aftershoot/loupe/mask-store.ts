@@ -468,7 +468,7 @@ export function removeDraft() {
     setRemovals((rs) => [...rs, r], photo);
     // Removed: just its pin on the photo; clicking the pin opens its edit bar.
     setUi({ selMask: null, selComp: null });
-    useCullStore.getState().showToast(`${r.name} removed`, {
+    useCullStore.getState().showToast("Removed", {
       label: "Undo",
       onClick: () => {
         // Takes the removal back off; on the same photo the draft comes back to keep editing.
@@ -478,7 +478,7 @@ export function removeDraft() {
           setUi({ selMask: DRAFT_ID, selComp: null });
         } else if (ui.selMask === r.id) setUi({ selMask: null, selComp: null });
       },
-    });
+    }, "canvas");
   });
 }
 /** Deletes a removed area: the photo comes back there (Undo in the toast puts it back). */
@@ -492,13 +492,13 @@ export function deleteRemoval(id: string) {
   if (ui.editing === id) ui = { ...ui, editing: null };
   setRemovals((xs) => xs.filter((x) => x.id !== id), photo);
   if (ui.selMask === id) setUi({ selMask: null, selComp: null, tool: null });
-  useCullStore.getState().showToast(`${r.name} deleted`, {
+  useCullStore.getState().showToast("Deleted", {
     label: "Undo",
     onClick: () => {
       setRemovals((xs) => (xs.some((x) => x.id === r.id) ? xs : [...xs.slice(0, at), r, ...xs.slice(at)]), photo);
       if (ui.photo === photo && ui.scope === "removal") setUi({ selMask: r.id, selComp: null });
     },
-  });
+  }, "canvas");
 }
 /**
  * A section's reset. "manual": every hand-drawn removal on this photo (and the
@@ -520,7 +520,31 @@ export function resetRemovals(only: "manual" | "smart") {
   useCullStore.getState().showToast(only === "smart" ? "Smart removals reset" : "Manual patches reset", {
     label: "Undo",
     onClick: () => setRemovals((xs) => [...gone, ...xs.filter((x) => !gone.some((b) => b.id === x.id))], photo),
-  });
+  }, "canvas");
+}
+/** The types (Fire Alarms, …) on the current photo with an object removed by
+ *  Smart Object Removal. */
+export function smartRemovedTypes(photo = ui.photo): Set<string> {
+  const byLabel = new Map((scans[photo] ?? []).map((o) => [o.label, o.type]));
+  const types = new Set<string>();
+  for (const r of removalsOf(photo))
+    if (r.smart) for (const c of r.done ?? r.components) if (byLabel.has(c.label)) types.add(byLabel.get(c.label)!);
+  return types;
+}
+/** Resets one type's smart removals on the current photo: its objects come
+ *  back, ready to be ticked and removed again (no new scan). */
+export function resetSmartType(type: string) {
+  const photo = ui.photo;
+  const labels = new Set((scans[photo] ?? []).filter((o) => o.type === type).map((o) => o.label));
+  const gone = removalsOf(photo).filter((r) => r.smart && (r.done ?? r.components).some((c) => labels.has(c.label)));
+  if (!gone.length) return;
+  if (ui.tool) cancelTool();
+  if (gone.some((r) => r.id === ui.selMask || r.id === ui.editing)) ui = { ...ui, editing: null, selMask: null, selComp: null };
+  setRemovals((xs) => xs.filter((x) => !gone.some((g) => g.id === x.id)), photo);
+  useCullStore.getState().showToast(`${type} reset`, {
+    label: "Undo",
+    onClick: () => setRemovals((xs) => [...xs.filter((x) => !gone.some((b) => b.id === x.id)), ...gone], photo),
+  }, "canvas");
 }
 export function getUi() {
   return ui;
@@ -1300,7 +1324,7 @@ export function scanPhoto(again = false) {
     save(LS_SCAN, scans);
     if (ui.photo === photo) ui = { ...ui, scanning: null };
     emit(false);
-    if (!found.length && ui.photo === photo) useCullStore.getState().showToast("No distractions found");
+    if (!found.length && ui.photo === photo) useCullStore.getState().showToast("No distractions found", undefined, "canvas");
   }, SCAN_MS);
 }
 

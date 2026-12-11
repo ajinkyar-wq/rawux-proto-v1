@@ -23,6 +23,8 @@ interface CullState {
 	toast: string | null
 	/** Optional button on the toast (e.g. Undo). */
 	toastAction: ToastAction | null
+	/** Where the toast sits: the screen's bottom centre, or the loupe canvas's. */
+	toastAt: ToastAt
 	/** The section the open album was opened on, or last switched to. */
 	activeSection: AppSection
 	/** The One Click Workflow dialog, and the genre it opens on. */
@@ -66,11 +68,13 @@ interface CullState {
 	/** Puts a new album first, or, when one with this name exists, adds to its photo count. */
 	addAlbum: (album: Album) => void
 	removeAlbum: (id: string) => void
-	showToast: (message: string, action?: ToastAction) => void
+	showToast: (message: string, action?: ToastAction, at?: ToastAt) => void
 	dismissToast: () => void
 }
 
 export type ToastAction = { label: string; onClick: () => void }
+/** 'canvas': bottom centre of the loupe photo area (e.g. Retouch), where it isn't lost. */
+export type ToastAt = 'screen' | 'canvas'
 
 const EMPTY_SHOTS: TetherShot[] = []
 const TOAST_DURATION_MS = 2600
@@ -85,6 +89,7 @@ export const useCullStore = create<CullState>((set) => ({
 	albums: buildMockAlbums(),
 	toast: null,
 	toastAction: null,
+	toastAt: 'screen',
 	activeSection: 'cull',
 	oneClick: { isOpen: false, genre: null },
 	newAlbumNames: new Set(),
@@ -151,8 +156,8 @@ export const useCullStore = create<CullState>((set) => ({
 		clearTimeout(toastTimer)
 		set({ toast: null, toastAction: null })
 	},
-	showToast: (message, action) => {
-		set({ toast: message, toastAction: action ?? null })
+	showToast: (message, action, at = 'screen') => {
+		set({ toast: message, toastAction: action ?? null, toastAt: at })
 		clearTimeout(toastTimer)
 		toastTimer = setTimeout(
 			() => set({ toast: null, toastAction: null }),

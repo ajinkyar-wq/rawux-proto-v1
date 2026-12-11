@@ -102,7 +102,7 @@ export async function findInAlbum(again = false) {
   scansChanged();
   const counts = albumCounts(photos);
   const picks = Object.keys(counts).filter((t) => counts[t] > 0);
-  if (!picks.length) useCullStore.getState().showToast("No distractions found");
+  if (!picks.length) useCullStore.getState().showToast("No distractions found", undefined, "canvas");
   set({ phase: "found", picks });
 }
 /** Stop: a scan quits and loses what it found; a removal quits, takes back
@@ -157,7 +157,11 @@ export async function removeFromAlbum() {
   set({ phase: "idle" });
   useCullStore
     .getState()
-    .showToast(`Removed ${objects} ${objects === 1 ? "object" : "objects"} from ${photos.length} ${photos.length === 1 ? "image" : "images"}`);
+    .showToast(
+      `Removed ${objects} ${objects === 1 ? "object" : "objects"} from ${photos.length} ${photos.length === 1 ? "image" : "images"}`,
+      undefined,
+      "canvas",
+    );
 }
 
 /** The album job, for the panel. */
