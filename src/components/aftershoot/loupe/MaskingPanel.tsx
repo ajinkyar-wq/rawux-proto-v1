@@ -1743,6 +1743,11 @@ export function MaskCanvasBar() {
   const { ui, masks } = useMaskStore();
   const version = useMaskVersion();
   const [menu, setMenu] = useState<"add" | "subtract" | null>(null);
+  // Sky picked in a photo with none: the note shows from then until the menu closes.
+  const [skyTried, setSkyTried] = useState(false);
+  useEffect(() => {
+    if (!menu) setSkyTried(false);
+  }, [menu]);
   const addRef = useRef<HTMLSpanElement>(null);
   const subRef = useRef<HTMLSpanElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -1897,14 +1902,17 @@ export function MaskCanvasBar() {
   const entries = (mode: "add" | "subtract"): MenuEntry[] =>
     ADD_TOOLS.map((k) => {
       const sky = k === "sky" ? skyState() : "found";
+      // No sky in the photo: Sky looks like any other entry; picking it says
+      // "No sky found" (and does nothing). Still being looked for: "Finding…".
+      const note = sky === "pending" || (sky === "none" && skyTried) ? SKY_NOTE[sky] : null;
       return {
         key: k,
-        // Sky still being looked for, or none in the photo: says so, does nothing.
-        label: sky === "found" ? TOOL_LABEL[k] : `${TOOL_LABEL[k]} · ${SKY_NOTE[sky]}`,
+        label: note ? `${TOOL_LABEL[k]} · ${note}` : TOOL_LABEL[k],
         icon: ICON_COMP[k],
         isChecked: inHand === mode && ui.tool?.kind === k,
         keepOpen: sky !== "found",
         onSelect: () => {
+          if (sky === "none") return setSkyTried(true);
           if (sky !== "found") return;
           if (ui.tool) cancelTool();
           void startTool(k, mode, target);

@@ -11,8 +11,8 @@ export type MaskVersion = 1 | 2 | 3;
 
 export const MASK_VERSIONS: { id: MaskVersion; label: string; hint: string }[] = [
   { id: 1, label: "Version 1", hint: "Floating masks list" },
-  { id: 2, label: "Version 2", hint: "Masks in panel, Add / Subtract on the canvas" },
-  { id: 3, label: "Version 3", hint: "Floating masks list, Add / Subtract on the canvas" },
+  { id: 2, label: "Version 2", hint: "Masks in panel, tool controls on canvas" },
+  { id: 3, label: "Version 3", hint: "Floating masks, tool controls in panel" },
 ];
 
 const KEY = "rawux.maskVersion.v1";
