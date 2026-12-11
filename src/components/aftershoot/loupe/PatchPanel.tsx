@@ -1,40 +1,33 @@
-import { useEffect, useState } from "react";
-import {
-  CaretDown,
-  Warning,
-} from "@phosphor-icons/react";
+import { useEffect, useRef } from "react";
 import { useHistoryToggle, useHistoryValues } from "../history/album-history";
+import { DistractionChip, RemovalToolTile } from "./RemovalParts";
 import {
-  RemovalObjectEdgeOptions,
-  RemovalRow,
-  type RemovalMenuItem,
-} from "./RemovalParts";
-import {
+  ArrowCounterClockwise,
+  Bell,
   Button,
   Checkbox,
+  DoorOpen,
+  FireExtinguisher,
   IconButton,
+  Thermometer,
+  type Icon,
 } from "@/features/import/ui-kit";
-import { activeRemovalTool, REMOVAL_TOOLS } from "./removal-tools";
+import { activeRemovalTool, PANEL_TOOLS, removalTool } from "./removal-tools";
+import { BrushSliderRow } from "./BrushToolbar";
+import { warmInpaint } from "./inpaint";
 import {
   cancelTool,
-  DRAFT_ID,
-  draftActions,
-  draftLayer,
-  layersOf,
+  getUi,
+  hasDraft,
+  removalsOf,
+  resetRemovals,
   maskActions,
   REMOVAL_TYPES,
-  removalsOf,
   removeDetected,
-  removalPending,
-  removeArea,
-  cancelArea,
-  removeDraft,
   scanPhoto,
   scanResultsOf,
   startTool,
   useMaskStore,
-  type Mode,
-  type Removal,
 } from "./mask-store";
 
 // Object Removal. Same interactions as Masking, on the photo's removals
@@ -48,12 +41,22 @@ const NO_OBJECTS = Object.fromEntries(REMOVAL_TYPES.map((r) => [r.type, 0])) as 
   number
 >;
 
+/** What each distraction type looks like in the opening state's chips. */
+const TYPE_ICONS: Record<string, Icon> = {
+  "Exit Signs": DoorOpen,
+  "Fire Alarms": Bell,
+  Thermostats: Thermometer,
+  "Fire Extinguishers": FireExtinguisher,
+};
+
 export function PatchPanel() {
   const { ui } = useMaskStore();
   // This panel works on removals (MaskLayer sets it too; this covers any gap).
   useEffect(() => {
     if (ui.scope !== "removal") maskActions.setScope("removal");
   }, [ui.scope]);
+  // Load the fill model (MI-GAN) now, so the first Remove doesn't wait for it.
+  useEffect(() => warmInpaint(), []);
   // Scan state and picked objects are stored per image in the album history
   // (keys `patch:…`), so they're undoable and the footer's Reset / Sync see
   // them. The objects themselves (and the removals) live in mask-store.
@@ -69,6 +72,20 @@ export function PatchPanel() {
     label: t.type,
     count: results ? results.filter((o) => o.type === t.type).length : null,
   }));
+
+  // A scan started from "Remove from this Image": once its results are in, every
+  // type it found starts ticked (Remove N Objects ready to go).
+  const preselect = useRef(false);
+  useEffect(() => {
+    if (!preselect.current || !results) return;
+    preselect.current = false;
+    const found = Object.fromEntries(
+      REMOVAL_TYPES.map((t) => [t.type, results.some((o) => o.type === t.type) ? 1 : 0]),
+    );
+    picks.onChange(found);
+    picks.onCommit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [results]);
 
   // A scanned photo whose results aren't cached (yet) scans again.
   useEffect(() => {
@@ -93,19 +110,13 @@ export function PatchPanel() {
   const canRemove = selectedCount > 0 && !ui.busy;
   const removeLabel = selectedCount > 1 ? `Remove ${selectedCount} Objects` : "Remove Object";
 
-  const removals = removalsOf(ui.photo);
-  const smartDone = removals.some((r) => r.smart);
-  const editingRemoval = removals.find((r) => r.id === ui.editing) ?? null;
-  const listed = removals.filter((r) => r !== editingRemoval);
-  // A manual removal in progress (a draft, or a Manual Patch / Add / Subtract
-  // tool out) folds Smart Object Removal away; opening / closing it by hand
-  // holds until that changes.
-  const manualBusy =
-    !!draftLayer() || !!ui.editing || (ui.scope === "removal" && ui.tool?.target === "removal");
-  const [smartPinned, setSmartPinned] = useState<boolean | null>(null);
-  useEffect(() => setSmartPinned(null), [manualBusy]);
-  const smartOpen = smartPinned ?? !manualBusy;
+  // The Brush tile covers both brushes: the plain one and Object Brush.
+  const tool = activeRemovalTool();
+  const brushTile = tool === "brush" || tool === "objBrush";
   const hasObjects = !!results && results.length > 0;
+  const smartRemoved = removalsOf(ui.photo).some((r) => r.smart);
+  // Scanned and found nothing: zero counts, Retry, and nothing to reset.
+  const nothingFound = !!results && results.length === 0;
   const overlayToggle = (
     <Checkbox
       size="sm"
@@ -116,52 +127,47 @@ export function PatchPanel() {
   );
 
   const smartSection = (
-    <div className="flex flex-col">
-      {/* Title row — an accordion like the Edit panel's sections. Folded while a
-          manual removal is going on (open it again any time). */}
+    <section className="flex flex-col">
       <div className="flex h-6 items-center gap-2">
-        <button
-          type="button"
-          aria-expanded={smartOpen}
-          onClick={() => setSmartPinned(!smartOpen)}
-          className="flex items-center gap-2"
-        >
-          <CaretDown
-            size={12}
-            weight="fill"
-            className={`text-neutral-400 transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${smartOpen ? "" : "-rotate-90"}`}
-          />
-          <SectionTitle>Smart Object Removal</SectionTitle>
-        </button>
+        <SectionTitle>Smart Object Removal</SectionTitle>
         <span className="rounded border border-white/15 px-1.5 py-px text-[10px] font-medium text-neutral-200">
           Beta
         </span>
+        {/* Like Manual Patch's: takes back what this section removed and
+            returns it to its opening state (replaces "Reset preview"). */}
+        <span className="ml-auto">
+          <IconButton
+            icon={ArrowCounterClockwise}
+            label="Reset smart removals"
+            tooltipAlign="end"
+            variant="flat"
+            disabled={!smartRemoved && (!scanned || nothingFound)}
+            onClick={() => {
+              resetRemovals("smart");
+              setScanned(false);
+              if (selected.size) setPicks(NO_OBJECTS);
+            }}
+          />
+        </span>
       </div>
-      {/* Height animates (grid rows 0fr ⇄ 1fr) with a fade, so folding and
-          opening glide instead of jumping. Kept mounted; inert while folded. */}
-      <div
-        inert={!smartOpen}
-        aria-hidden={!smartOpen}
-        className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${
-          smartOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
-        }`}
-      >
-        <div className="min-h-0 overflow-hidden">
-        <div className="flex flex-col gap-2 pt-2">
+      {/* Subtext under the title: what it does, or that this photo had nothing. */}
+      {(!scanned || nothingFound) && (
+        <p className="mt-1 text-[13px] leading-5 text-[#ababab]">
+          {nothingFound ? "No distractions detected on this image" : "Removes these distraction types without drawing a mask."}
+        </p>
+      )}
+      <div className="flex flex-col gap-2 pt-2">
           {!scanned ? (
             <>
-              <img
-                src="/patch/graphic.png"
-                alt=""
-                draggable={false}
-                className="w-full rounded object-cover"
-              />
-              <p className="text-[12px] leading-4 text-[#ababab]">
-                Aftershoot currently removes a fixed set of 4 distraction types.
-              </p>
+              <div className="flex flex-wrap gap-2">
+                {REMOVAL_TYPES.map((t) => (
+                  <DistractionChip key={t.type} icon={TYPE_ICONS[t.type]} label={t.type} />
+                ))}
+              </div>
               <div className="mt-1 flex flex-col gap-2">
                 <PrimaryButton
                   onClick={() => {
+                    preselect.current = true;
                     setScanned(true);
                     scanPhoto();
                   }}
@@ -171,16 +177,6 @@ export function PatchPanel() {
                 <SecondaryButton>Remove from All Images</SecondaryButton>
               </div>
             </>
-          ) : results && results.length === 0 ? (
-            <div className="mt-1 flex w-full flex-col items-center gap-4 rounded bg-[#242424] p-5">
-              <Warning size={32} className="text-[#e2e2e2]" />
-              <div className="flex flex-col gap-1 text-center">
-                <p className="text-[16px] font-semibold leading-5 text-[#e2e2e2]">
-                  No distractions detected
-                </p>
-                <p className="text-[13px] leading-4 text-[#ababab]">Think we missed something?</p>
-              </div>
-            </div>
           ) : (
             <>
               <div className="mt-2 grid grid-cols-2 gap-4">
@@ -192,7 +188,7 @@ export function PatchPanel() {
                         size="sm"
                         label={r.label}
                         checked={selected.has(r.label)}
-                        disabled={r.count === null}
+                        disabled={!r.count}
                         onChange={() => toggle(r.label)}
                       />
                       <span className="shrink-0 text-[10px] font-medium leading-3 text-[#777]">
@@ -203,52 +199,65 @@ export function PatchPanel() {
               </div>
               {hasObjects && <div className="mt-2">{overlayToggle}</div>}
               <div className="mt-2 flex flex-col gap-2">
-                <PrimaryButton
-                  disabled={!canRemove}
-                  onClick={() => {
-                    removeDetected([...selected]);
-                    setPicks(NO_OBJECTS);
-                  }}
-                >
-                  {removeLabel}
-                </PrimaryButton>
+                {nothingFound ? (
+                  // Nothing found: every type shows 0 (greyed); scan again instead.
+                  <PrimaryButton
+                    onClick={() => {
+                      preselect.current = true;
+                      scanPhoto(true);
+                    }}
+                  >
+                    Retry
+                  </PrimaryButton>
+                ) : (
+                  <PrimaryButton
+                    disabled={!canRemove}
+                    onClick={() => {
+                      removeDetected([...selected]);
+                      setPicks(NO_OBJECTS);
+                    }}
+                  >
+                    {removeLabel}
+                  </PrimaryButton>
+                )}
                 <SecondaryButton>Remove from All Images</SecondaryButton>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScanned(false);
-                    if (selected.size) setPicks(NO_OBJECTS);
-                  }}
-                  className="text-[11px] text-[#777] hover:text-[#ababab]"
-                >
-                  Reset preview
-                </button>
               </div>
             </>
           )}
-        </div>
-        </div>
       </div>
-    </div>
+    </section>
   );
   const manualSection = (
     <>
       {/* Manual Patch: pick how to mark what to remove on the photo. */}
       <section className="flex flex-col gap-3">
-        <SectionTitle>Manual Patch</SectionTitle>
-        <div className="flex items-center gap-2">
-          {REMOVAL_TOOLS.map((t) => {
-            const active = activeRemovalTool() === t.id;
+        <div className="flex h-6 items-center justify-between">
+          <SectionTitle>Manual Patch</SectionTitle>
+          {/* Back to the photo as it was before anything was removed (Undo in the toast). */}
+          <IconButton
+            icon={ArrowCounterClockwise}
+            label="Reset manual patches"
+            tooltipAlign="end"
+            variant="flat"
+            disabled={!removalsOf(ui.photo).some((r) => !r.smart) && !hasDraft()}
+            onClick={() => resetRemovals("manual")}
+          />
+        </div>
+        {/* Masking's tool grid: four columns, so the tiles are Masking's size. */}
+        <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
+          {PANEL_TOOLS.map((t) => {
+            // Object Brush lives under Brush (the checkbox below), so the
+            // Brush tile is the one lit while it's in hand.
+            const active = t.id === "brush" ? brushTile : activeRemovalTool() === t.id;
             return (
-              <IconButton
+              <RemovalToolTile
                 key={t.id}
                 icon={t.icon}
                 label={t.label}
                 active={active}
-                aria-pressed={active}
                 onClick={() => {
                   // Clicking the active tool puts it down again.
-                  if (!active) void startTool(t.kind, "add", "removal", t.variant);
+                  if (!active) void startTool(t.kind, "add", panelTarget(), t.variant);
                   else if (ui.tool) cancelTool();
                   else maskActions.select(ui.selMask, null);
                 }}
@@ -256,178 +265,69 @@ export function PatchPanel() {
             );
           })}
         </div>
+        {/* Brush's own settings, under its tile. */}
+        {brushTile && <BrushOptions />}
       </section>
-
-      {/* With a draft or an Editing section, its options sit there. */}
-      {!draftLayer() && !editingRemoval && <PatchToolOptions />}
-
-      {/* The ongoing removal (not saved yet). */}
-      <DraftEntry />
-
-      {/* A removed area being changed: up here like the draft, not in the list. */}
-      {editingRemoval && <EditingEntry removal={editingRemoval} />}
     </>
   );
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Once the scan's objects are removed on this photo, Manual Patch moves
-          to the top: what's left to fix is by hand. */}
-      {smartDone ? (
-        <>
-          {manualSection}
-          <div className="h-px bg-white/5" />
-          {smartSection}
-        </>
-      ) : (
-        <>
-          {smartSection}
-          <div className="h-px bg-white/5" />
-          {manualSection}
-        </>
-      )}
-
-      {listed.length > 0 && (
-        <>
-          <div className="h-px bg-white/5" />
-          <section className="flex flex-col gap-3">
-            <SectionTitle>Removed</SectionTitle>
-            <div className="flex flex-col gap-2">
-              {listed.map((r) => (
-                <RemovalRow
-                  key={r.id}
-                  removal={r}
-                  active={ui.selMask === r.id}
-                  addItems={removalMenus(r.id)}
-                />
-              ))}
-            </div>
-            {!hasObjects && overlayToggle}
-          </section>
-        </>
-      )}
+      {/* Manual Patch leads: drawing what to remove is the tool you reach for,
+          and Smart Object Removal is the shortcut under it. */}
+      {manualSection}
+      <div className="h-px bg-white/5" />
+      {smartSection}
     </div>
   );
 }
 
 /**
- * A selected object in a removal: its Feather / Edge. The tools' own settings
- * (brush Size / Feather / Flow, Select Object Feather / Edge) are on the
- * floating toolbar only.
+ * What sits under the Brush tile: its Size, and Object Brush as a mode of the
+ * brush rather than a tool of its own — tick it and painting over something
+ * picks that object out, untick it and the stroke is what it covers. Size is
+ * the same `ui.brush.size` the floating toolbar sets, so the two agree.
  */
-function PatchToolOptions() {
+function BrushOptions() {
   const { ui } = useMaskStore();
-  const mask = layersOf(ui.photo, "removal").find((r) => r.id === ui.selMask) ?? null;
-  const comp = mask?.components.find((c) => c.id === ui.selComp) ?? null;
-  if (ui.tool || !mask || comp?.kind !== "object" || comp.shape.t !== "raster") return null;
-  return <RemovalObjectEdgeOptions comp={comp} layerId={mask.id} />;
-}
-
-/* ---------------------------------------------------------- removal draft */
-
-/**
- * Add / Subtract menus for the draft ("removal") or a removed area (its id):
- * Retouch's own tools only (no Subject / People / Landscape), same as the
- * Manual Patch row and the toolbar.
- */
-function removalMenus(target: string) {
-  return (mode: Mode): RemovalMenuItem[] =>
-    REMOVAL_TOOLS.map((t) => {
-      const I = t.icon;
-      return {
-        label: t.label,
-        icon: <I size={16} weight="light" />,
-        onClick: () => void startTool(t.kind, mode, target, t.variant),
-      };
-    });
-}
-
-/**
- * A removed area being changed (Add / Subtract on it, or painting into it):
- * "Editing “Removal 2”" at the top like the draft, its row, then Clear · Save
- * Changes — the same pair as the bar on the photo. Changes wait for Save
- * Changes; Clear takes it back to what was removed.
- */
-function EditingEntry({ removal }: { removal: Removal }) {
-  const { ui } = useMaskStore();
-  const changed = removalPending(removal);
+  const objectBrush = activeRemovalTool() === "objBrush";
+  // The toolbar's own scale: 0.004–0.4 of the photo shown as 2–200.
+  const size = Math.max(1, Math.round(ui.brush.size / 0.002));
+  const setObjectBrush = (on: boolean) => {
+    const t = removalTool(on ? "objBrush" : "brush");
+    const target = ui.tool?.target ?? panelTarget();
+    if (ui.tool) cancelTool();
+    void startTool(t.kind, "add", target, t.variant);
+  };
   return (
-    <>
-      <section className="flex flex-col gap-3">
-        <div className="flex h-6 items-center gap-2">
-          <SectionTitle>Editing “{removal.name}”</SectionTitle>
-          {changed ? (
-            <span className="rounded border border-white/15 px-1.5 py-px text-[10px] font-medium text-neutral-200">
-              Unsaved
-            </span>
-          ) : (
-            <span className="rounded bg-emerald-500/15 px-1.5 py-px text-[10px] font-medium text-emerald-300">
-              Applied
-            </span>
-          )}
-        </div>
-        <RemovalRow
-          removal={removal}
-          active={ui.selMask === removal.id}
-          addItems={removalMenus(removal.id)}
-        />
-        <p className="text-[11px] leading-4 text-neutral-500">
-          Draw to add, hold ⌥ to subtract. Save Changes to apply.
-        </p>
-        <div className="flex gap-2">
-          <div className="flex-1">
-            <SecondaryButton onClick={() => cancelArea(removal.id)}>Clear</SecondaryButton>
-          </div>
-          <div className="flex-1">
-            <PrimaryButton disabled={!changed || !!ui.busy} onClick={() => removeArea(removal.id)}>
-              Save Changes <span className="ml-1.5 text-white/60">↵</span>
-            </PrimaryButton>
-          </div>
-        </div>
-      </section>
-      <PatchToolOptions />
-    </>
+    <div className="flex flex-col gap-3">
+      <BrushSliderRow
+        label="Size"
+        value={size}
+        min={1}
+        max={200}
+        initial={50}
+        labelWidth={44}
+        onChange={(n) => maskActions.brush({ size: Math.max(0.004, Math.min(0.4, n * 0.002)) })}
+      />
+      <div className="flex min-w-0 items-center gap-2">
+        <Checkbox size="sm" label="Object brush" checked={objectBrush} onChange={setObjectBrush} />
+        <span className="min-w-0 truncate text-[12px] leading-4 text-[#777]">
+          finds the object you paint over
+        </span>
+      </div>
+    </div>
   );
 }
 
 /**
- * The removal being drawn: a "New removal" section (Draft) holding it as one
- * row (no list of its strokes / objects) with Add / Subtract under it, then
- * Clear · Remove. A just-made object's Feather / Edge sit below.
+ * What the panel's tools draw into: the removed area open on the photo (picked
+ * from its pin — so editing a smart one keeps it Smart Object Removal's), else
+ * a new removal.
  */
-function DraftEntry() {
-  const { ui } = useMaskStore();
-  const d = draftLayer();
-  if (!d) return null;
-  return (
-    <>
-      <section className="flex flex-col gap-3">
-        <div className="flex h-6 items-center gap-2">
-          <SectionTitle>New removal</SectionTitle>
-          <span className="rounded border border-white/15 px-1.5 py-px text-[10px] font-medium text-neutral-200">
-            Draft
-          </span>
-        </div>
-        <RemovalRow
-          removal={d}
-          active={ui.selMask === DRAFT_ID}
-          draft
-          addItems={removalMenus("removal")}
-        />
-        <div className="flex gap-2">
-          <div className="flex-1">
-            <SecondaryButton onClick={draftActions.clear}>Clear</SecondaryButton>
-          </div>
-          <div className="flex-1">
-            <PrimaryButton disabled={!!ui.busy} onClick={removeDraft}>
-              Remove <span className="ml-1.5 text-white/60">↵</span>
-            </PrimaryButton>
-          </div>
-        </div>
-      </section>
-      <PatchToolOptions />
-    </>
-  );
+function panelTarget(): string {
+  const { selMask, photo } = getUi();
+  return removalsOf(photo).some((r) => r.id === selMask && r.done) ? selMask! : "removal";
 }
 
 // Same as the section headers in the other loupe panels (WHITE BALANCE,

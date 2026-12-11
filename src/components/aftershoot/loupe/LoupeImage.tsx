@@ -250,6 +250,9 @@ export function LoupeImage({
     window.addEventListener("keyup", onCtrl);
     window.addEventListener("blur", onCtrlBlur);
     const onWheel = (e: WheelEvent) => {
+      // Panels floating over the photo (the Masks card) scroll themselves:
+      // no zoom, pan, brush resize or stepping through the filmstrip.
+      if ((e.target as Element | null)?.closest?.("[data-own-wheel]")) return;
       // Option (Mac) / Alt (Windows) + scroll zooms the photo, like pinch.
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
@@ -284,14 +287,9 @@ export function LoupeImage({
         g.prev = mag;
         g.last = now;
         if (g.decay >= 3) return;
-        if (L.currentPercent <= L.fitPercent * 1.01) {
-          // At fit: one filmstrip step per scroll gesture.
-          if (!g.stepped && Math.abs(e.deltaY) >= 4) {
-            g.stepped = true;
-            L.onScrollStep?.(e.deltaY > 0 ? 1 : -1);
-          }
-          return;
-        }
+        // At fit: two-finger scroll does nothing (it no longer steps through
+        // the filmstrip — the arrow keys and the filmstrip do that).
+        if (L.currentPercent <= L.fitPercent * 1.01) return;
         // Zoomed: pan the photo.
         const c = (v: number, l: number) => Math.max(-l, Math.min(l, v));
         const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
@@ -471,6 +469,8 @@ export function LoupeImage({
   return (
     <div
       ref={canvasRef}
+      // The photo canvas: the floating Masks card can be dragged out of the side panel onto it.
+      data-loupe-canvas
       style={{
         touchAction: "none",
         cursor: marquee || modHeld

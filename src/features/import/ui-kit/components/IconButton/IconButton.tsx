@@ -1,6 +1,7 @@
 import { forwardRef } from 'react'
 import type { ButtonHTMLAttributes } from 'react'
 import type { Icon } from '../../icons'
+import type { TooltipAlign } from '../Tooltip/Tooltip'
 import { HoverTooltip } from '../Tooltip'
 import { edge, hoverTransition, radius, spacing, stroke, surface, type as typeColor } from '../../tokens'
 
@@ -12,6 +13,8 @@ export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
 	label: string
 	/** Shows the label in a tooltip on hover. Turn off where the icon is self-evident, such as an options menu. */
 	hasTooltip?: boolean
+	/** 'end' right-aligns the tooltip to the button, for a button at a container's right edge. */
+	tooltipAlign?: TooltipAlign
 	size?: IconButtonSize
 	/** Overrides the icon's size when the design calls for a glyph smaller or larger than the button's default. */
 	iconSize?: number
@@ -30,14 +33,14 @@ const ICON_SIZE: Record<IconButtonSize, number> = { sm: 14, md: 16 }
 
 /** Reusable icon-only button for repurposing across the app (nav, toolbars, headers). */
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-	{ icon: IconComponent, label, hasTooltip = true, size = 'md', iconSize, active = false, variant = 'default', iconWeight, badgeColor, overlay, style, disabled, ...rest },
+	{ icon: IconComponent, label, hasTooltip = true, tooltipAlign, size = 'md', iconSize, active = false, variant = 'default', iconWeight, badgeColor, overlay, style, disabled, ...rest },
 	ref,
 ) {
 	const box = BOX_SIZE[size]
 	const isFlat = variant === 'flat'
 
 	return (
-		<HoverTooltip message={hasTooltip ? label : undefined} size="compact">
+		<HoverTooltip message={hasTooltip ? label : undefined} size="compact" align={tooltipAlign}>
 			<button
 				ref={ref}
 				type="button"

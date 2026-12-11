@@ -1,16 +1,35 @@
-import { useEffect, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { Minus, Plus } from "@phosphor-icons/react";
-import { BrushToolbar, type ToolbarBrush } from "./BrushToolbar";
-import { activeRemovalTool, REMOVAL_TOOLS, removalTool, type RemovalToolId } from "./removal-tools";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  ArrowCounterClockwise,
+  Button,
+  Check,
+  Divider,
+  DropdownSelector,
+  edge,
+  IconButton,
+  Menu,
+  MinusCircle,
+  PlusCircle,
+  radius,
+  shadow,
+  spacing,
+  stroke,
+  surface,
+  Trash,
+  type Icon,
+  type MenuEntry,
+} from "@/features/import/ui-kit";
+import { activeRemovalTool, REMOVAL_TOOLS } from "./removal-tools";
 import {
   boundsOf,
   brushArmed,
   cancelTool,
   cancelArea,
-  changeBoundsOf,
+  deleteRemoval,
   DRAFT_ID,
   draftActions,
   draftLayer,
+  getUi,
   maskActions,
   maskUrl,
   startTool,
@@ -19,15 +38,24 @@ import {
   removeArea,
   removeDraft,
   useMaskStore,
+  type Component,
+  type Mode,
+  type Removal,
 } from "./mask-store";
 import { maskImageStyle } from "./MaskLayer";
+import { useFill } from "./inpaint";
 
 // Object Removal's own pieces on the photo: what's been removed, the Clear /
 // Remove bar under a drawn area and the scan's preview (drawn by MaskLayer, the
 // canvas both rails share), and its brush toolbar. Change them here for Object
 // Removal only.
 
-/** What's been removed: filled from its surroundings (mocked with a heavy blur of the photo inside the area). */
+/**
+ * What's been removed: filled from its surroundings by MI-GAN (inpaint.ts),
+ * shown under the removal's own mask so its soft edge blends in. Until the
+ * fill is ready (a reload, an Undo), or if the model fails, a heavy blur of
+ * the photo stands in.
+ */
 export function RemovedFills({
   photo,
   src,
@@ -38,7 +66,7 @@ export function RemovedFills({
   photo: string;
   src: string;
   aspect: number;
-  /** The photo box's width in px (sets the blur). */
+  /** The photo box's width in px (sets the stand-in blur). */
   width: number;
   baseFilter?: string;
 }) {
@@ -46,204 +74,407 @@ export function RemovedFills({
     <>
       {removalsOf(photo).map((r) =>
         r.hidden || !r.done?.length ? null : (
-          <div
-            key={`rm-${r.id}`}
-            aria-hidden
-            className="pointer-events-none absolute inset-0 overflow-hidden"
-            style={maskImageStyle(maskUrl({ components: r.done }, aspect))}
-          >
-            <img
-              src={src}
-              alt=""
-              draggable={false}
-              className="absolute inset-0 h-full w-full max-w-none object-cover"
-              style={{
-                filter: `${baseFilter ?? ""} blur(${Math.max(8, (width || 1000) * 0.025)}px)`.trim(),
-                transform: "scale(1.04)",
-              }}
-            />
-          </div>
+          <RemovedFill key={`rm-${r.id}`} done={r.done} src={src} aspect={aspect} width={width} baseFilter={baseFilter} />
         ),
       )}
     </>
   );
 }
 
+function RemovedFill({
+  done,
+  src,
+  aspect,
+  width,
+  baseFilter,
+}: {
+  done: Component[];
+  src: string;
+  aspect: number;
+  width: number;
+  baseFilter?: string;
+}) {
+  // Keyed on the store's aspect, the same one Remove / Save Changes made it with.
+  const fill = useFill(src, done, useMaskStore().ui.aspect);
+  const pct = (v: number) => `${v * 100}%`;
+  return (
+    <div
+      aria-hidden
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+      style={maskImageStyle(maskUrl({ components: done }, aspect))}
+    >
+      {fill ? (
+        <img
+          src={fill.url}
+          alt=""
+          draggable={false}
+          className="absolute max-w-none"
+          style={{
+            left: pct(fill.rect[0]),
+            top: pct(fill.rect[1]),
+            width: pct(fill.rect[2] - fill.rect[0]),
+            height: pct(fill.rect[3] - fill.rect[1]),
+            filter: baseFilter || undefined,
+          }}
+        />
+      ) : (
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          className="absolute inset-0 h-full w-full max-w-none object-cover"
+          style={{
+            filter: `${baseFilter ?? ""} blur(${Math.max(8, (width || 1000) * 0.025)}px)`.trim(),
+            transform: "scale(1.04)",
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 /**
- * A drawn removal waiting: a bar under it. The draft: Clear / Remove. A removed
- * area that was changed: Clear (back to what was removed) / Save Changes.
+ * The draft waiting: Cancel / Remove, where the mouse let go after
+ * drawing it (or under the draft, if it wasn't drawn by a drag). A removed
+ * area is changed from its pin's edit bar instead — RemovalEditBar.
  */
 export function RemovalActionBar({
   photo,
   k,
+  at,
   onPointerDown,
   onPointerMove,
 }: {
   photo: string;
   /** On-screen px per layer px: keeps the bar's gap the same at any zoom. */
   k: number;
+  /** Where the last drag ended (0–1 of the photo). */
+  at: [number, number] | null;
   onPointerDown: (e: ReactPointerEvent) => void;
   onPointerMove: (e: ReactPointerEvent) => void;
 }) {
   const { ui } = useMaskStore();
-  const isDraft = ui.selMask === DRAFT_ID;
-  const r = isDraft ? draftLayer() : removalsOf(photo).find((x) => x.id === ui.selMask);
-  // Under what was drawn: the whole draft, or just the change on a removed area.
-  const b = r && removalPending(r) ? ((!isDraft && changeBoundsOf(r)) || boundsOf(r)) : null;
-  if (!r || !b) return null;
+  const barRef = useRef<HTMLDivElement>(null);
+  // Below the point; above it when there's no room below. Gap = 12px each side.
+  const nudge = useKeepInside(barRef, "down", (h) => h + 24);
+  if (ui.selMask !== DRAFT_ID) return null;
+  const d = draftLayer();
+  const b = d && removalPending(d) ? boundsOf(d) : null;
+  if (!d || !b) return null;
+  const [x, y] = at ?? [(b[0] + b[2]) / 2, b[3]];
   return (
     <div
+      ref={barRef}
       data-loupe-ui="brush"
-      className="absolute flex items-center gap-1 rounded-[8px] bg-black/70 p-1 backdrop-blur-sm"
+      className="absolute flex items-center whitespace-nowrap"
       style={{
-        left: `${Math.max(8, Math.min(92, ((b[0] + b[2]) / 2) * 100))}%`,
-        top: `${Math.min(94, b[3] * 100)}%`,
-        marginTop: 10 / k,
-        transform: "translateX(-50%) scale(calc(1 / var(--k, 1)))",
+        left: `${x * 100}%`,
+        top: `${y * 100}%`,
+        marginTop: 12 / k,
+        gap: spacing[4],
+        padding: spacing[4],
+        background: surface.elevated,
+        border: `${stroke[0]} solid ${edge.default}`,
+        borderRadius: radius.lg,
+        boxShadow: shadow.elevated,
+        transform: `translateX(-50%) scale(calc(1 / var(--k, 1))) translate(${nudge.x}px, ${nudge.y}px)`,
         transformOrigin: "top center",
         zIndex: 5,
       }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
     >
-      <button
-        type="button"
-        onClick={() => (isDraft ? draftActions.clear() : cancelArea(r.id))}
-        className="rounded-[5px] px-2.5 py-1 text-[12px] text-[#ababab] transition-colors hover:bg-white/10 hover:text-white"
-      >
-        Clear
-      </button>
-      <button
-        type="button"
-        onClick={() => (isDraft ? removeDraft() : removeArea(r.id))}
-        className="rounded-[5px] bg-blue-500/80 px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-blue-500"
-      >
-        {isDraft ? "Remove" : "Save Changes"}
-      </button>
+      <Button variant="ghost" size="xs" onClick={() => draftActions.clear()}>
+        Cancel
+      </Button>
+      <Button variant="secondary" size="xs" disabled={!!ui.busy} onClick={() => removeDraft()}>
+        Remove
+      </Button>
     </div>
   );
 }
 
-/* --------------------------------------------------------------- toolbar */
+/* ------------------------------------------------------ pins + edit bar */
 
-// The shared floating toolbar (BrushToolbar, Masking's look), driven by Object
-// Removal's own brush / Select Object settings. The pill picks the same tools
-// as the Manual Patch row (removal-tools): Brush, Object Brush, Object Box,
-// Lasso. The bar holds that tool's Add / Subtract; clicking the pressed one
-// puts the tool down. With nothing selected it starts a new removal. Until a
-// tool is picked, the tool list stays open (no tool chosen for you).
+/** Room kept between a floating bar / tooltip and the canvas edge. */
+const EDGE_GAP = 8;
 
-const plusMinus = (icon: ReactNode, sign: "add" | "subtract") => (
-  <span className="relative">
-    {icon}
-    {sign === "add" ? (
-      <Plus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
-    ) : (
-      <Minus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
-    )}
-  </span>
-);
+/**
+ * The part of the screen an element can show in: its window, cut down by every
+ * ancestor that clips (the canvas, the zoomed photo layer).
+ */
+function visibleRect(el: HTMLElement) {
+  let l = 0;
+  let t = 0;
+  let r = window.innerWidth;
+  let b = window.innerHeight;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const cs = getComputedStyle(p);
+    if (cs.overflowX === "visible" && cs.overflowY === "visible") continue;
+    const c = p.getBoundingClientRect();
+    l = Math.max(l, c.left);
+    t = Math.max(t, c.top);
+    r = Math.min(r, c.right);
+    b = Math.min(b, c.bottom);
+  }
+  return { l, t, r, b };
+}
 
-export function RemovalBrushToolbar() {
+/**
+ * Keeps a floating bar / tooltip inside the visible canvas. Returns a nudge in
+ * screen px to add to its transform (after its 1/k scale). If it runs off the
+ * edge it opens towards, it flips across its point by `flip(height)` px, then
+ * slides back in from any edge it still crosses.
+ */
+function useKeepInside(ref: React.RefObject<HTMLElement | null>, opens: "up" | "down", flip: (h: number) => number) {
+  const [nudge, setNudge] = useState({ x: 0, y: 0 });
+  // Every render (zoom, pan, a new point): measured against where it'd sit un-nudged.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const v = visibleRect(el);
+    const box = el.getBoundingClientRect();
+    const left = box.left - nudge.x;
+    const top = box.top - nudge.y;
+    const { width: w, height: h } = box;
+    let x = 0;
+    if (left + w > v.r - EDGE_GAP) x = v.r - EDGE_GAP - (left + w);
+    if (left + x < v.l + EDGE_GAP) x = v.l + EDGE_GAP - left;
+    let y = 0;
+    if (opens === "down" && top + h > v.b - EDGE_GAP) y = -flip(h);
+    if (opens === "up" && top < v.t + EDGE_GAP) y = flip(h);
+    if (top + y + h > v.b - EDGE_GAP) y = v.b - EDGE_GAP - (top + h);
+    if (top + y < v.t + EDGE_GAP) y = v.t + EDGE_GAP - top;
+    if (Math.round(x) !== Math.round(nudge.x) || Math.round(y) !== Math.round(nudge.y)) setNudge({ x, y });
+  });
+  return nudge;
+}
+
+/** Where a removed area's pin sits: the middle of what was removed. */
+function pinAt(r: Removal): [number, number] | null {
+  const b = boundsOf({ components: r.done ?? r.components });
+  if (!b) return null;
+  const c = (v: number) => Math.max(0.03, Math.min(0.97, v));
+  return [c((b[0] + b[2]) / 2), c((b[1] + b[3]) / 2)];
+}
+
+/** What the pin's tooltip calls a removal: a smart one by what it found. */
+const pinName = (r: Removal) =>
+  r.smart && r.components[0]?.label ? r.components[0].label.replace(/\s+\d+$/, "") : r.name;
+
+/**
+ * A dot on every removed area. Hover: "<name> · click to edit". Click: selects
+ * it, which opens its edit bar (RemovalEditBar).
+ */
+export function RemovalPins({
+  photo,
+  onPointerDown,
+}: {
+  photo: string;
+  onPointerDown: (e: ReactPointerEvent) => void;
+}) {
   const { ui } = useMaskStore();
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  // Last tool picked here or in the panel; none yet = the tool list stays open.
-  const [picked, setPicked] = useState<RemovalToolId | null>(null);
-  const armed = brushArmed();
-  const b = ui.brush;
-  // The tool in hand wins; otherwise the one last picked in the pill.
-  const inHand = activeRemovalTool();
+  const [hover, setHover] = useState<string | null>(null);
+  // Pins hidden (drawing, a tool picked, leaving): no hover overlay left behind.
+  useEffect(() => () => maskActions.hover(null), []);
+  return (
+    <>
+      {removalsOf(photo).map((r) => {
+        if (!r.done?.length) return null;
+        const at = pinAt(r);
+        if (!at) return null;
+        const active = ui.selMask === r.id;
+        return (
+          <div
+            key={r.id}
+            className="absolute"
+            style={{
+              left: `${at[0] * 100}%`,
+              top: `${at[1] * 100}%`,
+              zIndex: active ? 4 : 3,
+              transform: "scale(calc(1 / var(--k, 1)))",
+              transformOrigin: "0 0",
+            }}
+          >
+            {hover === r.id && !active && <PinTooltip text="Click to edit" />}
+            <button
+              type="button"
+              aria-label={`${pinName(r)}: click to edit`}
+              data-loupe-ui="brush"
+              onPointerDown={onPointerDown}
+              onPointerEnter={() => {
+                setHover(r.id);
+                // Its mask overlay shows while the pin is hovered (MaskLayer).
+                maskActions.hover(r.id);
+              }}
+              onPointerLeave={() => {
+                setHover((h) => (h === r.id ? null : h));
+                if (getUi().hoverMask === r.id) maskActions.hover(null);
+              }}
+              onClick={() => maskActions.select(active ? null : r.id, null)}
+              className="absolute h-[18px] w-[18px] -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-white transition-shadow"
+              style={{
+                background: "#3b82f6",
+                opacity: r.hidden ? 0.5 : 1,
+                boxShadow: active
+                  ? "0 0 0 2px rgba(59,130,246,0.55), 0 1px 4px rgba(0,0,0,0.6)"
+                  : "0 0 0 1px rgba(0,0,0,0.35), 0 1px 4px rgba(0,0,0,0.5)",
+              }}
+            />
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/** A pin's hover label: centred above it; below it, or slid in, near an edge. */
+function PinTooltip({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // 18px over the pin's centre; flipped, 18px under it.
+  const nudge = useKeepInside(ref, "up", (h) => h + 36);
+  return (
+    <div
+      ref={ref}
+      className="pointer-events-none absolute bottom-[18px] left-0 whitespace-nowrap rounded-[8px] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#1a1a1a] shadow-[0_4px_12px_rgba(0,0,0,0.35)]"
+      style={{ transform: `translate(calc(-50% + ${nudge.x}px), ${nudge.y}px)` }}
+    >
+      {text}
+    </div>
+  );
+}
+
+/**
+ * A selected removed area's bar, under its pin: Add ▾ / Subtract ▾ (the brush
+ * types — adding paints more into the removal, subtracting erases from it),
+ * then Clear Selection (drop the unsaved changes) | ✓ (save: re-fill it; nothing changed
+ * = close) and Delete. Hidden while a stroke is being drawn.
+ */
+export function RemovalEditBar({
+  photo,
+  hidden,
+  onPointerDown,
+  onPointerMove,
+}: {
+  photo: string;
+  /** While a stroke is being drawn. */
+  hidden?: boolean;
+  onPointerDown: (e: ReactPointerEvent) => void;
+  onPointerMove: (e: ReactPointerEvent) => void;
+}) {
+  const { ui } = useMaskStore();
+  const [menu, setMenu] = useState<Mode | null>(null);
+  const addRef = useRef<HTMLSpanElement>(null);
+  const subRef = useRef<HTMLSpanElement>(null);
+  const r = removalsOf(photo).find((x) => x.id === ui.selMask && x.done?.length);
+  const at = r ? pinAt(r) : null;
+  // Under the pin; above it when there's no room below (18px gap each side).
+  const barRef = useRef<HTMLDivElement>(null);
+  const nudge = useKeepInside(barRef, "down", (h) => h + 36);
+  // A different removal selected, or none, or drawing: close the menu.
+  useEffect(() => setMenu(null), [r?.id, hidden]);
+  // The kit's Menu closes on mousedown, which the photo swallows (it prevents
+  // default to paint): close it on any pointer-down outside it as well.
   useEffect(() => {
-    if (inHand) setPicked(inHand);
-  }, [inHand]);
-  const chosen = inHand ?? picked;
-  const current = chosen ?? "brush";
-  const tool = removalTool(current);
-  const shapeTool = current !== "brush" && ui.tool?.kind === tool.kind ? ui.tool : null;
-  // Where a tool picked here goes: the tool in hand's removal, else the
-  // selected removed area, else the draft / a new removal.
-  const saved = ui.selMask && ui.selMask !== DRAFT_ID && removalsOf(ui.photo).some((r) => r.id === ui.selMask);
-  const target = ui.tool ? ui.tool.target : saved && ui.selMask ? ui.selMask : "removal";
-  const size = Math.max(1, Math.round(b.size / 0.002));
-  const setBrushSize = (n: number) => maskActions.brush({ size: Math.max(0.004, Math.min(0.4, n * 0.002)) });
+    if (!menu) return;
+    const close = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (t?.closest?.('[role="menu"]') || barRef.current?.contains(t)) return;
+      setMenu(null);
+    };
+    window.addEventListener("pointerdown", close, true);
+    return () => window.removeEventListener("pointerdown", close, true);
+  }, [menu]);
+  if (!r || !at || hidden || ui.busy) return null;
+  const changed = removalPending(r);
+  // The tool in hand on this removal (lights Add or Subtract, ticks its type).
+  const tool = ui.tool?.target === r.id ? ui.tool : null;
+  const brushOnIt = !ui.tool && ui.editing === r.id && brushArmed();
+  const mode: Mode | null = tool ? tool.mode : brushOnIt ? (ui.brush.erase ? "subtract" : "add") : null;
+  const current = mode ? activeRemovalTool() : null;
 
-  const startShape = (id: RemovalToolId, mode: "add" | "subtract") => {
-    const t = removalTool(id);
-    void startTool(t.kind, mode, target, t.variant);
-  };
-  const startBrush = (erase: boolean) => {
-    if (ui.tool) cancelTool();
-    void startTool("brush", "add", target).then(() => maskActions.brush({ erase }));
-  };
-  const pick = (id: RemovalToolId) => {
-    setPicked(id);
-    if (id === inHand) return;
-    if (id === "brush") startBrush(false);
-    else startShape(id, "add");
-  };
+  const entries = (m: Mode): MenuEntry[] =>
+    REMOVAL_TOOLS.map((t) => ({
+      key: t.id,
+      label: t.label,
+      icon: t.icon,
+      isChecked: mode === m && current === t.id,
+      onSelect: () => {
+        if (ui.tool) cancelTool();
+        void startTool(t.kind, m, r.id, t.variant);
+      },
+    }));
+  const picker = (m: Mode, label: string, icon: Icon, ref: React.RefObject<HTMLSpanElement | null>) => (
+    <span ref={ref} className="inline-flex">
+      <DropdownSelector
+        icon={icon}
+        label={label}
+        labelTextStyle="body-13"
+        active={mode === m}
+        isOpen={menu === m}
+        onToggle={() => setMenu(menu === m ? null : m)}
+        onClose={() => setMenu(null)}
+      />
+      <Menu isOpen={menu === m} onClose={() => setMenu(null)} anchorRef={ref} entries={entries(m)} />
+    </span>
+  );
 
-  const Ico = tool.icon;
-  const objectRows = [
-    { label: "Feather", value: ui.objectOpts.feather, min: 0, max: 100, initial: 0, onChange: (v: number) => maskActions.objectOpts({ feather: v }) },
-    { label: "Edge", value: ui.objectOpts.edge, min: -100, max: 100, initial: 0, centered: true, onChange: (v: number) => maskActions.objectOpts({ edge: v }) },
-  ];
-  // Nothing to subtract from until there's a draft or a removed area.
-  const empty = target === "removal" && !draftLayer();
-  const brush: ToolbarBrush = {
-    mode: current === "brush" ? (b.erase ? "subtract" : "add") : shapeTool?.mode === "subtract" ? "subtract" : "add",
-    off: current === "brush" ? !armed : !shapeTool,
-    toggleMode: (m) => {
-      if (current !== "brush") {
-        if (shapeTool && shapeTool.mode === m) return cancelTool();
-        return startShape(current, m);
-      }
-      const erase = m === "subtract";
-      if (armed && erase === b.erase) return cancelTool();
-      if (armed) return maskActions.brush({ erase });
-      startBrush(erase);
-    },
-    icons:
-      current === "brush"
-        ? undefined
-        : { add: plusMinus(<Ico size={16} />, "add"), subtract: plusMinus(<Ico size={16} />, "subtract") },
-    labels:
-      current === "brush"
-        ? { add: "Brush · Add", subtract: "Brush · Subtract (hold ⌥)" }
-        : { add: `${tool.label} · Add`, subtract: `${tool.label} · Subtract` },
-    disableSubtract: empty,
-    // Object Box and Lasso have no brush size; Lasso has no settings at all.
-    hideSize: current === "objBox" || current === "lasso",
-    rows:
-      current === "objBrush"
-        ? [{ label: "Brush Size", value: size, min: 1, max: 200, initial: 50, onChange: setBrushSize }, ...objectRows]
-        : current === "objBox"
-          ? objectRows
-          : current === "lasso"
-            ? []
-            : undefined,
-    tools: REMOVAL_TOOLS.map((t) => {
-      const I = t.icon;
-      return { id: t.id, label: t.label, icon: <I size={20} />, onSelect: () => pick(t.id) };
-    }),
-    activeToolId: chosen ?? undefined,
-    toolsOpen: !chosen,
-    disabled: !!ui.busy,
-    size,
-    setSize: (v) => setBrushSize(typeof v === "function" ? v(size) : v),
-    feather: Math.round(b.feather * 100),
-    setFeather: (n) => maskActions.brush({ feather: n / 100 }),
-    opacity: Math.round(b.flow * 100),
-    setOpacity: (n) => maskActions.brush({ flow: Math.max(0.01, n / 100) }),
-    defaultOpacity: 100,
-    menu,
-    setMenu,
-    // Reset: the draft clears; on a removed area, its last brush stroke goes.
-    clear: () => {
-      if (target === "removal" || target === DRAFT_ID) return draftActions.clear();
-      const r = removalsOf(ui.photo).find((x) => x.id === target);
-      const last = r?.components[r.components.length - 1];
-      if (r && last && last.kind === "brush") maskActions.deleteComp(r.id, last.id);
-    },
-  };
-  return <BrushToolbar brush={brush} />;
+  return (
+    <div
+      ref={barRef}
+      data-loupe-ui="brush"
+      className="absolute flex items-center"
+      style={{
+        left: `${at[0] * 100}%`,
+        top: `${at[1] * 100}%`,
+        gap: spacing[4],
+        padding: spacing[4],
+        background: surface.elevated,
+        border: `${stroke[0]} solid ${edge.default}`,
+        borderRadius: radius.lg,
+        boxShadow: shadow.elevated,
+        // Starts just under the pin, its left edge a little left of it.
+        transform: `scale(calc(1 / var(--k, 1))) translate(${-24 + nudge.x}px, ${18 + nudge.y}px)`,
+        transformOrigin: "0 0",
+        zIndex: 5,
+      }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+    >
+      {picker("add", "Add", PlusCircle, addRef)}
+      {picker("subtract", "Subtract", MinusCircle, subRef)}
+      <div style={{ margin: `0 ${spacing[2]}` }}>
+        <Divider orientation="vertical" size={20} />
+      </div>
+      <IconButton
+        icon={ArrowCounterClockwise}
+        label="Clear Selection"
+        disabled={!changed}
+        onClick={() => {
+          if (ui.tool) cancelTool();
+          cancelArea(r.id);
+        }}
+      />
+      <div style={{ margin: `0 ${spacing[2]}` }}>
+        <Divider orientation="vertical" size={20} />
+      </div>
+      <IconButton
+        icon={Check}
+        label={changed ? "Save changes" : "Done"}
+        onClick={() => {
+          if (ui.tool) cancelTool();
+          if (changed) removeArea(r.id);
+          else maskActions.select(null, null);
+        }}
+      />
+      <IconButton
+        icon={Trash}
+        label="Delete removal"
+        onClick={() => {
+          if (ui.tool) cancelTool();
+          deleteRemoval(r.id);
+        }}
+      />
+    </div>
+  );
 }

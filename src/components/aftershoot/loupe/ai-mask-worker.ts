@@ -65,15 +65,28 @@ function loadOrt() {
 }
 
 const sessions: Record<string, Promise<any>> = {};
+/** A session can't run twice at once ("Session already started"): e.g. the
+ *  photo still encoding for Select Object when the first box comes in, or two
+ *  photos analysed together. Later runs wait for the one in progress. */
+function oneRunAtATime(s: any) {
+  let last: Promise<unknown> = Promise.resolve();
+  const run = s.run.bind(s);
+  s.run = (...args: unknown[]) => {
+    const next = last.then(() => run(...args));
+    last = next.catch(() => undefined);
+    return next;
+  };
+  return s;
+}
 // CPU (WASM) only. WebGPU was tried for the fp32 models, but ONNX Runtime sets
 // its backend up once for the whole worker: when that WebGPU setup stalls (as
 // it did on the hosted site, where the CPU models load at the same time),
 // every session waits on it forever, and Select Object stays on "Selecting…".
 function session(name: string) {
   if (!sessions[name]) {
-    sessions[name] = loadOrt().then((o) =>
-      o.InferenceSession.create(`/models/${name}.onnx`, { executionProviders: ["wasm"] }),
-    );
+    sessions[name] = loadOrt()
+      .then((o) => o.InferenceSession.create(`/models/${name}.onnx`, { executionProviders: ["wasm"] }))
+      .then(oneRunAtATime);
     // A failed load (network blip) is retried next time, not cached as failed.
     sessions[name].catch(() => delete sessions[name]);
   }
@@ -218,10 +231,22 @@ async function detectPeople(tensor: any, faces: BBox[]): Promise<BBox[]> {
 
 /* ------------------------------------------------------------------ SAM */
 
-let samCache: { src: string; emb: any; w: number; h: number; scale: number } | null = null;
+type SamEmbedding = { src: string; emb: any; w: number; h: number; scale: number };
+/** The current photo's encoding, shared: the warm-up on opening Masking and the
+ *  first box wait on the same run rather than encoding the photo twice. */
+let samCache: { src: string; p: Promise<SamEmbedding> } | null = null;
 
-async function samEncode(src: string) {
-  if (samCache?.src === src) return samCache;
+function samEncode(src: string): Promise<SamEmbedding> {
+  if (samCache?.src === src) return samCache.p;
+  const p = encodeForSam(src);
+  samCache = { src, p };
+  p.catch(() => {
+    if (samCache?.p === p) samCache = null;
+  });
+  return p;
+}
+
+async function encodeForSam(src: string): Promise<SamEmbedding> {
   const o = await loadOrt();
   const enc = await session("mobile_sam_encoder");
   const img = await bitmapOf(src);
@@ -229,8 +254,7 @@ async function samEncode(src: string) {
   const data = pixels(img, SAM_SIZE, SAM_SIZE, Math.round(img.width * scale), Math.round(img.height * scale));
   const t = chw(data, SAM_SIZE * SAM_SIZE, (v, c) => (v - SAM_MEAN[c]) / SAM_STD[c]);
   const out = await enc.run({ images: new o.Tensor("float32", t, [1, 3, SAM_SIZE, SAM_SIZE]) });
-  samCache = { src, emb: out[enc.outputNames[0]], w: img.width, h: img.height, scale };
-  return samCache;
+  return { src, emb: out[enc.outputNames[0]], w: img.width, h: img.height, scale };
 }
 
 /** Mask size: the photo at 1024 on the long side. */

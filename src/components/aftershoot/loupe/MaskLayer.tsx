@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { sliderKey, useAlbumHistoryContext } from "../history/album-history";
 import { prefetchAnalyses, warmObjectModel } from "./ai-masks";
 import { SAMPLE_COUNT, sampleUrl } from "../cull-data";
-import { RemovalActionBar, RemovedFills } from "./RemovalCanvas";
+import { RemovalActionBar, RemovalEditBar, RemovalPins, RemovedFills } from "./RemovalCanvas";
 import { scanPreviewOf } from "./removal-tools";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
 import { BrushToolbar, BrushToolbarDocked, type ToolbarBrush } from "./BrushToolbar";
@@ -47,6 +47,7 @@ import {
   type Shape,
   type P,
   type Scope,
+  objectPartInHand,
 } from "./mask-store";
 
 // Everything masking draws on the photo, inside the photo's own box (so it
@@ -139,11 +140,6 @@ export function MaskLayer({
     maskActions.setPhoto(key, src);
   }, [key, src]);
 
-  // Object select: load the object model and encode this photo as soon as
-  // Masking opens, so the first box gets a mask at once.
-  useEffect(() => {
-    if (interactive && src) warmObjectModel(src);
-  }, [interactive, src]);
   // The store follows the rail this layer is open in — re-asserted whenever
   // they differ (e.g. after the store module reloads), not just on rail change.
   useEffect(() => {
@@ -154,6 +150,12 @@ export function MaskLayer({
     if (!interactive || scope !== "removal") draftActions.discard();
   }, [interactive, scope]);
   useEffect(() => () => draftActions.discard(), []);
+
+  // Object select: load the object model and encode this photo as soon as
+  // Masking or Object Removal opens, so the first box gets a mask at once.
+  useEffect(() => {
+    if (interactive && src) warmObjectModel(src);
+  }, [interactive, src]);
 
   // Opening Masking analyses the photo with the AI models — once per photo
   // file, kept forever (IndexedDB), so Subject / People / Background are instant.
@@ -352,6 +354,9 @@ export function MaskLayer({
   };
   // Moves are coalesced to one per frame (latest point wins): mouse moves come
   // faster than a mask can be re-rendered. `raw` passes every point (strokes).
+  // Where the last drag (a stroke, a box, a lasso) let go: Object Removal's
+  // Cancel / Remove Object bar appears there.
+  const [lastUp, setLastUp] = useState<P | null>(null);
   const track = (onMove: (p: P) => void, onUp?: (p: P) => void, raw = false) => {
     setDragging(true);
     let frame = 0;
@@ -372,7 +377,9 @@ export function MaskLayer({
       cancelAnimationFrame(frame);
       flush();
       setDragging(false);
-      onUp?.(toPt(ev));
+      const end = toPt(ev);
+      setLastUp(end);
+      onUp?.(end);
     };
     window.addEventListener("pointermove", mv);
     window.addEventListener("pointerup", up);
@@ -583,9 +590,13 @@ export function MaskLayer({
     pickPreview ||
     // Overlay = the selected mask, only while Show Overlay is on. Nothing
     // appears / disappears on hover or while dragging.
-    (ui.overlay.show && sel.mask) ||
-    // A drawn area waiting for Remove / Cancel always shows, overlay on or off.
-    (removing && sel.mask && removalPending(sel.mask) && sel.mask) ||
+    // A tool picked for a NEW mask (Brush, Object, gradients, …) starts
+    // clean: the previously selected mask's overlay goes right away.
+    (ui.overlay.show && !(ui.tool && ui.tool.target === "new") && sel.mask) ||
+    // Object Removal: the selected area always shows (the draft, or a removed
+    // area opened from its pin), overlay on or off; else the one whose pin is hovered.
+    (removing && sel.mask) ||
+    (removing && !ui.tool && layers.find((l) => l.id === ui.hoverMask)) ||
     null;
   const objArmed = interactive && objectArmed();
   const objBrush = objArmed && objectVariant() === "brush" && !space;
@@ -743,9 +754,27 @@ export function MaskLayer({
             )
           )}
 
-          {/* Pins */}
+          {/* Object Removal: a dot on each removed area (hover: name · click to
+              edit), and the selected one's Add / Subtract / ✓ / delete bar. */}
+          {removing && ui.pins && !ui.tool && !dragging && <RemovalPins photo={key} onPointerDown={stopDown} />}
+          {removing && (
+            <RemovalEditBar
+              photo={key}
+              hidden={dragging}
+              onPointerDown={stopDown}
+              onPointerMove={(e) => {
+                e.stopPropagation();
+                if (cursorRef.current) cursorRef.current.style.opacity = "0";
+              }}
+            />
+          )}
+
+          {/* Pins — hidden while dragging (a gradient's handles, a stroke, …)
+              so they don't sit on top of what you're working on. */}
           {ui.pins &&
+            !removing &&
             !ui.tool &&
+            !dragging &&
             layers.map((m) => {
               const pin = pinOf(m);
               if (!pin) return null;
@@ -886,6 +915,7 @@ export function MaskLayer({
             <RemovalActionBar
               photo={key}
               k={k}
+              at={lastUp}
               onPointerDown={stopDown}
               onPointerMove={(e) => {
                 e.stopPropagation();
@@ -1006,6 +1036,8 @@ export function useMaskBrush(docked = false): ToolbarBrush {
   // The tool in hand wins; otherwise the one last picked in the pill.
   const current: BarTool = objArmed ? (ui.objectMode === "brush" ? "objBrush" : "objBox") : armed ? "brush" : picked;
   const isObj = current !== "brush";
+  // An existing Object part being tuned: the sliders show (and change) its own values.
+  const objPartHand = isObj ? objectPartInHand() : null;
   // Where a tool picked here goes: the tool in hand's mask, else the selected one.
   const target = ui.tool ? ui.tool.target : (ui.selMask ?? "new");
   // Size: the photo-width fraction shown on the proto's 1–200 scale.
@@ -1059,8 +1091,8 @@ export function useMaskBrush(docked = false): ToolbarBrush {
           ...(current === "objBrush"
             ? [{ label: "Brush Size", value: size, min: 1, max: 200, initial: 50, onChange: (n: number) => maskActions.brush({ size: Math.max(0.004, Math.min(0.4, n * 0.002)) }) }]
             : []),
-          { label: "Feather", value: ui.objectOpts.feather, min: 0, max: 100, initial: 0, onChange: (v: number) => maskActions.objectOpts({ feather: v }) },
-          { label: "Edge", value: ui.objectOpts.edge, min: -100, max: 100, initial: 0, centered: true, onChange: (v: number) => maskActions.objectOpts({ edge: v }) },
+          { label: "Feather", value: objPartHand?.feather ?? ui.objectOpts.feather, min: 0, max: 100, initial: 0, onChange: (v: number) => maskActions.objectOpts({ feather: v }) },
+          { label: "Edge", value: objPartHand?.edge ?? ui.objectOpts.edge, min: -100, max: 100, initial: 0, centered: true, onChange: (v: number) => maskActions.objectOpts({ edge: v }) },
         ]
       : undefined,
     // Docked (side panel): only the tool in hand's own controls, no tool picks.

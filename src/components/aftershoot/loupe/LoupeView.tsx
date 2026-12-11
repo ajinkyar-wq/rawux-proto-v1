@@ -26,9 +26,8 @@ import {
   MaskVersionSelector,
   setMaskFaceImage,
 } from "./MaskingPanel";
-import { RemovalBrushToolbar } from "./RemovalCanvas";
 import { EditedPhotoGL } from "./PhotoGL";
-import { maskKeyFor, masksOf, removalsOf, useMaskStore } from "./mask-store";
+import { anyBrushArmed, getUi, maskActions, maskKeyFor, masksOf, removalsOf, useMaskStore } from "./mask-store";
 import { toolOfKey } from "../history/edit-state";
 import {
   COMPARE_DEFAULT,
@@ -575,6 +574,16 @@ export function LoupeView({
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <LoupeImage
                   image={selectedIndex}
+                  // Masking / Object Removal with a brush in hand: two-finger scroll
+                  // (or the wheel) sizes the brush instead of panning or stepping photos.
+                  onBrushWheel={
+                    maskRail && anyBrushArmed()
+                      ? (dy) => {
+                          const size = getUi().brush.size * Math.exp(-dy * 0.0025);
+                          maskActions.brush({ size: Math.max(0.004, Math.min(0.4, size)) });
+                        }
+                      : undefined
+                  }
                   onScrollStep={(d) =>
                     onSelectIndex(Math.max(0, Math.min(selectedIndex + d, albumLast())))
                   }
@@ -670,8 +679,9 @@ export function LoupeView({
                   }
                   canvasOverlay={
                     <>
-                      {/* Brush toolbar: Object Removal's. Masking's sits in its side panel
-                      (the Masks list already floats here). */}
+                      {/* Brush toolbar: Masking's sits in its side panel (the Masks list
+                      floats here). Object Removal's tools are in its panel and on
+                      each removed area's edit bar. */}
                       {/* Masking: the Masks list floats over the photo, top right. */}
                       {activeRail === "mask" && <MaskListFloat />}
                       {/* Masking, Version 2: Add / Subtract bar for the selected mask. */}
@@ -680,7 +690,6 @@ export function LoupeView({
                       {activeRail === "mask" && <MaskBrushBarV2 />}
                       {/* Masking: prototype version chooser (blocks the canvas, each time Masking opens). */}
                       {activeRail === "mask" && <MaskVersionSelector />}
-                      {activeRail === "patch" && <RemovalBrushToolbar />}
                       {/* Image info floats over the canvas (ⓘ in the bottom bar). */}
                       {infoOpen && (
                         <ImageInfoCard

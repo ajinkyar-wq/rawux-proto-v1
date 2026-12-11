@@ -78,7 +78,10 @@ export function DropdownSelector({
 						height: 28,
 						padding: `${spacing[6]} ${spacing[8]}`,
 						borderRadius: radius.sm,
-						border: active ? `${stroke[0]} solid ${edge.active}` : 'none',
+						// The active edge is drawn inside (inset shadow), not as a border, so
+						// switching it on doesn't widen the trigger and shift what's next to it.
+						border: 'none',
+						boxShadow: active ? `inset 0 0 0 ${stroke[0]} ${edge.active}` : 'none',
 						background: active ? surface.clearActive : isOpen ? surface.clearHover : surface.clear,
 						color: active ? typeColor.secondary : typeColor.muted,
 						transition: hoverTransition,

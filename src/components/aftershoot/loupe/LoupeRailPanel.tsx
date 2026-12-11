@@ -91,7 +91,8 @@ export function LoupeRailPanel({
           {/* Browse panels (AI Profiles / Presets) open here, left of the panel.
               In the layout flow, so the photo canvas shrinks to make room. */}
           <div ref={slotRef} className="flex h-full shrink-0" />
-          <div className="flex h-full w-[344px] shrink-0 flex-col border-l border-white/5 bg-[#1a1a1a]">
+          {/* data-rail-panel: the floating Masks card docks here when dropped on it. */}
+          <div data-rail-panel className="flex h-full w-[344px] shrink-0 flex-col border-l border-white/5 bg-[#1a1a1a]">
             <ScrollFade
               enabled={!isAI}
               className={`flex min-h-0 flex-1 flex-col ${isAI ? "gap-3 p-4" : "overflow-y-auto p-3"}`}
