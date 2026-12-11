@@ -43,36 +43,40 @@ export type AnalyzeResult = {
   landscape?: Partial<Record<LandKey, AiMaskOut>>;
 };
 
-let ort: any = null;
-async function loadOrt() {
-  if (ort) return ort;
-  const src = await (await fetch("/ort/ort.min.js")).text();
-  ort = new Function(`${src}\nreturn ort;`)();
-  ort.env.wasm.wasmPaths = "/ort/";
-  // Every core when the page is cross-origin isolated (see vite.config), else one.
-  ort.env.wasm.numThreads = (self as any).crossOriginIsolated
-    ? Math.max(1, Math.min(8, navigator.hardwareConcurrency || 4))
-    : 1;
-  return ort;
+// One runtime per worker, even when several models ask for it at once: on a
+// slow network the first fetch is still in flight when the next request comes.
+let ortP: Promise<any> | null = null;
+function loadOrt() {
+  if (!ortP) {
+    ortP = (async () => {
+      const res = await fetch("/ort/ort.min.js");
+      if (!res.ok) throw new Error(`ONNX runtime failed to load (${res.status})`);
+      const o = new Function(`${await res.text()}\nreturn ort;`)();
+      o.env.wasm.wasmPaths = "/ort/";
+      // Every core when the page is cross-origin isolated (see vite.config), else one.
+      o.env.wasm.numThreads = (self as any).crossOriginIsolated
+        ? Math.max(1, Math.min(8, navigator.hardwareConcurrency || 4))
+        : 1;
+      return o;
+    })();
+    ortP.catch(() => (ortP = null));
+  }
+  return ortP;
 }
 
 const sessions: Record<string, Promise<any>> = {};
-/** GPU (WebGPU) when the browser has it, CPU (WASM) otherwise. Int8-quantized
- *  models stay on the CPU: WebGPU has no fast path for their ops. */
-const hasGpu = typeof navigator !== "undefined" && !!(navigator as any).gpu;
+// CPU (WASM) only. WebGPU was tried for the fp32 models, but ONNX Runtime sets
+// its backend up once for the whole worker: when that WebGPU setup stalls (as
+// it did on the hosted site, where the CPU models load at the same time),
+// every session waits on it forever, and Select Object stays on "Selecting…".
 function session(name: string) {
-  if (!sessions[name])
-    sessions[name] = loadOrt().then(async (o) => {
-      const url = `/models/${name}.onnx`;
-      if (hasGpu && !name.includes(".quant")) {
-        try {
-          return await o.InferenceSession.create(url, { executionProviders: ["webgpu"] });
-        } catch (e) {
-          console.warn(`[masking] WebGPU unavailable for ${name}, using CPU`, e);
-        }
-      }
-      return o.InferenceSession.create(url, { executionProviders: ["wasm"] });
-    });
+  if (!sessions[name]) {
+    sessions[name] = loadOrt().then((o) =>
+      o.InferenceSession.create(`/models/${name}.onnx`, { executionProviders: ["wasm"] }),
+    );
+    // A failed load (network blip) is retried next time, not cached as failed.
+    sessions[name].catch(() => delete sessions[name]);
+  }
   return sessions[name];
 }
 

@@ -61,6 +61,17 @@ function call<T>(msg: Record<string, unknown>): Promise<T> {
       if (e.data.ok) p.res(e.data.result);
       else p.rej(new Error(e.data.error));
     };
+    // A worker that dies (out of memory, failed script load) never answers:
+    // fail everything waiting on it and start a fresh one next call, so the
+    // UI shows an error instead of loading forever.
+    worker.onerror = (e) => {
+      e.preventDefault();
+      const err = new Error(`AI mask worker crashed: ${e.message || "unknown error"}`);
+      for (const p of pending.values()) p.rej(err);
+      pending.clear();
+      worker?.terminate();
+      worker = null;
+    };
   }
   const id = ++seq;
   return new Promise<T>((res, rej) => {
