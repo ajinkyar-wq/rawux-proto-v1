@@ -345,32 +345,14 @@ function PinTooltip({ text }: { text: string }) {
 }
 
 /**
- * A selected removed area's bar, under its pin: Add ▾ / Subtract ▾ (the brush
- * types — adding paints more into the removal, subtracting erases from it),
- * then Clear Selection (drop the unsaved changes) | ✓ (save: re-fill it; nothing changed
- * = close) and Delete. Hidden while a stroke is being drawn.
+ * The edit controls for the removed area open from its pin: Add ▾ / Subtract ▾ (the brush types — adding paints more
+ * into the removal, subtracting erases from it), Clear Selection (drop the
+ * unsaved changes), ✓ (save: re-fill it; nothing changed = close), Delete.
  */
-export function RemovalEditBar({
-  photo,
-  hidden,
-  onPointerDown,
-  onPointerMove,
-}: {
-  photo: string;
-  /** While a stroke is being drawn. */
-  hidden?: boolean;
-  onPointerDown: (e: ReactPointerEvent) => void;
-  onPointerMove: (e: ReactPointerEvent) => void;
-}) {
+function useEditBar(photo: string, hidden: boolean, barRef: React.RefObject<HTMLElement | null>) {
   const { ui } = useMaskStore();
   const [menu, setMenu] = useState<Mode | null>(null);
-  const addRef = useRef<HTMLSpanElement>(null);
-  const subRef = useRef<HTMLSpanElement>(null);
-  const r = removalsOf(photo).find((x) => x.id === ui.selMask && x.done?.length);
-  const at = r ? pinAt(r) : null;
-  // Under the pin; above it when there's no room below (18px gap each side).
-  const barRef = useRef<HTMLDivElement>(null);
-  const nudge = useKeepInside(barRef, "down", (h) => h + 36);
+  const r = removalsOf(photo).find((x) => x.id === ui.selMask && x.done?.length) ?? null;
   // A different removal selected, or none, or drawing: close the menu.
   useEffect(() => setMenu(null), [r?.id, hidden]);
   // The kit's Menu closes on mousedown, which the photo swallows (it prevents
@@ -384,15 +366,14 @@ export function RemovalEditBar({
     };
     window.addEventListener("pointerdown", close, true);
     return () => window.removeEventListener("pointerdown", close, true);
-  }, [menu]);
-  if (!r || !at || hidden || ui.busy) return null;
-  const changed = removalPending(r);
+  }, [menu, barRef]);
+  const show = !!r && !hidden && !ui.busy;
+  const changed = !!r && removalPending(r);
   // The tool in hand on this removal (lights Add or Subtract, ticks its type).
-  const tool = ui.tool?.target === r.id ? ui.tool : null;
-  const brushOnIt = !ui.tool && ui.editing === r.id && brushArmed();
+  const tool = r && ui.tool?.target === r.id ? ui.tool : null;
+  const brushOnIt = !!r && !ui.tool && ui.editing === r.id && brushArmed();
   const mode: Mode | null = tool ? tool.mode : brushOnIt ? (ui.brush.erase ? "subtract" : "add") : null;
   const current = mode ? activeRemovalTool() : null;
-
   const entries = (m: Mode): MenuEntry[] =>
     REMOVAL_TOOLS.map((t) => ({
       key: t.id,
@@ -400,10 +381,52 @@ export function RemovalEditBar({
       icon: t.icon,
       isChecked: mode === m && current === t.id,
       onSelect: () => {
-        if (ui.tool) cancelTool();
+        if (!r) return;
+        if (getUi().tool) cancelTool();
         void startTool(t.kind, m, r.id, t.variant);
       },
     }));
+  const act = (fn: (id: string) => void) => () => {
+    if (!r) return;
+    if (getUi().tool) cancelTool();
+    fn(r.id);
+  };
+  return {
+    r,
+    show,
+    menu,
+    setMenu,
+    changed,
+    mode,
+    entries,
+    clear: act(cancelArea),
+    save: act((id) => (changed ? removeArea(id) : maskActions.select(null, null))),
+    remove: act(deleteRemoval),
+  };
+}
+
+/** The removed area's edit bar, floating under its pin. Hidden while a stroke is drawn. */
+export function RemovalEditBar({
+  photo,
+  hidden,
+  onPointerDown,
+  onPointerMove,
+}: {
+  photo: string;
+  /** While a stroke is being drawn. */
+  hidden?: boolean;
+  onPointerDown: (e: ReactPointerEvent) => void;
+  onPointerMove: (e: ReactPointerEvent) => void;
+}) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const addRef = useRef<HTMLSpanElement>(null);
+  const subRef = useRef<HTMLSpanElement>(null);
+  const bar = useEditBar(photo, !!hidden, barRef);
+  // Under the pin; above it when there's no room below (18px gap each side).
+  const nudge = useKeepInside(barRef, "down", (h) => h + 36);
+  const at = bar.r ? pinAt(bar.r) : null;
+  if (!bar.show || !at) return null;
+  const { menu, setMenu, mode } = bar;
   const picker = (m: Mode, label: string, icon: Icon, ref: React.RefObject<HTMLSpanElement | null>) => (
     <span ref={ref} className="inline-flex">
       <DropdownSelector
@@ -415,8 +438,13 @@ export function RemovalEditBar({
         onToggle={() => setMenu(menu === m ? null : m)}
         onClose={() => setMenu(null)}
       />
-      <Menu isOpen={menu === m} onClose={() => setMenu(null)} anchorRef={ref} entries={entries(m)} />
+      <Menu isOpen={menu === m} onClose={() => setMenu(null)} anchorRef={ref} entries={bar.entries(m)} />
     </span>
+  );
+  const divider = (
+    <div style={{ margin: `0 ${spacing[2]}` }}>
+      <Divider orientation="vertical" size={20} />
+    </div>
   );
 
   return (
@@ -443,38 +471,11 @@ export function RemovalEditBar({
     >
       {picker("add", "Add", PlusCircle, addRef)}
       {picker("subtract", "Subtract", MinusCircle, subRef)}
-      <div style={{ margin: `0 ${spacing[2]}` }}>
-        <Divider orientation="vertical" size={20} />
-      </div>
-      <IconButton
-        icon={ArrowCounterClockwise}
-        label="Clear Selection"
-        disabled={!changed}
-        onClick={() => {
-          if (ui.tool) cancelTool();
-          cancelArea(r.id);
-        }}
-      />
-      <div style={{ margin: `0 ${spacing[2]}` }}>
-        <Divider orientation="vertical" size={20} />
-      </div>
-      <IconButton
-        icon={Check}
-        label={changed ? "Save changes" : "Done"}
-        onClick={() => {
-          if (ui.tool) cancelTool();
-          if (changed) removeArea(r.id);
-          else maskActions.select(null, null);
-        }}
-      />
-      <IconButton
-        icon={Trash}
-        label="Delete removal"
-        onClick={() => {
-          if (ui.tool) cancelTool();
-          deleteRemoval(r.id);
-        }}
-      />
+      {divider}
+      <IconButton icon={ArrowCounterClockwise} label="Clear Selection" disabled={!bar.changed} onClick={bar.clear} />
+      {divider}
+      <IconButton icon={Check} label={bar.changed ? "Save changes" : "Done"} onClick={bar.save} />
+      <IconButton icon={Trash} label="Delete removal" onClick={bar.remove} />
     </div>
   );
 }

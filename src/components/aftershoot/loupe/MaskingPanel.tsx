@@ -948,6 +948,20 @@ function NoSkyTile() {
   );
 }
 
+/** People when the photo has nobody in it: a greyed-out tile that says so. */
+function NoPeopleTile() {
+  return (
+    <IconTooltip label="No people found in this photo">
+      <div className="flex min-w-0 cursor-default flex-col items-center gap-1.5" aria-disabled>
+        <span className={`${tileBox} pointer-events-none opacity-40`}>
+          <span className="flex scale-125 items-center justify-center">{ICON.people}</span>
+        </span>
+        <span className="w-full text-center text-[12px] leading-tight text-neutral-500">No people found</span>
+      </div>
+    </IconTooltip>
+  );
+}
+
 function LoadingTile({ label }: { label: string }) {
   return (
     <div className="flex min-w-0 flex-col items-center gap-1.5">
@@ -1021,13 +1035,19 @@ function MaskTiles({ onPicked }: { onPicked: () => void }) {
           )}
         </div>
       </div>
-      {(pending.people || people.length > 0) && (
-        <div className="flex flex-col gap-2 border-t border-white/5 pt-4">
-            <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
-            {pending.people ? <LoadingTile label="People" /> : people.map((m) => <AiTile key={m.ref} m={m} />)}
-          </div>
+      {/* People: always a row, so a photo without anyone says so instead of
+          the section just not being there. */}
+      <div className="flex flex-col gap-2 border-t border-white/5 pt-4">
+        <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
+          {pending.people ? (
+            <LoadingTile label="People" />
+          ) : people.length > 0 ? (
+            people.map((m) => <AiTile key={m.ref} m={m} />)
+          ) : (
+            <NoPeopleTile />
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }
