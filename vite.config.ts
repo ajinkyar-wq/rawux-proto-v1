@@ -39,7 +39,18 @@ const aiMaskStore = {
 
 export default defineConfig({
   // faceWorker is an ES module worker (it uses fetch+eval to load the UMD ONNX runtime).
-  vite: { worker: { format: "es" }, plugins: [aiMaskStore] },
+  vite: {
+    worker: {
+      format: "es",
+      // "-coi" in worker file names: copies cached (for a year) before /assets
+      // sent the cross-origin headers can't start, so new names force a fresh
+      // download. Bump the tag if worker headers ever change again.
+      rollupOptions: {
+        output: { entryFileNames: "assets/[name]-coi-[hash].js", chunkFileNames: "assets/[name]-coi-[hash].js" },
+      },
+    },
+    plugins: [aiMaskStore],
+  },
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
