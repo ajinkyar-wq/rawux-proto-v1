@@ -7,6 +7,8 @@ import { useDupStripPrefs } from "./dup-strip-prefs";
 import { ratingColorHex } from "../rating";
 import { DuplicatesStrip } from "../DuplicatesStrip";
 import { AlbumFilmstrip } from "./AlbumFilmstrip";
+import { CaptureButton, TetherEmptyState } from "./TetherEmptyState";
+import { albumCount, useTetherShots } from "../tether-shots";
 import { CropOverlay } from "./CropOverlay";
 import {
   SliderHistoryContext,
@@ -17,7 +19,13 @@ import {
 import { effectiveCropOf, straightenOf } from "./crop-config";
 import { useWbPickerActive, wbPicker } from "./wb-picker";
 import { MaskLayer } from "./MaskLayer";
-import { MaskBrushBarV2, MaskCanvasBar, MaskListFloat, MaskVersionSelector, setMaskFaceImage } from "./MaskingPanel";
+import {
+  MaskBrushBarV2,
+  MaskCanvasBar,
+  MaskListFloat,
+  MaskVersionSelector,
+  setMaskFaceImage,
+} from "./MaskingPanel";
 import { RemovalBrushToolbar } from "./RemovalCanvas";
 import { EditedPhotoGL } from "./PhotoGL";
 import { maskKeyFor, masksOf, removalsOf, useMaskStore } from "./mask-store";
@@ -46,6 +54,8 @@ import type { AIAction } from "../panels/ImagePanel";
 import type { AppTab, RailKey as GridRailKey } from "../rail-config";
 
 const ALBUM_LAST = 231; // 232 images in the album
+// The last image index, read when used: a tethered album grows with each capture.
+const albumLast = () => albumCount(ALBUM_LAST + 1) - 1;
 
 const PANEL_SHORTCUTS: { rail: LoupeRailKey; key: string; shift?: boolean; label: string }[] = [
   { rail: "edit", key: "e", label: "Manual Editing" },
@@ -340,13 +350,16 @@ export function LoupeView({
               combo: { key: "\\" },
               label: "Before / After (Full changes)",
               section: "View",
-              run: () => setCompare((c) => toggleCompare(compareSplit ? c : { ...c, mode: "full" }, "full")),
+              run: () =>
+                setCompare((c) => toggleCompare(compareSplit ? c : { ...c, mode: "full" }, "full")),
             },
             ...(compareSplit
-              ? ([
-                  ["edits", { key: "\\", shift: true }, "Before / After (Only edits)"],
-                  ["retouch", { key: "\\", alt: true }, "Before / After (Only retouch)"],
-                ] as const).map(([mode, combo, label]) => ({
+              ? (
+                  [
+                    ["edits", { key: "\\", shift: true }, "Before / After (Only edits)"],
+                    ["retouch", { key: "\\", alt: true }, "Before / After (Only retouch)"],
+                  ] as const
+                ).map(([mode, combo, label]) => ({
                   id: `loupe.compare.${mode}`,
                   combo,
                   label,
@@ -368,7 +381,7 @@ export function LoupeView({
     if (next >= 0 && next < order.length) return onSelectDup(order[next]);
     if (wrap && order.length > 1) return onSelectDup(order[(next + order.length) % order.length]);
     // Next image the filter bar shows (hidden ones are skipped).
-    const image = nextShown(selectedIndex, dir, ALBUM_LAST, showImage);
+    const image = nextShown(selectedIndex, dir, albumLast(), showImage);
     if (image === null) return;
     const o = orderOf(image);
     onSelectPhoto(dupId(image, dir === 1 ? o[0] : o[o.length - 1]));
@@ -419,7 +432,7 @@ export function LoupeView({
               combo: { key: "'" },
               label: "Next duplicate set",
               section: "Cull",
-              run: () => onSelectIndex(Math.min(selectedIndex + 1, ALBUM_LAST)),
+              run: () => onSelectIndex(Math.min(selectedIndex + 1, albumLast())),
             },
             {
               id: "loupe.set.prev",
@@ -544,143 +557,160 @@ export function LoupeView({
     [tab, activeRail, panelOpen, onOpenShortcuts],
   );
 
+  // A tethered album has no shots yet (no capture in the prototype): the
+  // canvas shows the waiting state and there is no filmstrip.
+  const tetherShots = useTetherShots();
+  const tetherEmpty = tetherShots !== null && tetherShots.length === 0;
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {viewBar}
-        <PhotoContextMenu id={photoId} surface="loupe">
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <LoupeImage
-              image={selectedIndex}
-              onScrollStep={(d) =>
-                onSelectIndex(Math.max(0, Math.min(selectedIndex + d, ALBUM_LAST)))
-              }
-              // The applied crop — except while the Crop tool is open (full photo
-              // + crop box to adjust). Before keeps it so both views line up.
-              crop={activeRail === "crop" ? undefined : effectiveCropOf(history, photoId)}
-              cropBox={activeRail === "crop" ? effectiveCropOf(history, photoId) : undefined}
-              // Straightening (Crop panel; 0–100 slider, centre = 0°, ±45°).
-              rotation={straightenOf(history, photoId)}
-              // Live edit preview — WebGL renders every slider and mask for real;
-              // the CSS look is only the fallback when WebGL isn't available.
-              look={editsOn && !glOk ? editLookOf(history, photoId) : null}
-              photoGL={
-                glOk !== false ? (
-                  <EditedPhotoGL
-                    image={photoId}
-                    photoKey={photoId}
-                    src={photoUrl(selectedIndex, 1600)}
-                    showAfter={editsOn}
-                    onStatus={setGlOk}
-                  />
-                ) : undefined
-              }
-              photoLayer={
-                <MaskLayer
-                  photoKey={photoId}
-                  historyImage={photoId}
-                  src={photoUrl(selectedIndex, 1600)}
-                  baseFilter={editsOn && !glOk ? editLookOf(history, photoId)?.filter : undefined}
-                  interactive={maskRail}
-                  scope={activeRail === "patch" ? "removal" : "mask"}
-                  // WebGL applies the masks' adjustments itself.
-                  showEffects={editsOn && !glOk}
-                  // Removed objects show in After (Full / Only retouch), come back in Before.
-                  showRemovals={retouchOn}
-                />
-              }
-              actualZoom={actualZoom}
-              focus={faceFocus}
-              onPointClick={
-                activeRail === "crop" ||
-                activeRail === "mask" ||
-                activeRail === "patch" ||
-                wbPicking
-                  ? undefined
-                  : handlePointClick
-              }
-              onPickFace={activeRail === "ai" ? faceControls.onSelect : undefined}
-              // Cmd/Ctrl-drag marquee zoom works in every tool (brush tools included);
-              // only the Crop box and the WB eyedropper own the pointer.
-              onMarqueeZoom={
-                activeRail === "crop" || wbPicking
-                  ? undefined
-                  : (z) => {
-                      setActiveFace(null);
-                      setPointFocus({ x: z.x, y: z.y });
-                      setActualZoom(z.percent);
-                    }
-              }
-              onMetrics={handleMetrics}
-              onActualZoomChange={setActualZoom}
-              onPullToSurvey={
-                tab === "cull" && ai.actionStatuses.cull === "complete" ? onOpenSurvey : undefined
-              }
-              badge={
-                <CompareLabel
-                  value={compare}
-                  split={tab !== "cull"}
-                  limited={!compareSplit}
-                  onPick={pickCompare}
-                />
-              }
-              overlay={
-                activeRail === "crop" ? (
-                  <SliderHistoryContext.Provider value={{ image: photoId, tool: "crop" }}>
-                    <SliderScopeContext.Provider value="Crop">
-                      <CropOverlay />
-                    </SliderScopeContext.Provider>
-                  </SliderHistoryContext.Provider>
-                ) : wbPicking ? (
-                  // White balance eyedropper: click a neutral spot on the photo.
-                  <button
-                    type="button"
-                    aria-label="Pick white balance from the photo"
-                    onClick={() => wbPicker.pick()}
-                    className="absolute inset-0 z-10 cursor-crosshair"
-                  />
-                ) : null
-              }
-              canvasOverlay={
-                <>
-                  {/* Brush toolbar: Object Removal's. Masking's sits in its side panel
-                      (the Masks list already floats here). */}
-                  {/* Masking: the Masks list floats over the photo, top right. */}
-                  {activeRail === "mask" && <MaskListFloat />}
-                  {/* Masking, Version 2: Add / Subtract bar for the selected mask. */}
-                  {activeRail === "mask" && <MaskCanvasBar />}
-                  {/* Version 2: the floating brush bar while a brush / object tool is in use. */}
-                  {activeRail === "mask" && <MaskBrushBarV2 />}
-                  {/* Masking: prototype version chooser (blocks the canvas, each time Masking opens). */}
-                  {activeRail === "mask" && <MaskVersionSelector />}
-                  {activeRail === "patch" && <RemovalBrushToolbar />}
-                  {/* Image info floats over the canvas (ⓘ in the bottom bar). */}
-                  {infoOpen && (
-                    <ImageInfoCard
-                      image={photoId}
-                      name={photoName(photoId)}
-                      onClose={() => setInfoOpen(false)}
+        {/* Canvas; a tethered album floats the Capture button over it. */}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {tetherEmpty ? (
+            <TetherEmptyState />
+          ) : (
+            <PhotoContextMenu id={photoId} surface="loupe">
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                <LoupeImage
+                  image={selectedIndex}
+                  onScrollStep={(d) =>
+                    onSelectIndex(Math.max(0, Math.min(selectedIndex + d, albumLast())))
+                  }
+                  // The applied crop — except while the Crop tool is open (full photo
+                  // + crop box to adjust). Before keeps it so both views line up.
+                  crop={activeRail === "crop" ? undefined : effectiveCropOf(history, photoId)}
+                  cropBox={activeRail === "crop" ? effectiveCropOf(history, photoId) : undefined}
+                  // Straightening (Crop panel; 0–100 slider, centre = 0°, ±45°).
+                  rotation={straightenOf(history, photoId)}
+                  // Live edit preview — WebGL renders every slider and mask for real;
+                  // the CSS look is only the fallback when WebGL isn't available.
+                  look={editsOn && !glOk ? editLookOf(history, photoId) : null}
+                  photoGL={
+                    glOk !== false ? (
+                      <EditedPhotoGL
+                        image={photoId}
+                        photoKey={photoId}
+                        src={photoUrl(selectedIndex, 1600)}
+                        showAfter={editsOn}
+                        onStatus={setGlOk}
+                      />
+                    ) : undefined
+                  }
+                  photoLayer={
+                    <MaskLayer
+                      photoKey={photoId}
+                      historyImage={photoId}
+                      src={photoUrl(selectedIndex, 1600)}
+                      baseFilter={
+                        editsOn && !glOk ? editLookOf(history, photoId)?.filter : undefined
+                      }
+                      interactive={maskRail}
+                      scope={activeRail === "patch" ? "removal" : "mask"}
+                      // WebGL applies the masks' adjustments itself.
+                      showEffects={editsOn && !glOk}
+                      // Removed objects show in After (Full / Only retouch), come back in Before.
+                      showRemovals={retouchOn}
                     />
-                  )}
-                </>
-              }
-            />
-            {/* Show color border (duplicates strip gear): a 5px frame round the
+                  }
+                  actualZoom={actualZoom}
+                  focus={faceFocus}
+                  onPointClick={
+                    activeRail === "crop" ||
+                    activeRail === "mask" ||
+                    activeRail === "patch" ||
+                    wbPicking
+                      ? undefined
+                      : handlePointClick
+                  }
+                  onPickFace={activeRail === "ai" ? faceControls.onSelect : undefined}
+                  // Cmd/Ctrl-drag marquee zoom works in every tool (brush tools included);
+                  // only the Crop box and the WB eyedropper own the pointer.
+                  onMarqueeZoom={
+                    activeRail === "crop" || wbPicking
+                      ? undefined
+                      : (z) => {
+                          setActiveFace(null);
+                          setPointFocus({ x: z.x, y: z.y });
+                          setActualZoom(z.percent);
+                        }
+                  }
+                  onMetrics={handleMetrics}
+                  onActualZoomChange={setActualZoom}
+                  onPullToSurvey={
+                    tab === "cull" && ai.actionStatuses.cull === "complete"
+                      ? onOpenSurvey
+                      : undefined
+                  }
+                  badge={
+                    <CompareLabel
+                      value={compare}
+                      split={tab !== "cull"}
+                      limited={!compareSplit}
+                      onPick={pickCompare}
+                    />
+                  }
+                  overlay={
+                    activeRail === "crop" ? (
+                      <SliderHistoryContext.Provider value={{ image: photoId, tool: "crop" }}>
+                        <SliderScopeContext.Provider value="Crop">
+                          <CropOverlay />
+                        </SliderScopeContext.Provider>
+                      </SliderHistoryContext.Provider>
+                    ) : wbPicking ? (
+                      // White balance eyedropper: click a neutral spot on the photo.
+                      <button
+                        type="button"
+                        aria-label="Pick white balance from the photo"
+                        onClick={() => wbPicker.pick()}
+                        className="absolute inset-0 z-10 cursor-crosshair"
+                      />
+                    ) : null
+                  }
+                  canvasOverlay={
+                    <>
+                      {/* Brush toolbar: Object Removal's. Masking's sits in its side panel
+                      (the Masks list already floats here). */}
+                      {/* Masking: the Masks list floats over the photo, top right. */}
+                      {activeRail === "mask" && <MaskListFloat />}
+                      {/* Masking, Version 2: Add / Subtract bar for the selected mask. */}
+                      {activeRail === "mask" && <MaskCanvasBar />}
+                      {/* Version 2: the floating brush bar while a brush / object tool is in use. */}
+                      {activeRail === "mask" && <MaskBrushBarV2 />}
+                      {/* Masking: prototype version chooser (blocks the canvas, each time Masking opens). */}
+                      {activeRail === "mask" && <MaskVersionSelector />}
+                      {activeRail === "patch" && <RemovalBrushToolbar />}
+                      {/* Image info floats over the canvas (ⓘ in the bottom bar). */}
+                      {infoOpen && (
+                        <ImageInfoCard
+                          image={photoId}
+                          name={photoName(photoId)}
+                          onClose={() => setInfoOpen(false)}
+                        />
+                      )}
+                    </>
+                  }
+                />
+                {/* Show color border (duplicates strip gear): a 5px frame round the
                 canvas in the current photo's rating colour. */}
-            {stripPrefs.colorBorder && cullDone && ratings.ratingOf(photoId) > 0 && (
-              <div
-                aria-hidden
-                className="pointer-events-none absolute inset-0 z-20 border-[5px]"
-                style={{ borderColor: ratingColorHex(ratings.ratingOf(photoId)) }}
-              />
-            )}
-          </div>
-        </PhotoContextMenu>
+                {stripPrefs.colorBorder && cullDone && ratings.ratingOf(photoId) > 0 && (
+                  <div
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0 z-20 border-[5px]"
+                    style={{ borderColor: ratingColorHex(ratings.ratingOf(photoId)) }}
+                  />
+                )}
+              </div>
+            </PhotoContextMenu>
+          )}
+          {tetherShots && <CaptureButton />}
+        </div>
 
         {/* Duplicates strip: contextual to culling — appears only while the AI
             Actions panel is open after a cull has run. Its own collapse tab is
             independent of the album filmstrip. */}
-        {showDuplicatesStrip && (
+        {showDuplicatesStrip && !tetherEmpty && (
           <DuplicatesStrip
             expanded={showDuplicates}
             onToggle={() => setShowDuplicates((v) => !v)}
@@ -693,40 +723,47 @@ export function LoupeView({
           />
         )}
 
-        <AlbumFilmstrip
-          selectedIndex={selectedIndex}
-          onSelect={onSelectFilm}
-          selection={selection}
-          cullComplete={ai.actionStatuses.cull === "complete"}
-          showDuplicates={tab === "cull"}
-          activeId={photoId}
-          onSelectPhoto={onSelectPhoto}
-        />
-        <BottomBar
-          zoom={0}
-          onZoomChange={() => {}}
-          imageZoom={{
-            fit: actualZoom === null,
-            percent: actualZoom ?? fitPercent,
-            onFit: () => setActualZoom(null),
-            onPercent: setActualZoom,
-            fillPercent,
-            education: true,
-            mode: zoomMode,
-          }}
-          showAfter={showAfter}
-          onToggleAfter={() => setCompare((c) => ({ ...c, after: !c.after }))}
-          compare={
-            tab === "cull" ? undefined : { mode: compare.mode, split: compareSplit, onPick: pickCompare }
-          }
-          showSprayCan={false}
-          rating={ratings.ratingOf(photoId)}
-          onRate={(v) => ratings.setRating(photoId, v)}
-          index={selectedIndex}
-          imageName={photoName(photoId)}
-          infoOpen={infoOpen}
-          onToggleInfo={() => setInfoOpen((v) => !v)}
-        />
+        {!tetherEmpty && (
+          <AlbumFilmstrip
+            selectedIndex={selectedIndex}
+            onSelect={onSelectFilm}
+            selection={selection}
+            cullComplete={ai.actionStatuses.cull === "complete"}
+            showDuplicates={tab === "cull"}
+            activeId={photoId}
+            onSelectPhoto={onSelectPhoto}
+          />
+        )}
+        {!tetherEmpty && (
+          <BottomBar
+            zoom={0}
+            total={tetherShots?.length}
+            onZoomChange={() => {}}
+            imageZoom={{
+              fit: actualZoom === null,
+              percent: actualZoom ?? fitPercent,
+              onFit: () => setActualZoom(null),
+              onPercent: setActualZoom,
+              fillPercent,
+              education: true,
+              mode: zoomMode,
+            }}
+            showAfter={showAfter}
+            onToggleAfter={() => setCompare((c) => ({ ...c, after: !c.after }))}
+            compare={
+              tab === "cull"
+                ? undefined
+                : { mode: compare.mode, split: compareSplit, onPick: pickCompare }
+            }
+            showSprayCan={false}
+            rating={ratings.ratingOf(photoId)}
+            onRate={(v) => ratings.setRating(photoId, v)}
+            index={selectedIndex}
+            imageName={photoName(photoId)}
+            infoOpen={infoOpen}
+            onToggleInfo={() => setInfoOpen((v) => !v)}
+          />
+        )}
       </div>
 
       {/* Single 340px panel slot — the AI Actions panel and the editing rail

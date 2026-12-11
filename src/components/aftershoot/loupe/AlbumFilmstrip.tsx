@@ -9,6 +9,7 @@ import { PhotoContextMenu, PhotoMenuContext } from "../PhotoContextMenu";
 import { GalleryVerticalEnd } from "lucide-react";
 import { dupOf, duplicateCount, imageOf } from "../duplicates";
 import { tilesOf, usePhotoFilter } from "../photo-filters";
+import { useTetherShots } from "../tether-shots";
 
 // Horizontal filmstrip of all images in the album, Lightroom style: every
 // thumbnail is the same height and as wide as its photo's (cropped) shape, so
@@ -71,6 +72,8 @@ export function AlbumFilmstrip({
   // Pills use the photo's live rating (manual ratings, stack picks), the same
   // one the grid, bottom bar and filters use.
   const ratingOf = useContext(PhotoMenuContext)?.ratingOf ?? tileRating;
+  // A tethered album shows its captures instead of the sample album.
+  const tetherShots = useTetherShots();
   const scrollerRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const [stripHeight, setStripHeightState] = useState(() => Math.max(MIN_HEIGHT, savedHeight));
@@ -180,7 +183,7 @@ export function AlbumFilmstrip({
         className="flex h-full items-start justify-start gap-1.5 overflow-x-auto overflow-y-hidden px-2 [scrollbar-color:rgba(255,255,255,0.25)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-white/25 [&::-webkit-scrollbar]:h-1"
         style={{ paddingTop: TOP_PAD, paddingBottom: BOTTOM_PAD }}
       >
-        {Array.from({ length: ALBUM_TILE_COUNT }).flatMap((_, image) =>
+        {Array.from({ length: tetherShots?.length ?? ALBUM_TILE_COUNT }).flatMap((_, image) =>
           tilesOf(image, flat).map((id) => {
             if (flat ? !filter.showPhoto(id) : !filter.showImage(image)) return null;
             const i = image;
