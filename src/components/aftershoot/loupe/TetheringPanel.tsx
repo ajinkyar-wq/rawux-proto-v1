@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useCullStore } from "@/features/import/store/useCullStore";
 import { CaretDown, CaretRight, Check, Eject, FolderSimple } from "@phosphor-icons/react";
 
 // Tethering side panel (Figma "Right Side Panel", node 81:33862). Local UI
@@ -113,7 +114,14 @@ function Stat({ value, label }: { value: string; label: string }) {
 }
 
 export function TetheringPanel() {
-  const [autoAdvance, setAutoAdvance] = useState(true);
+  // Shared with Capture: which files a capture brings in, and whether it jumps to them.
+  const autoAdvance = useCullStore((s) => s.tetherAutoAdvance);
+  const setAutoAdvance = useCullStore((s) => s.setTetherAutoAdvance);
+  const importRaw = useCullStore((s) => s.tetherImport.raw);
+  const importJpeg = useCullStore((s) => s.tetherImport.jpeg);
+  const setTetherImport = useCullStore((s) => s.setTetherImport);
+  const setImportRaw = (raw: boolean) => setTetherImport({ raw });
+  const setImportJpeg = (jpeg: boolean) => setTetherImport({ jpeg });
   const [fx, setFx] = useState(true);
   const [fxOpen, setFxOpen] = useState(true);
   const [camOpen, setCamOpen] = useState(true);
@@ -121,8 +129,6 @@ export function TetheringPanel() {
   const [aiCrop, setAiCrop] = useState(true);
   const [aiStraighten, setAiStraighten] = useState(true);
   const [aiMask, setAiMask] = useState(true);
-  const [importRaw, setImportRaw] = useState(true);
-  const [importJpeg, setImportJpeg] = useState(true);
   const [saveSd, setSaveSd] = useState(true);
 
   return (
