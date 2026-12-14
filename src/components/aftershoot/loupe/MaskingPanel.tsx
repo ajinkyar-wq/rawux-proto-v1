@@ -201,13 +201,13 @@ export function MaskingPanel() {
       {/* Only while that tool is in use (picked from Add / Subtract, or a brush
           part being edited): its own Add / Subtract, Reset and settings. */}
       {!picking && brushShown && !v2 && (
-        <ToolSurface>
+        <ToolSurface atTop={floating}>
           <MaskBrushToolbar docked title={toolTitle ?? lastTitle} />
         </ToolSurface>
       )}
 
       {edgePart && sel.mask && (
-        <ToolSurface>
+        <ToolSurface atTop={floating}>
           <PartEdgeSettings key={edgePart.id} maskId={sel.mask.id} comp={edgePart} />
         </ToolSurface>
       )}
@@ -889,15 +889,17 @@ const PickToDelete = createContext<{ picked: Set<string>; toggle: (id: string) =
 /** Tool controls in the panel (Brush, Object, an AI mask's / Radial's Feather
  *  and Edge): a #242424 band across the panel's full width (out past its
  *  12px padding), so they read apart from the mask's adjustments. */
-function ToolSurface({ children }: { children: ReactNode }) {
+function ToolSurface({ children, atTop }: { children: ReactNode; atTop: boolean }) {
   return (
     <section
       className="flex flex-col gap-3"
       style={{
         background: kitSurface.elevated,
-        // Up over the gap / panel padding above it, out to both panel edges;
-        // no divider below — the colour is the boundary.
-        margin: `calc(-1 * ${kitSpacing[12]}) calc(-1 * ${kitSpacing[12]}) 0`,
+        // Out to both panel edges; no divider below — the colour is the
+        // boundary. First thing in the panel (the Masks list floats): up over
+        // the panel's top padding. Under the docked Masks list (Version 2, or
+        // docked): the panel's usual gap above it.
+        margin: `${atTop ? `calc(-1 * ${kitSpacing[12]})` : "0"} calc(-1 * ${kitSpacing[12]}) 0`,
         padding: kitSpacing[12],
       }}
     >
