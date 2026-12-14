@@ -61,6 +61,7 @@ import {
   aiPending,
   brushArmed,
   cancelTool,
+  getUi,
   commitPeople,
   commitLandscape,
   landOf,
@@ -1350,12 +1351,26 @@ function usePhotoAspect() {
   return known ?? (ui.aspect || 1.5);
 }
 
-function Thumb({ mask, size }: { mask: Pick<Mask, "components" | "inverted">; size: number }) {
+function Thumb({
+  mask,
+  size,
+  previewId,
+}: {
+  mask: Pick<Mask, "components" | "inverted">;
+  size: number;
+  /** Hovering the thumbnail previews this mask's overlay on the photo. */
+  previewId?: string;
+}) {
   const a = usePhotoAspect();
+  // Leaving (or the row going away) ends the preview, unless another thumbnail took over.
+  const end = () => previewId && getUi().hoverMask === previewId && maskActions.hover(null);
+  useEffect(() => () => void end(), [previewId]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div
       className="flex shrink-0 items-center justify-center overflow-hidden rounded bg-white/[0.04]"
       style={{ width: size, height: size }}
+      onMouseEnter={previewId ? () => maskActions.hover(previewId) : undefined}
+      onMouseLeave={previewId ? end : undefined}
     >
       {/* The photo's area is black; the letterbox around it stays the tile tint. */}
       <div className="relative bg-black" style={{ width: a >= 1 ? size : size * a, height: a >= 1 ? size / a : size }}>
@@ -1460,7 +1475,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
           />
         </button>
         )}
-        <Thumb mask={mask} size={compact ? 48 : 40} />
+        <Thumb mask={mask} size={compact ? 48 : 40} previewId={mask.id} />
         {compact ? null : renaming ? (
           <RenameInput mask={mask} onDone={() => setRenaming(false)} />
         ) : (
