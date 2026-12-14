@@ -8,9 +8,26 @@ import { scanPreviewOf } from "./removal-tools";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
 import { BrushToolbar, BrushToolbarDocked, type ToolbarBrush } from "./BrushToolbar";
 import { useMaskHistory } from "./mask-history";
-import { getMaskPick, useMaskApple, useMaskPick } from "./mask-version";
+import { getMaskPick, useMaskApple, useMaskPick, useMaskVersionId } from "./mask-version";
 import { dockToast, duplicateMaskNamed, removeMaskWithUndo, removePartWithUndo, maskAt, maskTitle, regionsAt, regionComponents, toggleMaskHidden, toggleMaskInverted, useDockHover } from "./region-pick";
-import { BoundingBox, PaintBrush, ScribbleLoop } from "@phosphor-icons/react";
+import {
+  BoundingBox,
+  CircleHalf,
+  Cloud,
+  Cube,
+  Gradient,
+  Lasso,
+  Mountains,
+  PaintBrush,
+  Palette,
+  ScribbleLoop,
+  SelectionInverse,
+  Stack,
+  Sun,
+  User,
+  UsersThree,
+  type Icon,
+} from "@phosphor-icons/react";
 import {
   brushArmed,
   cancelTool,
@@ -20,6 +37,7 @@ import {
   restoreMasks,
   aiMasksOf,
   type AiMaskItem,
+  type ToolKind,
   commitObjectRect,
   maskFocused,
   objectArmed,
@@ -141,7 +159,12 @@ export function MaskLayer({
   // Version 5: point and click on the photo.
   // Versions 5 and 6 (point and click); `dock`: Version 5's dock under the photo.
   const apple = useMaskPick();
+  // Versions 1–3: a mask's marker on the photo is its icon (Subject, Sky, …).
+  const iconPins = useMaskVersionId() <= 3;
   const dock = useMaskApple();
+  // Clicking the photo to make a mask: Version 6 only. Version 5 can't — the
+  // AI can't segment everything up front — so masks start from the bar.
+  const photoPick = apple && !dock;
   const [shiftDown, setShiftDown] = useState(false);
   // What a click here would take. `level` / `next`: where Tab is on the ladder
   // of regions under the pointer (Person 2 → Subject → Background).
@@ -495,7 +518,7 @@ export function MaskLayer({
   const canPick = () => {
     const u = getUi();
     return (
-      apple && interactive && scope === "mask" && !u.tool && !brushArmed() && !objectArmed() &&
+      photoPick && interactive && scope === "mask" && !u.tool && !brushArmed() && !objectArmed() &&
       !u.peoplePicker && !u.landPicker && !space
     );
   };
@@ -820,7 +843,8 @@ export function MaskLayer({
     // appears / disappears on hover or while dragging.
     // A tool picked for a NEW mask (Brush, Object, gradients, …) starts
     // clean: the previously selected mask's overlay goes right away.
-    (ui.overlay.show && !(ui.tool && ui.tool.target === "new") && sel.mask) ||
+    // A hidden mask shows no overlay either.
+    (ui.overlay.show && !(ui.tool && ui.tool.target === "new") && sel.mask && !sel.mask.hidden && sel.mask) ||
     // Object Removal: the selected area always shows (the draft, or a removed
     // area opened from its pin), overlay on or off; else the one whose pin is hovered.
     (removing && sel.mask) ||
@@ -842,7 +866,7 @@ export function MaskLayer({
   const dockHoverId = useDockHover();
   const dockMask = apple && interactive ? (masks.find((m) => m.id === dockHoverId && m.components.length) ?? null) : null;
   // What a click would do here, shown on the photo before you click.
-  const pickOn = apple && interactive && scope === "mask" && !ui.tool && !brushOn && !objArmed && !ui.peoplePicker && !ui.landPicker && !space;
+  const pickOn = photoPick && interactive && scope === "mask" && !ui.tool && !brushOn && !objArmed && !ui.peoplePicker && !ui.landPicker && !space;
   const selMaskObj = ui.selMask ? (masks.find((m) => m.id === ui.selMask) ?? null) : null;
   const pick: { url: string; tint: string; title: string; hint: string } | null = (() => {
     if (!pickOn || !hover || dockMask) return null;
@@ -1138,9 +1162,11 @@ export function MaskLayer({
                     data-mask-indicator
                     onPointerDown={stopDown}
                     onClick={() => maskActions.select(m.id, m.components[0]?.id ?? null, "mask")}
-                    className="absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
-                    style={{ left: `${pin[0] * 100}%`, top: `${pin[1] * 100}%`, background: "#3b82f6", zIndex: 3, opacity: m.hidden ? 0.5 : 1, ...unscale() }}
-                  />,
+                    className={iconPins ? PIN_ICON_CLASS : "absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"}
+                    style={{ left: `${pin[0] * 100}%`, top: `${pin[1] * 100}%`, ...(iconPins ? { color: PIN_ICON_ACTIVE } : { background: "#3b82f6" }), zIndex: 3, opacity: m.hidden ? 0.5 : 1, ...unscale() }}
+                  >
+                    {iconPins && <PinIcon kind={first?.kind} active />}
+                  </button>,
                 ];
               }
               if (first && (first.shape.t === "linear" || first.shape.t === "radial"))
@@ -1164,16 +1190,18 @@ export function MaskLayer({
                   data-mask-indicator
                   onPointerDown={stopDown}
                   onClick={() => maskActions.select(m.id, m.components[0]?.id ?? null, "mask")}
-                  className="absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
+                  className={iconPins ? PIN_ICON_CLASS : "absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"}
                   style={{
                     left: `${pin[0] * 100}%`,
                     top: `${pin[1] * 100}%`,
-                    background: active ? "#3b82f6" : "rgba(0,0,0,0.55)",
+                    ...(iconPins ? { color: active ? PIN_ICON_ACTIVE : PIN_ICON_IDLE } : { background: active ? "#3b82f6" : "rgba(0,0,0,0.55)" }),
                     zIndex: 3,
                     opacity: m.hidden ? 0.5 : 1,
                     ...unscale(),
                   }}
-                />
+                >
+                  {iconPins && <PinIcon kind={first?.kind} active={active} />}
+                </button>
               );
             })}
 
@@ -1462,4 +1490,32 @@ export function useMaskBrush(docked = false): ToolbarBrush {
     },
   };
   return brush;
+}
+
+// Versions 1–3: the marker on the photo shows the mask's icon instead of a
+// plain dot — just the icon (white, blue when selected) with a soft shadow.
+const PIN_ICON_CLASS =
+  "absolute flex h-[28px] w-[28px] -translate-x-1/2 -translate-y-1/2 items-center justify-center [filter:drop-shadow(0_0.5px_1px_rgba(0,0,0,0.55))_drop-shadow(0_2px_6px_rgba(0,0,0,0.35))] hover:scale-110 transition-[opacity,transform] hover:opacity-100";
+const PIN_ICON_IDLE = "rgba(255,255,255,0.94)";
+const PIN_ICON_ACTIVE = "#4c8dff";
+
+const PIN_ICONS: Partial<Record<ToolKind, Icon>> = {
+  subject: User,
+  sky: Cloud,
+  landscape: Mountains,
+  background: SelectionInverse,
+  object: Cube,
+  people: UsersThree,
+  brush: PaintBrush,
+  linear: Gradient,
+  radial: CircleHalf,
+  color: Palette,
+  luminance: Sun,
+  depth: Stack,
+  lasso: Lasso,
+};
+
+function PinIcon({ kind, active }: { kind: ToolKind | undefined; active?: boolean }) {
+  const I = (kind && PIN_ICONS[kind]) || PaintBrush;
+  return <I size={20} weight="fill" aria-hidden />;
 }

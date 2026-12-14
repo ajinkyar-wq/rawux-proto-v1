@@ -742,8 +742,12 @@ export function LoupeView({
           />
         )}
 
+        {/* Masking, Version 5: the filmstrip starts folded, so the photo and its
+            dock have the room (its tab opens it). Remounts on the switch. */}
         {!tetherEmpty && (
           <AlbumFilmstrip
+            key={activeRail === "mask" && maskApple ? "folded" : "open"}
+            collapsible={activeRail === "mask" && maskApple}
             selectedIndex={selectedIndex}
             onSelect={onSelectFilm}
             selection={selection}

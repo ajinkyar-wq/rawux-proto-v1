@@ -6,6 +6,9 @@ import {
   CaretDown,
   CaretLeft,
   CaretRight,
+  CaretUp,
+  MagicWand,
+  Sparkle,
   Copy,
   ArrowCounterClockwise,
   Circle,
@@ -44,6 +47,7 @@ import {
 import {
   Button as KitButton,
   Checkbox as KitCheckbox,
+  MenuItem as KitMenuItem,
   Divider as KitDivider,
   DropdownSelector,
   IconButton as KitIconButton,
@@ -97,7 +101,6 @@ import {
   getUi,
 } from "./mask-store";
 import { MaskBrushToolbar, maskImageStyle, TOOL_HINT, useMaskBrush } from "./MaskLayer";
-import { SettingsPanel } from "./BrushToolbar";
 import { regionComponents, clearDockToast, dockToast, duplicateMaskNamed, removePartWithUndo, maskBounds, maskTitle, removeMaskWithUndo, setDockHover, toggleMaskHidden, toggleMaskInverted, useDockToast } from "./region-pick";
 import {
   DOCK_SPACE,
@@ -195,15 +198,21 @@ export function MaskingPanel() {
             </span>
           </div>
           {masks.length === 0 && !ui.tool && !picking &&
-            (v6 ? (
+            (apple ? (
+              <p className="text-[12px] leading-[18px] text-neutral-400">
+                Start a mask with New, under the photo.
+              </p>
+            ) : v6 ? (
               <MaskTilesV6 />
             ) : look ? (
               <MaskTilesV4 onPicked={() => undefined} />
             ) : (
+              // Versions 1–3: main's own Create Masks panel.
               <MaskTiles onPicked={() => undefined} />
             ))}
-          {ui.peoplePicker && <PeoplePicker />}
-          {ui.landPicker && <LandscapePicker />}
+          {/* (Version 5 picks on the bar under the photo.) */}
+          {ui.peoplePicker && !apple && <PeoplePicker />}
+          {ui.landPicker && !apple && <LandscapePicker />}
         </section>
       )}
 
@@ -220,7 +229,7 @@ export function MaskingPanel() {
       {apple && listShown && !sel.mask && !ui.tool && (
         <section className="flex flex-col gap-1.5">
           <p className="text-[12px] leading-[18px] text-neutral-400">
-            Pick a mask in the dock under the photo to adjust it, or click anything in the photo for a new one.
+            Pick a mask in the bar under the photo to adjust it, or press New to make another.
           </p>
         </section>
       )}
@@ -229,7 +238,8 @@ export function MaskingPanel() {
           laid out in the panel (the Masks list floats there instead). */}
       {/* Only while that tool is in use (picked from Add / Subtract, or a brush
           part being edited): its own Add / Subtract, Reset and settings. */}
-      {!picking && toolTitle && !v2 && (
+      {/* (Version 5: these live on the dock under the photo instead.) */}
+      {!picking && toolTitle && !v2 && !apple && (
         <section className={`flex flex-col gap-3 ${floating ? "" : "border-t border-white/5 pt-3"}`}>
           <MaskBrushToolbar docked title={toolTitle} />
         </section>
@@ -249,7 +259,7 @@ export function MaskingPanel() {
             key={sel.mask.id}
             mask={sel.mask}
             // Nothing above it when the list floats and no brush / object section shows.
-            first={floating && !(toolTitle && !v2) && !SHOW_TOOL_SETTINGS}
+            first={floating && !(toolTitle && !v2 && !apple) && !SHOW_TOOL_SETTINGS}
           />
         </AdjustingArea>
       )}
@@ -1314,15 +1324,15 @@ function AdjustingArea({ children }: { children: ReactNode }) {
 /* ------------------------------------------------- tiles (create a mask) */
 
 const MANUAL_TILES: { kind: ToolKind; label: string; icon: ReactNode }[] = [
-  { kind: "brush", label: "Brush", icon: <PaintBrush size={20} weight="light" /> },
-  { kind: "object", label: "Object", icon: <Cube size={20} weight="light" /> },
-  { kind: "linear", label: "Linear", icon: <Gradient size={20} weight="light" /> },
-  { kind: "radial", label: "Radial", icon: <CircleHalf size={20} weight="light" /> },
+  { kind: "brush", label: "Brush", icon: <PaintBrush size={16} weight="light" /> },
+  { kind: "object", label: "Object", icon: <Cube size={16} weight="light" /> },
+  { kind: "linear", label: "Linear", icon: <Gradient size={16} weight="light" /> },
+  { kind: "radial", label: "Radial", icon: <CircleHalf size={16} weight="light" /> },
 ];
 
 const tileBox =
   "relative flex h-[54px] w-full items-center justify-center overflow-hidden rounded-[4px] bg-white/[0.06] text-neutral-400 transition-colors group-hover:bg-white/[0.1] group-hover:text-white";
-const tileLabel = "w-full truncate text-center text-[12px] text-neutral-300 group-hover:text-white";
+const tileLabel = "w-full truncate text-center text-[11px] text-neutral-400 group-hover:text-white";
 
 const GROUP_LABEL = { subject: "Subject", people: "People", landscape: "Landscape" } as const;
 
@@ -1365,12 +1375,12 @@ function AiTile({ m }: { m: AiMaskItem }) {
   // Detected face when there is one (accurate); else the head from the mask.
   const head = m.personId ? (faceForPerson(person?.box, maskHead) ?? maskHead) : null;
   return (
-    <button type="button" onClick={() => pickAi(m)} className="group flex min-w-0 flex-col items-center gap-1.5">
+    <button type="button" onClick={() => pickAi(m)} className="group flex w-full min-w-0 flex-col items-center gap-1.5 rounded-[4px] py-1.5 transition-colors hover:bg-white/[0.06]">
       {/* A person is a round face, like the people picker's Whole person. */}
       <span
         className={
           m.personId
-            ? "relative block h-[54px] w-[54px] shrink-0 overflow-hidden rounded-full bg-white/[0.06] ring-1 ring-transparent transition-shadow group-hover:ring-white/30"
+            ? "relative block h-11 w-11 shrink-0 overflow-hidden rounded-full bg-white/[0.06] ring-1 ring-white/[0.08] transition-[box-shadow,transform] duration-150 group-hover:ring-2 group-hover:ring-white/40 group-active:scale-[0.96]"
             : tileBox
         }
       >
@@ -1385,111 +1395,143 @@ function AiTile({ m }: { m: AiMaskItem }) {
   );
 }
 
-/** Sky when the photo has none: a normal Sky button; clicking it says so
- *  (greyed out, "No sky found") instead of making a mask. */
-function NoSkyTile() {
-  const [tried, setTried] = useState(false);
-  if (!tried)
-    return (
-      <button type="button" onClick={() => setTried(true)} className="group flex min-w-0 flex-col items-center gap-1.5">
-        <span className={tileBox}>
-          <span className="flex scale-125 items-center justify-center">{ICON.sky}</span>
-        </span>
-        <span className={tileLabel}>Sky</span>
-      </button>
-    );
+/* Versions 1–3's Create Masks panel, laid out like a well-made macOS sidebar:
+   three calm sections (Select with AI · Draw · People) separated by space,
+   not rules; one tile size, one row height, one label style throughout. */
+
+const spinner13 = <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-neutral-500 border-t-transparent" aria-label="Finding…" />;
+
+function Head13({ children, ai = false, trailing }: { children: ReactNode; ai?: boolean; trailing?: ReactNode }) {
   return (
-    <IconTooltip label="No sky found in this photo">
-      <div className="flex min-w-0 cursor-default flex-col items-center gap-1.5" aria-disabled>
-        <span className={`${tileBox} pointer-events-none opacity-40`}>
-          <span className="flex scale-125 items-center justify-center">{ICON.sky}</span>
-        </span>
-        <span className={`${tileLabel} text-neutral-500 group-hover:text-neutral-500`}>No sky found</span>
-      </div>
-    </IconTooltip>
+    <div className="flex h-4 items-center gap-1.5">
+      {ai && <Sparkle size={11} weight="fill" className="text-neutral-500" />}
+      <span className="flex-1 text-[11px] font-medium text-neutral-500">{children}</span>
+      {trailing && <span className="text-[11px] tabular-nums text-neutral-600">{trailing}</span>}
+    </div>
   );
 }
 
-function LoadingTile({ label }: { label: string }) {
+/** One of Subject / Sky / Background / Landscape: icon over name, inside the tile. */
+function RegionTile13({ kind, label, wait = false, off = false, tip, onClick, badge }: { kind: ToolKind; label: string; wait?: boolean; off?: boolean; tip: string; onClick: () => void; badge?: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col items-center gap-1.5">
-      <span className={`${tileBox} animate-pulse`}>
-        <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-[#ababab] border-t-transparent" />
-      </span>
-      <span className={`${tileLabel} text-neutral-500`}>{label}</span>
-    </div>
+    <IconTooltip label={tip}>
+      <button
+        type="button"
+        disabled={wait}
+        aria-disabled={off || undefined}
+        onClick={off ? undefined : onClick}
+        className={`group relative flex h-[64px] min-w-0 flex-col items-center justify-center gap-2 rounded-[4px] bg-gradient-to-b from-white/[0.07] to-white/[0.035] ring-1 ring-inset ring-white/[0.06] transition-[background,transform,box-shadow] duration-150 ${
+          off || wait ? "cursor-default" : "hover:from-white/[0.11] hover:to-white/[0.06] hover:ring-white/[0.1] active:scale-[0.97]"
+        }`}
+      >
+        <span className={`flex h-5 items-center justify-center ${off ? "text-neutral-600" : "text-neutral-300 group-hover:text-white"} [&_svg]:h-[18px] [&_svg]:w-[18px]`}>
+          {wait ? spinner13 : ICON[kind]}
+        </span>
+        {badge && !wait && <span className="absolute right-1.5 top-1 flex items-center gap-0.5 text-[10px] tabular-nums text-neutral-500 group-hover:text-neutral-300">{badge}</span>}
+        <span className={`max-w-full truncate px-1 text-[12px] leading-none ${off ? "text-neutral-500" : wait ? "text-neutral-400" : "text-neutral-200 group-hover:text-white"}`}>{label}</span>
+      </button>
+    </IconTooltip>
   );
 }
 
 function MaskTiles({ onPicked }: { onPicked: () => void }) {
   useMaskStore(); // re-render as the AI masks arrive
   const ai = aiMasksOf() ?? [];
-  // Each group shows up the moment its masks are ready.
   const pending = aiPending();
-  const subject = ai.filter((m) => m.group === "subject");
+  const subject = ai.find((m) => m.kind === "subject");
+  const sky = ai.find((m) => m.kind === "sky");
+  const background = ai.find((m) => m.kind === "background");
   const people = ai.filter((m) => m.group === "people");
-  const land = ai.filter((m) => m.group === "landscape");
+  const land = ai.filter((m) => m.group === "landscape" && m.kind !== "sky");
+  const [noSky, setNoSky] = useState(false);
   const tool = (kind: ToolKind) => {
     void startTool(kind, "add", "new");
     onPicked();
   };
-  // Subject (Subject, Sky, Background) first, then Tools — with one Landscape
-  // tile that opens the landscape picker, as People does — and People last.
+  const kbd = (k?: string) => (k ? <kbd className="font-sans">{k}</kbd> : null);
+  const chevron = <CaretRight size={9} weight="bold" />;
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
-          {/* Subject, Sky, Background — Sky always has a card (loading, or
-              greyed out when the photo has none) so it's clear it exists. */}
-          {pending.subject ? <LoadingTile label="Subject" /> : subject.filter((m) => m.kind === "subject").map((m) => <AiTile key={m.ref} m={m} />)}
-          {subject.find((m) => m.kind === "sky") ? (
-            <AiTile m={subject.find((m) => m.kind === "sky")!} />
-          ) : pending.land ? (
-            <LoadingTile label="Sky" />
-          ) : (
-            <NoSkyTile />
-          )}
-          {pending.subject ? <LoadingTile label="Background" /> : subject.filter((m) => m.kind !== "subject" && m.kind !== "sky").map((m) => <AiTile key={m.ref} m={m} />)}
+    <div className="flex flex-col gap-6">
+      {/* 1 · What the AI can select in one click (named, never previewed). */}
+      <section className="flex flex-col gap-2.5">
+        <Head13 ai>Select with AI</Head13>
+        <div className="grid grid-cols-2 gap-2">
+          <RegionTile13 kind="subject" label="Subject" wait={pending.subject} tip="Mask the main subject" onClick={() => subject && pickAi(subject)} />
+          <RegionTile13
+            kind="sky"
+            label={noSky ? "No sky" : "Sky"}
+            wait={pending.land}
+            off={noSky}
+            tip={noSky ? "No sky found in this photo" : "Mask the sky"}
+            onClick={() => (sky ? pickAi(sky) : setNoSky(true))}
+          />
+          <RegionTile13 kind="background" label="Background" wait={pending.subject} tip="Mask everything but the subject" onClick={() => background && pickAi(background)} />
+          <RegionTile13
+            kind="landscape"
+            label="Landscape"
+            wait={pending.land}
+            off={!pending.land && !land.length}
+            tip={land.length ? "Choose water, plants, ground, mountains…" : "No landscape found in this photo"}
+            badge={land.length ? <>{land.length}<CaretRight size={7} weight="bold" /></> : undefined}
+            onClick={() => tool("landscape")}
+          />
         </div>
-      </div>
-      <div className="flex flex-col gap-2 border-t border-white/5 pt-4">
-        <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
-          {MANUAL_TILES.map((t) => (
-            <button
-              key={t.kind}
-              type="button"
-              onClick={() => tool(t.kind)}
-              className="group flex min-w-0 flex-col items-center gap-1.5"
-            >
-              <span className={tileBox}>{t.icon}</span>
-              <span className={tileLabel}>{t.label}</span>
-            </button>
-          ))}
-          {pending.land ? (
-            <LoadingTile label="Landscape" />
-          ) : (
-            land.length > 0 && (
+      </section>
+
+      {/* 2 · Drawing tools: icon and name with no fill of their own (only a
+          hover wash), so the AI tiles above stay the main choice. */}
+      <section className="flex flex-col gap-2.5">
+        <Head13>Draw</Head13>
+        <div className="grid grid-cols-4 gap-1.5">
+          {([
+            ["brush", "Brush", "Brush"],
+            ["object", "Object", "Object"],
+            ["linear", "Linear", "Linear Gradient"],
+            ["radial", "Radial", "Radial Gradient"],
+          ] as [ToolKind, string, string][]).map(([k, short, label]) => (
+            <IconTooltip key={k} label={TOOL_KEY[k] ? `${label}  ·  ${TOOL_KEY[k]}` : label}>
               <button
                 type="button"
-                onClick={() => tool("landscape")}
-                className="group flex min-w-0 flex-col items-center gap-1.5"
+                aria-label={label}
+                onClick={() => tool(k)}
+                className="group flex h-[52px] flex-col items-center justify-center gap-1.5 rounded-[4px] text-neutral-300 transition-[background,color,transform] duration-150 hover:bg-white/[0.06] hover:text-white active:scale-[0.97] [&_svg]:h-[17px] [&_svg]:w-[17px]"
               >
-                <span className={tileBox}>
-                  <span className="scale-125">{ICON.landscape}</span>
-                </span>
-                <span className={tileLabel}>Landscape</span>
+                {ICON[k]}
+                <span className="text-[11px] leading-none text-neutral-400 group-hover:text-white">{short}</span>
               </button>
-            )
+            </IconTooltip>
+          ))}
+        </div>
+      </section>
+
+      {/* 3 · People, as faces, straight on the panel (the faces are the
+          visual; no card behind them). Always there, so a photo without
+          anyone says so quietly. */}
+      <section className="flex flex-col gap-2.5">
+        <Head13 trailing={!pending.people && people.length > 0 ? people.length : undefined}>People</Head13>
+        <div>
+          {pending.people ? (
+            <div className="flex h-8 items-center gap-2.5 text-[12px] text-neutral-500">
+              {spinner13}
+              Finding people…
+            </div>
+          ) : people.length > 0 ? (
+            <div className="-mx-2.5 flex gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {people.map((m) => (
+                <div key={m.ref} className="w-[64px] shrink-0">
+                  <AiTile m={m} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="flex h-8 items-center gap-2.5 text-[12px] text-neutral-500">
+              <span className="flex w-4 justify-center text-neutral-600">{ICON.people}</span>
+              No people in this photo
+            </div>
           )}
         </div>
-      </div>
-      {(pending.people || people.length > 0) && (
-        <div className="flex flex-col gap-2 border-t border-white/5 pt-4">
-            <div className="grid grid-cols-4 gap-x-2.5 gap-y-3">
-            {pending.people ? <LoadingTile label="People" /> : people.map((m) => <AiTile key={m.ref} m={m} />)}
-          </div>
-        </div>
-      )}
+      </section>
     </div>
   );
 }
@@ -1603,53 +1645,33 @@ function PickerFooterV5({ count, onCreate }: { count: number; onCreate: () => vo
 }
 
 function PickerFooterV1({ count, onCreate }: { count: number; onCreate: () => void }) {
+  const canCreate = count > 0;
   const { ui } = useMaskStore();
-  const forNew = !ui.tool || ui.tool.target === "new";
-  const canSplit = forNew && count > 1;
-  const separate = canSplit && ui.peopleSeparate;
-  const action = !forNew
-    ? ui.tool?.mode === "subtract"
-      ? "Subtract"
-      : "Add"
-    : separate
-      ? `Create ${count} Masks`
-      : "Create Mask";
   return (
     <div className="flex flex-col gap-3 border-t border-white/5 pt-3">
-      {canSplit && (
-        <div className="flex flex-col gap-1.5">
-          <Segmented
-            value={separate ? "separate" : "one"}
-            options={[
-              { id: "one", label: "One mask", icon: <UniteIcon size={13} weight="light" /> },
-              { id: "separate", label: "Separate masks", icon: <Stack size={13} weight="light" /> },
-            ]}
-            onChange={(v) => maskActions.peopleSeparate(v === "separate")}
-          />
-          <span className="text-[11px] leading-4 text-neutral-500">
-            {separate ? `Each of the ${count} gets its own mask, to adjust on its own.` : `All ${count} go into one mask, adjusted together.`}
-          </span>
-        </div>
+      {ui.tool?.target === "new" && (
+        <PickRow
+          label="Create separate masks"
+          checked={ui.peopleSeparate}
+          onToggle={() => maskActions.peopleSeparate(!ui.peopleSeparate)}
+        />
       )}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-neutral-500">{count ? `${count} selected` : "Nothing selected"}</span>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={cancelTool}
-            className="flex h-7 items-center rounded-md px-3 text-[12px] text-neutral-400 hover:bg-white/5 hover:text-white"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!count}
-            onClick={onCreate}
-            className="flex h-7 items-center rounded-md bg-[#3b5bff] px-3 text-[12px] font-medium text-white hover:bg-[#4866ff] disabled:pointer-events-none disabled:opacity-40"
-          >
-            {action}
-          </button>
-        </div>
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={cancelTool}
+          className="flex h-7 items-center rounded-md px-3 text-[12px] text-neutral-400 hover:bg-white/5 hover:text-white"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!canCreate}
+          onClick={onCreate}
+          className="flex h-7 items-center rounded-md bg-[#3b5bff] px-3 text-[12px] font-medium text-white hover:bg-[#4866ff] disabled:pointer-events-none disabled:opacity-40"
+        >
+          Create
+        </button>
       </div>
     </div>
   );
@@ -2915,92 +2937,123 @@ function PersonAvatarV6({ item, size = 44 }: { item: AiMaskItem; size?: number }
   );
 }
 
+/** One thing the AI can select: its icon and name in a row (the Draw tools
+ *  above stand upright, so the two kinds read apart). */
+function AiChoiceV6({ kind, label, wait, off = false, onClick }: { kind: ToolKind; label: string; wait: boolean; off?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      disabled={wait || off}
+      onClick={onClick}
+      className="group flex h-10 min-w-0 items-center gap-2.5 rounded-[6px] bg-white/[0.04] px-3 text-left ring-1 ring-inset ring-white/[0.04] transition-colors enabled:hover:bg-white/[0.08] disabled:cursor-default"
+    >
+      <span className={off ? "text-neutral-600" : "text-neutral-400 group-enabled:group-hover:text-white"}>{ICON[kind]}</span>
+      <span className={`min-w-0 flex-1 truncate text-[12px] ${off ? "text-neutral-500" : "text-neutral-200 group-enabled:group-hover:text-white"}`}>{label}</span>
+      {wait && <span className="h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-neutral-500 border-t-transparent" aria-label="Finding…" />}
+    </button>
+  );
+}
+
 function SubheadV6({ children }: { children: ReactNode }) {
   return <span className="text-[11px] font-medium text-neutral-500">{children}</span>;
 }
 
-/** Version 6's start panel: the four drawing tools in one row, then what's
- *  in the photo (regions as photo tiles, people as faces). */
+/** The start panel (Versions 1–3 and 6), laid out the way Apple's apps group
+ *  things: the three one-click AI selections first as big tiles; the drawing
+ *  tools as a grouped list with their shortcuts; then People and Landscape,
+ *  which open a chooser, as rows with a chevron. Nothing is previewed before
+ *  it's picked (the AI can't segment up front) — icons and names only. */
 function MaskTilesV6() {
-  useMaskStore(); // re-render as the AI masks arrive
+  useMaskStore(); // re-render as the AI finishes
   const ai = aiMasksOf() ?? [];
   const pending = aiPending();
   const subject = ai.find((m) => m.kind === "subject");
   const sky = ai.find((m) => m.kind === "sky");
   const background = ai.find((m) => m.kind === "background");
-  const people = ai.filter((m) => m.group === "people");
-  const land = ai.filter((m) => m.group === "landscape");
+  const nPeople = pending.people ? 0 : peopleOf().length;
+  const nLand = pending.land ? 0 : landOf().filter((x) => x.key !== "sky").length;
   const [noSky, setNoSky] = useState(false);
-  const region = (m: AiMaskItem | undefined, label: string, wait: boolean) =>
-    wait ? <LoadingRegionV6 label={label} /> : m ? <RegionTileV6 urls={[m.url]} label={label} onClick={() => pickAi(m)} /> : null;
+  const spin = <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-neutral-500 border-t-transparent" aria-label="Finding…" />;
+
+  const tile = (kind: ToolKind, label: string, wait: boolean, off: boolean, run: () => void, key?: string) => (
+    <IconTooltip label={off ? `No ${label.toLowerCase()} found in this photo` : `Mask the ${label.toLowerCase()}${key ? `  ·  ${key}` : ""}`}>
+      <button
+        type="button"
+        disabled={wait}
+        aria-disabled={off}
+        onClick={off ? undefined : run}
+        className={`group flex h-[68px] flex-col items-center justify-center gap-2 rounded-[10px] bg-white/[0.05] ring-1 ring-inset ring-white/[0.05] transition-colors ${
+          off ? "cursor-default" : "enabled:hover:bg-white/[0.09] enabled:active:bg-white/[0.12]"
+        } disabled:cursor-default`}
+      >
+        <span className={`flex h-5 items-center ${off ? "text-neutral-600" : "text-neutral-300 group-hover:text-white"}`}>{wait ? spin : ICON[kind]}</span>
+        <span className={`text-[12px] ${off ? "text-neutral-500" : "text-neutral-200 group-hover:text-white"}`}>{off && kind === "sky" ? "No sky" : label}</span>
+      </button>
+    </IconTooltip>
+  );
+
+  /** A row of a grouped list: icon, name, then what it leads to on the right. */
+  const row = (kind: ToolKind, label: string, trailing: ReactNode, run: (() => void) | null, tip?: string) => (
+    <IconTooltip key={kind} label={tip ?? label}>
+      <button
+        type="button"
+        disabled={!run}
+        onClick={run ?? undefined}
+        className="group flex h-10 w-full items-center gap-3 px-3 text-left transition-colors enabled:hover:bg-white/[0.05] enabled:active:bg-white/[0.08] disabled:cursor-default"
+      >
+        <span className={run ? "text-neutral-400 group-hover:text-white" : "text-neutral-600"}>{ICON[kind]}</span>
+        <span className={`flex-1 text-[12px] ${run ? "text-neutral-200 group-hover:text-white" : "text-neutral-500"}`}>{label}</span>
+        <span className="flex items-center gap-1.5 text-[11px] text-neutral-500">{trailing}</span>
+      </button>
+    </IconTooltip>
+  );
+  const group = (children: ReactNode) => (
+    <div className="flex flex-col divide-y divide-white/[0.05] overflow-hidden rounded-[10px] bg-white/[0.03] ring-1 ring-inset ring-white/[0.05]">{children}</div>
+  );
+  const chevron = <CaretRight size={10} weight="bold" className="text-neutral-500" />;
+  const found = (wait: boolean, n: number, one: string, many: string) =>
+    wait ? spin : n ? <>{n === 1 ? `1 ${one}` : `${n} ${many}`}{chevron}</> : "None found";
+  const kbd = (k?: string) => k && <kbd className="font-sans text-[11px] text-neutral-500">{k}</kbd>;
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
-        <SubheadV6>Draw</SubheadV6>
-        <div className="grid grid-cols-4 gap-1.5">
-          {V6_DRAW.map((t) => (
-            <IconTooltip key={t.kind} label={TOOL_KEY[t.kind] ? `${TOOL_LABEL[t.kind]}  ·  ${TOOL_KEY[t.kind]}` : TOOL_LABEL[t.kind]}>
-              <button
-                type="button"
-                onClick={() => void startTool(t.kind, "add", "new")}
-                className="flex h-14 flex-col items-center justify-center gap-1.5 rounded-[6px] bg-white/[0.04] text-neutral-400 ring-1 ring-inset ring-white/[0.04] transition-colors hover:bg-white/[0.08] hover:text-white"
-              >
-                {ICON[t.kind]}
-                <span className="text-[11px]">{t.label}</span>
-              </button>
-            </IconTooltip>
-          ))}
+        <span className="flex items-center gap-1.5">
+          <Sparkle size={11} weight="fill" className="text-neutral-500" />
+          <SubheadV6>Select with AI</SubheadV6>
+        </span>
+        <div className="grid grid-cols-3 gap-1.5">
+          {tile("subject", "Subject", pending.subject, false, () => subject && pickAi(subject), "⇧S")}
+          {tile("sky", "Sky", pending.land, noSky, () => (sky ? pickAi(sky) : setNoSky(true)))}
+          {tile("background", "Background", pending.subject, false, () => background && pickAi(background))}
         </div>
       </div>
 
       <div className="flex flex-col gap-2">
-        <SubheadV6>In this photo</SubheadV6>
-        <div className="grid grid-cols-2 gap-2">
-          {region(subject, "Subject", pending.subject)}
-          {pending.land ? (
-            <LoadingRegionV6 label="Sky" />
-          ) : sky ? (
-            region(sky, "Sky", false)
-          ) : (
-            <RegionTileV6 urls={[]} label={noSky ? "No sky found" : "Sky"} dim={noSky} onClick={() => setNoSky(true)} />
-          )}
-          {region(background, "Background", pending.subject)}
-          {pending.land ? (
-            <LoadingRegionV6 label="Landscape" />
-          ) : (
-            land.length > 0 && <RegionTileV6 urls={land.map((m) => m.url)} label="Landscape" onClick={() => void startTool("landscape", "add", "new")} />
-          )}
-        </div>
+        <SubheadV6>Draw</SubheadV6>
+        {group(
+          <>
+            {row("brush", "Brush", kbd(TOOL_KEY.brush), () => void startTool("brush", "add", "new"))}
+            {row("linear", "Linear Gradient", kbd(TOOL_KEY.linear), () => void startTool("linear", "add", "new"))}
+            {row("radial", "Radial Gradient", kbd(TOOL_KEY.radial), () => void startTool("radial", "add", "new"))}
+            {row("object", "Object", kbd(TOOL_KEY.object), () => void startTool("object", "add", "new"), "Drag a box around an object")}
+          </>,
+        )}
       </div>
 
-      {(pending.people || people.length > 0) && (
-        <div className="flex flex-col gap-2">
-          <SubheadV6>People</SubheadV6>
-          <div className="-mx-1.5 flex flex-wrap gap-x-1 gap-y-2">
-            {pending.people
-              ? [0, 1, 2].map((i) => (
-                  <span key={i} className="flex w-[60px] flex-col items-center gap-1.5 px-1.5 py-1">
-                    <span className="h-11 w-11 animate-pulse rounded-full bg-white/[0.06]" />
-                    <span className="h-2 w-9 rounded-full bg-white/[0.05]" />
-                  </span>
-                ))
-              : people.map((p) => (
-                  <button
-                    key={p.ref}
-                    type="button"
-                    onClick={() => pickAi(p)}
-                    className="group flex w-[60px] flex-col items-center gap-1.5 rounded-[6px] px-1.5 py-1 transition-colors hover:bg-white/[0.04]"
-                  >
-                    <span className="rounded-full ring-1 ring-white/[0.08] transition-shadow group-hover:ring-2 group-hover:ring-white/70">
-                      <PersonAvatarV6 item={p} />
-                    </span>
-                    <span className="w-full truncate text-center text-[11px] text-neutral-400 group-hover:text-white">{p.label}</span>
-                  </button>
-                ))}
-          </div>
-        </div>
-      )}
-
+      {/* Last: AI choices that open a chooser (who, which area). */}
+      <div className="flex flex-col gap-2">
+        <span className="flex items-center gap-1.5">
+          <Sparkle size={11} weight="fill" className="text-neutral-500" />
+          <SubheadV6>Choose with AI</SubheadV6>
+        </span>
+        {group(
+          <>
+            {row("people", "People", found(pending.people, nPeople, "person", "people"), nPeople ? () => void startTool("people", "add", "new") : null, "Choose a person, or part of one")}
+            {row("landscape", "Landscape", found(pending.land, nLand, "area", "areas"), nLand ? () => void startTool("landscape", "add", "new") : null, "Choose water, plants, ground…")}
+          </>,
+        )}
+      </div>
     </div>
   );
 }
@@ -3878,7 +3931,7 @@ function FloatingMenu({
                 </button>
                 {sub === it.label && (
                   <div
-                    className={`absolute top-[-5px] z-10 flex min-w-[180px] flex-col rounded-md border border-white/10 bg-[#1f1f1f] py-1 shadow-xl ${
+                    className={`absolute ${above ? "bottom-[-5px]" : "top-[-5px]"} z-10 flex min-w-[180px] flex-col rounded-md border border-white/10 bg-[#1f1f1f] py-1 shadow-xl ${
                       subLeft ? "right-full mr-1" : "left-full ml-1"
                     }`}
                   >
@@ -4003,6 +4056,27 @@ function DockTile({ mask, size }: { mask: Pick<Mask, "components" | "inverted">;
 }
 
 
+/** A mask at a glance: the whole photo (never zoomed in), dimmed and grey,
+ *  with the mask's area in full colour — so it says where the mask is, and
+ *  two masks of the same thing still look different. */
+function FrameThumb({ mask, height }: { mask: Pick<Mask, "components" | "inverted">; height: number }) {
+  const a = usePhotoAspect();
+  const { ui } = useMaskStore();
+  const w = Math.round(height * Math.min(1.6, Math.max(0.7, a)));
+  const photo: CSSProperties = {
+    position: "absolute",
+    inset: 0,
+    backgroundImage: ui.src ? `url("${ui.src}")` : undefined,
+    backgroundSize: "100% 100%",
+  };
+  return (
+    <div className="relative shrink-0 overflow-hidden rounded-[5px] bg-black shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]" style={{ width: w, height }}>
+      <div style={{ ...photo, filter: "grayscale(1) brightness(0.3)" }} />
+      {mask.components.length > 0 && <div style={{ ...photo, ...maskImageStyle(maskUrl(mask, a)) }} />}
+    </div>
+  );
+}
+
 /** A dock item: a 32px square (a mask's tile, or an icon); its name shows on hover. */
 function DockItem({
   label,
@@ -4076,22 +4150,13 @@ function DockItem({
 }
 
 
-const pillBtn = (on: boolean) =>
-  `flex h-8 shrink-0 items-center gap-1 rounded-sm border px-2 text-[12px] transition-colors ${
-    on ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent text-[#e2e2e2] hover:bg-white/5"
-  }`;
 
-type DockMenu = "new" | "add" | "subtract" | "more" | "overflow";
+type DockMenu = "new" | "add" | "subtract" | "more" | "overflow" | "ai" | "grad" | "overlay" | "extra" | "mask";
 /** Past this many masks the dock keeps the rest in a "+N" stack. */
 const DOCK_MAX = 8;
 /** Masking's own keys for a new mask with each tool (MaskLayer). */
 const TOOL_KEY: Partial<Record<ToolKind, string>> = { brush: "⇧B", linear: "⇧M", radial: "⇧R", subject: "⇧S" };
 
-/** The app's toolbar button (BrushToolbar): 32px, a thin border when on. */
-const appBtn = (on: boolean) =>
-  `flex h-8 w-8 shrink-0 items-center justify-center rounded-sm border text-[#ababab] transition-colors ${
-    on ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent hover:bg-white/5 hover:text-white"
-  }`;
 
 /** The message line ("Deleted Person 2 · Undo") — above Version 5's dock, or
  *  on its own at the foot of the photo in Version 6. */
@@ -4168,7 +4233,7 @@ function DockParts({ mask }: { mask: Mask }) {
     <div
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
-      className={`pointer-events-auto absolute bottom-[calc(100%+10px)] left-[-1px] flex h-8 items-center gap-0.5 whitespace-nowrap rounded px-0.5 ${glass}`}
+      className={`pointer-events-auto flex h-8 items-center gap-0.5 whitespace-nowrap rounded px-0.5 ${glass}`}
     >
       {/* The whole mask, or one of its parts: what Add, Subtract and the sliders work on. */}
       <IconTooltip label="Work on the whole mask">
@@ -4226,237 +4291,613 @@ function DockParts({ mask }: { mask: Mask }) {
   );
 }
 
+/** Version 5, no masks yet: the start, on the photo itself. Select Subject
+ *  first (the common case, filled), the other AI selections as named
+ *  buttons (nothing is detected until one is picked, so no previews), then
+ *  the drawing tools as icons. */
+/** Version 5's bar: a text button (words first, the icon beside them). */
+const wordBtn = (on = false, dim = false) =>
+  `flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] transition-colors ${
+    dim ? "cursor-default text-[#5e5e5e]" : on ? "bg-white/[0.12] text-white" : "text-[#e2e2e2] hover:bg-white/[0.06]"
+  } disabled:cursor-default`;
+/** The one bright button a state has (Select Subject, Done). */
+const brightBtn =
+  "flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] bg-[#e2e2e2] px-3 text-[12px] font-medium text-[#1c1c1c] transition-colors hover:bg-white disabled:opacity-60";
+const barDivider = <div className="mx-1 h-5 w-px shrink-0 bg-[#303030]" />;
+const spinner = (dark = false) => (
+  <span className={`h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-t-transparent ${dark ? "border-[#1c1c1c]" : "border-[#777]"}`} />
+);
+/** The less-used tools, behind "More". */
+const MORE_TOOLS: ToolKind[] = ["object", "landscape", "color", "luminance", "depth"];
+/** The bar's width never changes, so nothing on it moves between states. */
+const BAR_W = 720;
+
+/** A number you drag sideways to change (Size 25), as in pro apps — no panel to open. */
+function ScrubNumber({ label, value, min, max, onChange, narrowHide = false }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void; narrowHide?: boolean }) {
+  const start = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const v0 = value;
+    const prev = document.body.style.cursor;
+    document.body.style.cursor = "ew-resize";
+    const move = (ev: PointerEvent) => onChange(Math.min(max, Math.max(min, Math.round(v0 + (ev.clientX - x0) / 2))));
+    const up = () => {
+      document.body.style.cursor = prev;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  return (
+    <IconTooltip label={`Drag left or right to change ${label.toLowerCase()}`}>
+      <button type="button" onPointerDown={start} className={`flex h-8 shrink-0 cursor-ew-resize items-center gap-1.5 rounded-[8px] px-2 text-[12px] text-[#ababab] transition-colors hover:bg-white/[0.06] ${narrowHide ? "@max-[600px]:hidden" : ""}`}>
+        {label}
+        <span className="min-w-[2.5ch] text-left font-medium tabular-nums text-white">{value}</span>
+      </button>
+    </IconTooltip>
+  );
+}
+
+/** A mask on the bar: its picture and its name, like a row of Lightroom's list. */
+function MaskChip({
+  mask,
+  title,
+  on,
+  renaming,
+  onSelect,
+  onRename,
+  onRenamed,
+  onMenu,
+  compact = false,
+  menuOpen = false,
+  chipRef,
+}: {
+  /** The selected chip's menu is open (its caret flips). */
+  menuOpen?: boolean;
+  chipRef?: React.Ref<HTMLDivElement>;
+  mask: Mask;
+  title: string;
+  /** Picture only (its name on hover): while you start a new mask. */
+  compact?: boolean;
+  on: boolean;
+  renaming: boolean;
+  onSelect: () => void;
+  onRename: () => void;
+  onRenamed: (v: string | null) => void;
+  onMenu: (e: React.MouseEvent) => void;
+}) {
+  return (
+    <div
+      ref={chipRef}
+      onPointerEnter={() => setDockHover(mask.id)}
+      onPointerLeave={() => setDockHover(null)}
+      title={compact ? title : undefined}
+      className={`flex h-9 max-w-[150px] shrink-0 items-center gap-2 rounded-[8px] ${compact ? "px-1" : "pl-1 pr-2.5 @max-[600px]:pr-1"} text-[12px] transition-colors ${
+        on ? "bg-white/[0.12] text-white shadow-[inset_0_0_0_1px_#5e5e5e]" : "text-[#cfcfcf] hover:bg-white/[0.06]"
+      } ${mask.hidden ? "text-[#777]" : ""}`}
+    >
+      <button type="button" aria-label={`Select ${title}`} onClick={onSelect} onDoubleClick={onRename} onContextMenu={onMenu} className="relative">
+        <FrameThumb mask={mask} height={26} />
+        {mask.hidden && (
+          <span className="absolute inset-0 flex items-center justify-center rounded-[5px] bg-black/50 text-white/80">
+            <EyeSlash size={12} weight="bold" />
+          </span>
+        )}
+      </button>
+      {compact ? null : renaming ? (
+        <input
+          autoFocus
+          defaultValue={title}
+          onFocus={(e) => e.currentTarget.select()}
+          onBlur={(e) => onRenamed(e.currentTarget.value.trim() || null)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") onRenamed(null);
+          }}
+          className="h-6 w-[84px] rounded-sm border border-[#5e5e5e] bg-black/40 px-1 text-[12px] text-white outline-none"
+        />
+      ) : (
+        <button
+          type="button"
+          title={on ? "Mask menu  ·  double-click to rename" : title}
+          aria-haspopup={on ? "menu" : undefined}
+          aria-expanded={on ? menuOpen : undefined}
+          onClick={onSelect}
+          onDoubleClick={onRename}
+          onContextMenu={onMenu}
+          className="flex min-w-0 items-center gap-1.5 text-left @max-[600px]:hidden"
+        >
+          <span className="truncate">{title}</span>
+          {/* The selected mask opens its menu (like a Finder pop-up). */}
+          {on && <CaretUp size={9} weight="bold" className={`shrink-0 text-[#8a8a8a] transition-transform ${menuOpen ? "rotate-180" : ""}`} />}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Where you start: what the AI can select (Select Subject first and bright),
+ *  then drawing. Every choice makes a new mask in one click. */
+function StartChoices({ bright, compact = false, onMenu, menuOpen, refs }: { bright: boolean; compact?: boolean; onMenu: (k: DockMenu, e: React.MouseEvent<HTMLButtonElement>) => void; menuOpen: DockMenu | null; refs: Record<string, React.RefObject<HTMLButtonElement | null>> }) {
+  useMaskStore(); // re-render as the AI finishes
+  const ai = aiMasksOf() ?? [];
+  const pending = aiPending();
+  const [noSky, setNoSky] = useState(false);
+  const find = (k: ToolKind) => ai.find((m) => m.kind === k);
+  const subject = find("subject");
+  const sky = find("sky");
+  const background = find("background");
+  const people = ai.some((m) => m.group === "people");
+  const choice = (kind: ToolKind, label: string, wait: boolean, off: boolean, run: () => void) => (
+    <IconTooltip key={kind} label={off ? `No ${label.toLowerCase()} found in this photo` : `Mask the ${label.toLowerCase()}`}>
+      <button type="button" disabled={wait} aria-disabled={off} onClick={off ? undefined : run} className={wordBtn(false, off)}>
+        {wait ? spinner() : <span className={off ? "" : "text-[#ababab]"}>{ICON[kind]}</span>}
+        <span className="@max-[640px]:hidden">{off && kind === "sky" ? "No sky" : label}</span>
+      </button>
+    </IconTooltip>
+  );
+  return (
+    <div className="flex items-center gap-0.5">
+      <IconTooltip label="Mask the main subject  ·  ⇧S">
+        <button type="button" disabled={pending.subject} onClick={() => subject && pickAi(subject)} className={bright ? brightBtn : wordBtn()}>
+          {pending.subject ? spinner(bright) : <span className={bright ? "" : "text-[#ababab]"}>{ICON.subject}</span>}
+          <span><span className="@max-[480px]:hidden">Select </span>Subject</span>
+        </button>
+      </IconTooltip>
+      {choice("sky", "Sky", pending.land, noSky, () => (sky ? pickAi(sky) : setNoSky(true)))}
+      {choice("background", "Background", pending.subject, false, () => background && pickAi(background))}
+      {choice("people", "People", pending.people, !pending.people && !people, () => void startTool("people", "add", "new"))}
+      {barDivider}
+      <IconTooltip label="Brush  ·  ⇧B">
+        <button type="button" aria-label="Brush" onClick={() => void startTool("brush", "add", "new")} className={wordBtn()}>
+          <span className="text-[#ababab]">{ICON.brush}</span>
+          {!compact && <span className="@max-[640px]:hidden">Brush</span>}
+        </button>
+      </IconTooltip>
+      <IconTooltip label="Linear or Radial Gradient">
+        <button ref={refs.grad} type="button" aria-label="Gradient" aria-expanded={menuOpen === "grad"} onClick={(e) => onMenu("grad", e)} className={wordBtn(menuOpen === "grad")}>
+          <span className="text-[#ababab]">{ICON.linear}</span>
+          {!compact && <span className="@max-[640px]:hidden">Gradient</span>}
+          <CaretDown size={8} weight="bold" className="text-[#777]" />
+        </button>
+      </IconTooltip>
+      <IconTooltip label="Object, Landscape, Colour Range, Luminance, Depth">
+        <button ref={refs.extra} type="button" aria-label="More tools" aria-expanded={menuOpen === "extra"} onClick={(e) => onMenu("extra", e)} className={wordBtn(menuOpen === "extra")}>
+          {compact ? (
+            <DotsThree size={16} weight="bold" />
+          ) : (
+            <>
+              <DotsThree size={16} weight="bold" className="hidden @max-[640px]:block" />
+              <span className="@max-[640px]:hidden">More</span>
+              <CaretDown size={8} weight="bold" className="text-[#777] @max-[640px]:hidden" />
+            </>
+          )}
+        </button>
+      </IconTooltip>
+    </div>
+  );
+}
+
+/** Version 5: People / Landscape chosen on the bar itself (nothing in the side
+ *  panel). The choices sit in the bar; a picked person's parts sit just above;
+ *  Create (or Add to …) on the right says exactly what will happen. */
+function PickBar() {
+  const { ui } = useMaskStore();
+  const people = ui.peoplePicker;
+  const [focus, setFocus] = useState<string | null>(null);
+  useEffect(() => () => maskActions.pickHover(null), []);
+  const sel = people ? ui.peopleSel : (ui.landSel as string[]);
+  const count = sel.length;
+  const masks = masksOf(ui.photo);
+  const forNew = !ui.tool || ui.tool.target === "new";
+  const canSplit = forNew && count > 1;
+  const separate = canSplit && ui.peopleSeparate;
+  const target = !forNew ? masks.find((m) => m.id === ui.tool?.target) : undefined;
+  const action = !forNew
+    ? `${ui.tool?.mode === "subtract" ? "Subtract from" : "Add to"} ${target ? maskTitle(target, masks) : "mask"}`
+    : separate
+      ? `Create ${count} masks`
+      : "Create mask";
+  const create = () => (people ? commitPeople(ui.peopleSel) : commitLandscape(ui.landSel));
+  const toggle = (key: string, on: boolean) => {
+    if (sel.includes(key) !== on) people ? maskActions.togglePerson(key) : maskActions.toggleLand(key as Parameters<typeof maskActions.toggleLand>[0]);
+  };
+  const chip = (key: string, label: string, thumb: ReactNode, on: boolean, onClick: () => void) => (
+    <button
+      key={key}
+      type="button"
+      aria-pressed={on}
+      onMouseEnter={() => maskActions.pickHover(key)}
+      onMouseLeave={() => maskActions.pickHover(null)}
+      onClick={() => {
+        onClick();
+        maskActions.pickHover(null);
+      }}
+      className={`flex h-9 shrink-0 items-center gap-2 rounded-full pl-1 pr-3 text-[12px] transition-colors ${
+        on ? "bg-white/[0.14] text-white shadow-[inset_0_0_0_1px_#7a7a7a]" : "text-[#cfcfcf] hover:bg-white/[0.06]"
+      }`}
+    >
+      {thumb}
+      {label}
+      {on && <Check size={12} weight="bold" className="text-white" />}
+    </button>
+  );
+
+  const ps = people ? peopleOf().filter((p) => !ui.peopleOnly || p.id === ui.peopleOnly) : [];
+  const land = people ? [] : landOf();
+  // The person whose parts show above: the one last touched, else the first picked.
+  const shownPerson = ps.find((p) => p.id === focus) ?? ps.find((p) => sel.some((k) => k === p.id || k.startsWith(`${p.id}:`))) ?? null;
+  const empty = people ? ps.length === 0 : land.length === 0;
+
+  return (
+    <>
+      {/* Parts of a person, above the bar: tick one to mask just that. */}
+      {shownPerson && shownPerson.parts.length > 0 && (
+        <div className="absolute bottom-[calc(100%+8px)] left-1/2 -translate-x-1/2">
+          <div className={`pointer-events-auto flex h-10 items-center gap-0.5 whitespace-nowrap rounded-[12px] px-1.5 ${glass}`}>
+            <span className="px-2 text-[11px] text-[#8a8a8a]">Just part of {shownPerson.name}:</span>
+            {shownPerson.parts.map((x) => {
+              const key = `${shownPerson.id}:${x.key}`;
+              const on = sel.includes(key);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={on}
+                  onMouseEnter={() => maskActions.pickHover(key)}
+                  onMouseLeave={() => maskActions.pickHover(null)}
+                  onClick={() => {
+                    toggle(shownPerson.id, false);
+                    toggle(key, !on);
+                  }}
+                  className={`flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] transition-colors ${
+                    on ? "bg-white/[0.14] text-white shadow-[inset_0_0_0_1px_#7a7a7a]" : "text-[#cfcfcf] hover:bg-white/[0.06]"
+                  }`}
+                >
+                  {x.label}
+                  {on && <Check size={11} weight="bold" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      <span className="flex shrink-0 items-center gap-1.5 px-2 text-[12px] text-[#8a8a8a]">
+        {people ? <UsersThree size={15} /> : <Mountains size={15} />}
+        <span className="@max-[600px]:hidden">{people ? "Who?" : "Which?"}</span>
+      </span>
+      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+        {empty && <span className="px-2 text-[12px] text-[#8a8a8a]">{people ? "No people found in this photo" : "No landscape found in this photo"}</span>}
+        {ps.map((p) => {
+          const keys = p.parts.map((x) => `${p.id}:${x.key}`);
+          const whole = sel.includes(p.id);
+          return chip(
+            p.id,
+            p.name,
+            <AreaThumb areaKey={p.id} mask={areaMask(p.id, p.ref, "people")} size={28} round />,
+            whole,
+            () => {
+              setFocus(p.id);
+              keys.forEach((k) => toggle(k, false));
+              toggle(p.id, !whole);
+            },
+          );
+        })}
+        {land.map((x) =>
+          chip(x.key, x.label, <AreaThumb areaKey={x.key} mask={areaMask(x.key, x.ref, "landscape")} size={28} round />, sel.includes(x.key), () => toggle(x.key, !sel.includes(x.key))),
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-1 pl-1">
+        {canSplit && (
+          <IconTooltip label={separate ? "Each becomes its own mask" : "All of them in one mask"}>
+            <button type="button" onClick={() => maskActions.peopleSeparate(!separate)} className={wordBtn(false)}>
+              {separate ? "Separate" : "Together"}
+              <CaretDown size={8} weight="bold" className="text-[#777]" />
+            </button>
+          </IconTooltip>
+        )}
+        <IconTooltip label="Cancel  ·  Esc">
+          <button type="button" onClick={cancelTool} className={wordBtn()}>
+            Cancel
+          </button>
+        </IconTooltip>
+        <button type="button" disabled={!count} onClick={create} className={`${brightBtn} disabled:bg-white/10 disabled:text-[#777] disabled:opacity-100`}>
+          {count ? action : "Pick one"}
+        </button>
+      </div>
+    </>
+  );
+}
+
 export function MaskDock() {
   const apple = useMaskApple();
   const { ui, masks } = useMaskStore();
   const [menu, setMenu] = useState<{ kind: DockMenu; x: number; y: number; ctx?: boolean } | null>(null);
   const [renaming, setRenaming] = useState(false);
-  // The brush settings panel (Brush Size / Feather / Opacity), as on the app's toolbar.
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const settingsRef = useRef<HTMLDivElement>(null);
   const refs = {
-    settings: useRef<HTMLButtonElement>(null),
     new: useRef<HTMLButtonElement>(null),
     add: useRef<HTMLButtonElement>(null),
     subtract: useRef<HTMLButtonElement>(null),
     more: useRef<HTMLButtonElement>(null),
     overflow: useRef<HTMLButtonElement>(null),
+    ai: useRef<HTMLButtonElement>(null),
+    grad: useRef<HTMLButtonElement>(null),
+    overlay: useRef<HTMLButtonElement>(null),
+    extra: useRef<HTMLButtonElement>(null),
+    mask: useRef<HTMLButtonElement>(null),
   };
+  // The selected mask's chip: its menu opens from it.
+  const chipRef = useRef<HTMLDivElement>(null);
+  // The row of masks scrolls (no "+N" hiding any); its edges fade where more are.
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ l: false, r: false });
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    const read = () => {
+      const l = el.scrollLeft > 2;
+      const r = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+      // Only when it changes: this runs after every render.
+      setEdges((e) => (e.l === l && e.r === r ? e : { l, r }));
+    };
+    read();
+    el.addEventListener("scroll", read);
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", read);
+      ro.disconnect();
+    };
+  });
+  // The selected mask always comes into view.
+  useEffect(() => {
+    const row = rowRef.current;
+    const chip = chipRef.current;
+    if (!row || !chip) return;
+    const r = row.getBoundingClientRect();
+    const c = chip.getBoundingClientRect();
+    if (c.left < r.left + 24) row.scrollBy({ left: c.left - r.left - 24, behavior: "smooth" });
+    else if (c.right > r.right - 24) row.scrollBy({ left: c.right - r.right + 24, behavior: "smooth" });
+  }, [ui.selMask, masks.length]);
+  const rowFade = `linear-gradient(to right, ${edges.l ? "transparent" : "#000"}, #000 ${edges.l ? "24px" : "0"}, #000 calc(100% - ${edges.r ? "24px" : "0px"}), ${edges.r ? "transparent" : "#000"})`;
   // The same brush settings the side panel's brush toolbar uses.
   const brush = useMaskBrush(true);
   const toast = useDockToast();
   useEffect(() => () => setDockHover(null), []);
   useEffect(() => setRenaming(false), [ui.selMask]);
-  useEffect(() => {
-    if (!settingsOpen) return;
-    const close = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (settingsRef.current?.contains(t) || refs.settings.current?.contains(t)) return;
-      setSettingsOpen(false);
-    };
-    window.addEventListener("pointerdown", close, true);
-    return () => window.removeEventListener("pointerdown", close, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settingsOpen]);
-  useEffect(() => setSettingsOpen(false), [ui.tool?.kind, ui.selMask]);
   if (!apple) return null;
 
   const ai = aiMasksOf();
   const picking = ui.peoplePicker || ui.landPicker;
   const sel = masks.find((m) => m.id === ui.selMask) ?? null;
   const pendingNew = !!ui.tool && ui.tool.target === "new" && !picking;
-  const toolTarget = ui.tool && ui.tool.target !== "new" ? masks.find((m) => m.id === ui.tool!.target) : undefined;
+  const toolTarget = ui.tool && ui.tool.target !== "new" ? (masks.find((m) => m.id === ui.tool!.target) ?? null) : null;
   // Painting a brush part / refining an object part that's selected (no tool picked).
   const partTool = !ui.tool && sel ? (brushArmed() ? "brush" : objectArmed() ? "object" : null) : null;
-  const empty = masks.length === 0 && !pendingNew;
-  // The mask whose tile opens up: the one a tool is drawing into, else the selected one.
-  const expandId = ui.tool ? (pendingNew ? null : ui.tool.target) : (sel?.id ?? null);
-  // Many masks: the first ones as tiles (the open one always among them), the
-  // rest behind "+N", so the dock never grows wider than the photo.
+  const toolKind = (ui.tool?.kind ?? partTool) as ToolKind | null;
+  // Masks by name: 3 beside a selected mask's actions, else 5; the rest behind
+  // "+N" (the selected one always shown). Fits the fixed bar.
+  const CHIPS = sel ? 3 : 5;
   const shown = (() => {
-    if (masks.length <= DOCK_MAX) return masks;
-    const head = masks.slice(0, DOCK_MAX - 1);
-    const open = masks.find((m) => m.id === expandId);
-    if (open && !head.includes(open)) head[head.length - 1] = open;
+    if (masks.length <= CHIPS) return masks;
+    const head = masks.slice(0, CHIPS - 1);
+    if (sel && !head.includes(sel)) head[head.length - 1] = sel;
     return head;
   })();
   const overflow = masks.filter((m) => !shown.includes(m));
 
   const open = (kind: DockMenu, e: React.MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    setMenu(menu?.kind === kind ? null : { kind, x: kind === "more" ? r.right - 180 : r.left, y: r.top - 8 });
+    setMenu(menu?.kind === kind ? null : { kind, x: kind === "more" ? r.right - 180 : kind === "new" ? r.left : r.left, y: r.top - 8 });
   };
   const stop = {
     onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
     onMouseDown: (e: React.MouseEvent) => e.stopPropagation(),
     onWheel: (e: React.WheelEvent) => e.stopPropagation(),
   };
+  // Where a tool from a menu goes: the selected mask (Add / Subtract), else a new one.
+  const aimAt = (k: ToolKind, mode: Mode = "add") => {
+    setMenu(null);
+    void startTool(k, mode, sel && menu && (menu.kind === "add" || menu.kind === "subtract") ? sel.id : "new");
+  };
 
-  // The right-hand panel: what the selected mask can do, or the tool in use.
-  let panel: ReactNode = null;
-  if (ui.tool || partTool) {
-    // The app's own brush toolbar, laid flat: Brush / Eraser (or Box / Brush
-    // for Object), ○ size opening the same settings panel, Reset, then Done.
-    const kind = (ui.tool?.kind ?? partTool) as ToolKind;
-    const painting = kind === "brush";
-    const object = kind === "object";
-    const objBrush = object && ui.objectMode === "brush";
-    const hint = !painting && !object ? TOOL_HINT[kind] : null;
-    panel = (
+  // One quiet line above the bar: what you can do next, in plain words.
+  const hint = (() => {
+    if (picking) return null;
+    if (toolKind === "brush") return "Paint over the photo  ·  hold ⌥ to erase  ·  [ ] changes size";
+    if (toolKind === "object") return ui.objectMode === "brush" ? TOOL_HINT.objectBrush : TOOL_HINT.object;
+    if (toolKind) return TOOL_HINT[toolKind] ?? null;
+    if (!masks.length) return "Start a mask with New";
+    if (!sel) return "Pick a mask to adjust it, or start another with New";
+    return `Adjust ${maskTitle(sel, masks)} with the sliders on the right`;
+  })();
+
+  let bar: ReactNode;
+  if (picking) {
+    bar = <PickBar />;
+  } else if (toolKind) {
+    // Drawing: the bar is the tool — what it is, how it paints, its numbers, Done.
+    const painting = toolKind === "brush";
+    const object = toolKind === "object";
+    const into = toolTarget ?? (partTool ? sel : null);
+    const subtracting = ui.tool?.mode === "subtract";
+    const rows = brush.rows ?? [
+      { label: "Size", value: brush.size, min: 1, max: 200, onChange: (n: number) => brush.setSize(n) },
+      { label: "Feather", value: brush.feather, min: 0, max: 100, onChange: brush.setFeather },
+      { label: "Opacity", value: brush.opacity, min: 1, max: 100, onChange: brush.setOpacity },
+    ];
+    bar = (
       <>
-        {painting && (
-          <>
-            <IconTooltip label="Brush">
-              <button type="button" aria-pressed={!ui.brush.erase} onClick={() => maskActions.brush({ erase: false })} className={appBtn(!ui.brush.erase)}>
-                <span className="relative">
-                  <PaintBrush size={16} />
-                  <Plus size={10} weight="bold" className="absolute -bottom-1 -right-1" />
-                </span>
-              </button>
-            </IconTooltip>
-            <IconTooltip label="Eraser (hold ⌥)">
-              <button type="button" aria-pressed={ui.brush.erase} onClick={() => maskActions.brush({ erase: true })} className={appBtn(ui.brush.erase)}>
-                <Eraser size={16} />
-              </button>
-            </IconTooltip>
-          </>
-        )}
-        {object && (
-          <>
-            <IconTooltip label="Object Box">
-              <button type="button" aria-pressed={!objBrush} onClick={() => maskActions.objectMode("box")} className={appBtn(!objBrush)}>
-                <BoundingBox size={16} />
-              </button>
-            </IconTooltip>
-            <IconTooltip label="Object Brush">
-              <button type="button" aria-pressed={objBrush} onClick={() => maskActions.objectMode("brush")} className={appBtn(objBrush)}>
-                <ScribbleLoop size={16} />
-              </button>
-            </IconTooltip>
-          </>
-        )}
+        <div className="flex min-w-0 shrink items-center gap-2 px-2 text-[12px]">
+          <span className="text-[#ababab]">{ICON[toolKind]}</span>
+          <span className="truncate font-medium text-white @max-[480px]:hidden">{TOOL_LABEL[toolKind]}</span>
+          <span className="truncate text-[#8a8a8a] @max-[640px]:hidden">
+            {into ? `${subtracting ? "subtracting from" : "on"} ${maskTitle(into, masks)}` : "new mask"}
+          </span>
+        </div>
         {(painting || object) && (
-          <div className="relative">
-            <IconTooltip label={painting || objBrush ? "Brush size  ·  [ ]" : "Settings"}>
-              <button
-                ref={refs.settings}
-                type="button"
-                onClick={() => setSettingsOpen((v) => !v)}
-                className={`flex h-8 items-center gap-1.5 rounded-sm border px-2 transition-colors ${
-                  settingsOpen ? "border-[#5e5e5e] bg-white/10" : "border-transparent hover:bg-white/5"
-                }`}
-              >
-                {painting || objBrush ? (
-                  <>
-                    <Circle size={16} className="text-[#ababab]" />
-                    <span className="text-[10px] font-medium leading-none tabular-nums text-[#ababab]">{brush.size}</span>
-                  </>
-                ) : (
-                  <SlidersHorizontal size={18} className="text-[#ababab]" />
-                )}
+          <>
+            {barDivider}
+            <div className="flex shrink-0 rounded-[8px] bg-white/[0.05] p-0.5">
+              {(["add", "subtract"] as const).map((m) => (
+                <IconTooltip key={m} label={brush.labels?.[m] ?? m}>
+                  <button
+                    type="button"
+                    aria-pressed={brush.mode === m}
+                    onClick={() => brush.mode !== m && brush.toggleMode(m)}
+                    className={`flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] transition-colors ${
+                      brush.mode === m ? "bg-white/[0.12] text-white" : "text-[#ababab] hover:text-white"
+                    }`}
+                  >
+                    {painting ? (m === "add" ? "Paint" : "Erase") : brush.names?.[m]}
+                    {painting && m === "subtract" && <span className="text-[10px] text-[#777]">⌥</span>}
+                  </button>
+                </IconTooltip>
+              ))}
+            </div>
+            {barDivider}
+            {(painting ? rows : brush.rows ?? []).filter((r) => !(brush.hideSize && /Size/.test(r.label))).map((r) => (
+              <ScrubNumber key={r.label} narrowHide={r.label === "Opacity"} label={r.label.replace("Brush ", "")} value={r.value} min={r.min} max={r.max} onChange={r.onChange} />
+            ))}
+            {painting && (
+              <IconTooltip label="Clear these strokes">
+                <button type="button" aria-label="Clear strokes" onClick={brush.clear} className={`${wordBtn()} w-8 justify-center px-0 @max-[480px]:hidden`}>
+                  <ArrowCounterClockwise size={15} />
+                </button>
+              </IconTooltip>
+            )}
+          </>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
+          {pendingNew ? (
+            <IconTooltip label="Cancel  ·  Esc">
+              <button type="button" onClick={() => cancelTool()} className={wordBtn()}>
+                Cancel
               </button>
             </IconTooltip>
-            {settingsOpen && (
-              <div ref={settingsRef} className="absolute bottom-[calc(100%+14px)] left-1/2 z-40 -translate-x-1/2">
-                <SettingsPanel brush={brush} />
-              </div>
-            )}
-          </div>
-        )}
-        {painting && (
-          <IconTooltip label="Reset brush strokes">
-            <button type="button" onClick={brush.clear} className={appBtn(false)}>
-              <ArrowCounterClockwise size={18} />
-            </button>
-          </IconTooltip>
-        )}
-        {hint && <span className="min-w-0 truncate px-1.5 text-[12px] text-[#ababab]">{hint}</span>}
-        <div className="ml-auto mx-1 h-5 w-px shrink-0 bg-[#303030]" />
-        <IconTooltip label={ui.tool && pendingNew ? "Cancel (Esc)" : "Done (Esc)"}>
-          <button
-            type="button"
-            onClick={() => (ui.tool ? cancelTool() : maskActions.select(sel?.id ?? null, null, "mask"))}
-            className="flex h-8 shrink-0 items-center gap-1.5 rounded-sm border border-transparent px-2.5 text-[12px] font-medium text-[#e2e2e2] transition-colors hover:bg-white/5"
-          >
-            {ui.tool && pendingNew ? <X size={14} /> : <Check size={14} />}
-            {ui.tool && pendingNew ? "Cancel" : "Done"}
-          </button>
-        </IconTooltip>
-      </>
-    );
-  } else if (sel) {
-    const title = maskTitle(sel, masks);
-    const on = (x: boolean) =>
-      `flex h-8 w-8 shrink-0 items-center justify-center rounded-sm border transition-colors ${
-        x ? "border-[#5e5e5e] bg-white/10 text-white" : "border-transparent text-[#ababab] hover:bg-white/5 hover:text-white"
-      }`;
-    panel = (
-      <>
-        <div className="flex min-w-0 flex-1 items-center pr-1">
-          {renaming ? (
-            <input
-              autoFocus
-              defaultValue={title}
-              onBlur={(e) => {
-                const v = e.currentTarget.value.trim();
-                if (v && v !== title) maskActions.updateMask(sel.id, { name: v });
-                setRenaming(false);
-              }}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") setRenaming(false);
-              }}
-              onFocus={(e) => e.currentTarget.select()}
-              className="h-7 w-full rounded-sm border border-[#5e5e5e] bg-black/40 px-1.5 text-[12px] font-medium text-white outline-none"
-            />
           ) : (
-            <button
-              type="button"
-              title="Click to rename"
-              aria-label={`Rename ${title}`}
-              onClick={() => setRenaming(true)}
-              className="h-7 max-w-full cursor-text truncate rounded-sm border border-transparent px-1.5 text-left text-[12px] font-medium text-[#e2e2e2] transition-colors hover:border-[#5e5e5e] hover:bg-white/5"
-            >
-              {title}
-              {(sel.hidden || sel.inverted) && (
-                <span className="font-normal text-white/45">
-                  {sel.hidden ? " · Hidden" : ""}
-                  {sel.inverted ? " · Inverted" : ""}
-                </span>
-              )}
-            </button>
+            <IconTooltip label="Done  ·  Esc">
+              <button type="button" onClick={() => (ui.tool ? cancelTool() : maskActions.select(sel?.id ?? null, null, "mask"))} className={brightBtn}>
+                <Check size={13} weight="bold" />
+                Done
+              </button>
+            </IconTooltip>
           )}
         </div>
-        <IconTooltip label={`Add more to ${title}`}>
-          <button ref={refs.add} type="button" onClick={(e) => open("add", e)} className={pillBtn(menu?.kind === "add")}>
-            <Plus size={13} weight="bold" />
-            <span className="@max-[640px]:hidden">Add</span>
-            <CaretDown size={9} weight="bold" className="text-[#777]" />
-          </button>
-        </IconTooltip>
-        <IconTooltip label={`Take away from ${title}`}>
-          <button ref={refs.subtract} type="button" onClick={(e) => open("subtract", e)} className={pillBtn(menu?.kind === "subtract")}>
-            <Minus size={13} weight="bold" />
-            <span className="@max-[640px]:hidden">Subtract</span>
-            <CaretDown size={9} weight="bold" className="text-[#777]" />
-          </button>
-        </IconTooltip>
-        {/* Everything else (hide, invert, duplicate, rename, delete) in one menu. */}
-        <IconTooltip label="More">
-          <button ref={refs.more} type="button" aria-label="More mask actions" aria-expanded={menu?.kind === "more"} onClick={(e) => open("more", e)} className={on(menu?.kind === "more")}>
-            <DotsThree size={18} weight="bold" />
-          </button>
-        </IconTooltip>
       </>
     );
+  } else {
+    const chips = masks.length > 0 && (
+      <div
+        ref={rowRef}
+        onWheel={(e) => {
+          // A mouse wheel scrolls the row sideways.
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
+        }}
+        className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        style={{ maskImage: rowFade, WebkitMaskImage: rowFade }}
+      >
+        {masks.map((m) => {
+          const title = maskTitle(m, masks);
+          return (
+            <MaskChip
+              key={m.id}
+              mask={m}
+              title={title}
+              on={sel?.id === m.id}
+              chipRef={sel?.id === m.id ? chipRef : undefined}
+              menuOpen={menu?.kind === "mask"}
+              renaming={renaming && sel?.id === m.id}
+              onSelect={() => {
+                if (sel?.id !== m.id) return maskActions.select(m.id, null, "mask");
+                // Clicking the selected mask opens its menu, just above it.
+                const r = chipRef.current?.getBoundingClientRect();
+                if (r) setMenu(menu?.kind === "mask" ? null : { kind: "mask", x: r.left, y: r.top - 8 });
+              }}
+              onRename={() => {
+                maskActions.select(m.id, null, "mask");
+                setRenaming(true);
+              }}
+              onRenamed={(v) => {
+                if (v && v !== title) maskActions.updateMask(m.id, { name: v });
+                setRenaming(false);
+              }}
+              onMenu={(e) => {
+                e.preventDefault();
+                maskActions.select(m.id, null, "mask");
+                setMenu({ kind: "mask", x: e.clientX, y: e.clientY - 4, ctx: true });
+              }}
+            />
+          );
+        })}
+      </div>
+    );
+    if (!sel) {
+      // Nothing selected: just your masks (no masks yet: no bar — New starts one).
+      bar = masks.length ? chips : null;
+    } else {
+      const title = maskTitle(sel, masks);
+      bar = (
+        <>
+          {chips}
+          {barDivider}
+          <IconTooltip label={`Add to ${title}`}>
+            <button ref={refs.add} type="button" aria-expanded={menu?.kind === "add"} onClick={(e) => open("add", e)} className={wordBtn(menu?.kind === "add")}>
+              <Plus size={12} weight="bold" />
+              <span className="@max-[480px]:hidden">Add</span>
+              <CaretDown size={8} weight="bold" className="text-[#777]" />
+            </button>
+          </IconTooltip>
+          <IconTooltip label={`Subtract from ${title}`}>
+            <button ref={refs.subtract} type="button" aria-expanded={menu?.kind === "subtract"} onClick={(e) => open("subtract", e)} className={wordBtn(menu?.kind === "subtract")}>
+              <Minus size={12} weight="bold" />
+              <span className="@max-[480px]:hidden">Subtract</span>
+              <CaretDown size={8} weight="bold" className="text-[#777]" />
+            </button>
+          </IconTooltip>
+          <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1">
+            <IconTooltip label={sel.hidden ? `Show ${title}  ·  ⇧H` : `Hide ${title}  ·  ⇧H`}>
+              <button type="button" aria-label={sel.hidden ? "Show mask" : "Hide mask"} aria-pressed={!!sel.hidden} onClick={() => toggleMaskHidden(sel.id)} className={`${wordBtn(!!sel.hidden)} w-8 justify-center px-0`}>
+                {sel.hidden ? <EyeSlash size={16} /> : <Eye size={16} />}
+              </button>
+            </IconTooltip>
+            <IconTooltip label="Rename, Duplicate, Invert, Delete">
+              <button ref={refs.more} type="button" aria-label="More mask actions" aria-expanded={menu?.kind === "more"} onClick={(e) => open("more", e)} className={`${wordBtn(menu?.kind === "more")} w-8 justify-center px-0`}>
+                <DotsThree size={18} weight="bold" />
+              </button>
+            </IconTooltip>
+          </div>
+        </>
+      );
+    }
   }
 
-  const toggleHide = (m: Mask) => toggleMaskHidden(m.id);
-  const toggleInvert = (m: Mask) => toggleMaskInverted(m.id);
   const menuItems = (): MenuItem[] => {
     if (!menu) return [];
-    if (menu.kind === "new") return newMaskItems(ai);
+    if (menu.kind === "new") {
+      // Every way to start a mask, in one place: AI first, then drawing.
+      const go = (k: ToolKind) => () => {
+        setMenu(null);
+        if (ui.tool || picking) cancelTool();
+        maskActions.select(null, null, "mask");
+        void startTool(k, "add", "new");
+      };
+      const row = (k: ToolKind): MenuItem => ({ ...toolItem(k, go(k)), shortcut: TOOL_KEY[k] });
+      return [
+        { label: "Select with AI", heading: true, onClick: () => undefined },
+        ...(["subject", "sky", "background", "people", "landscape"] as const).map(row),
+        { label: "Draw", heading: true, onClick: () => undefined },
+        ...(["brush", "linear", "radial", "object"] as const).map(row),
+        { label: "Range", heading: true, onClick: () => undefined },
+        ...(["color", "luminance", "depth"] as const).map(row),
+      ];
+    }
+    if (menu.kind === "grad")
+      return (["linear", "radial"] as const).map((k) => ({ label: TOOL_LABEL[k], icon: ICON[k], shortcut: TOOL_KEY[k], onClick: () => aimAt(k) }));
+    if (menu.kind === "extra")
+      return MORE_TOOLS.map((k) => (k === "landscape" ? toolItem(k, () => aimAt(k)) : { label: TOOL_LABEL[k], icon: ICON[k], shortcut: TOOL_KEY[k], onClick: () => aimAt(k) }));
     if (menu.kind === "overflow")
       return overflow.map((m) => {
         const i = masks.indexOf(m);
@@ -4469,144 +4910,85 @@ export function MaskDock() {
       });
     if (!sel) return [];
     const title = maskTitle(sel, masks);
-    if (menu.kind === "more") {
-      const all: (MenuItem & { onBar?: boolean })[] = [
+    if (menu.kind === "mask") {
+      // Everything for this mask in one place: change what it covers, then the mask itself.
+      const tools = (mode: Mode): MenuItem[] =>
+        ADD_TOOLS.map((k) =>
+          toolItem(k, () => {
+            setMenu(null);
+            void startTool(k, mode, sel.id);
+          }),
+        );
+      return [
+        { label: title, heading: true, onClick: () => undefined },
+        { label: "Add to Mask", icon: <Plus size={16} weight="light" />, onClick: () => undefined, submenu: tools("add") },
+        { label: "Subtract from Mask", icon: <Minus size={16} weight="light" />, onClick: () => undefined, submenu: tools("subtract") },
         { label: "Rename", icon: <PencilSimple size={16} weight="light" />, onClick: () => setRenaming(true) },
-        {
-          label: "Duplicate",
-          icon: <Copy size={16} weight="light" />,
-          shortcut: "⌘J",
-          onClick: () => duplicateMaskNamed(sel.id),
-        },
-        // On the bar already; the right-click menu lists them too.
-        { label: sel.hidden ? "Show Mask" : "Hide Mask", icon: sel.hidden ? <Eye size={16} weight="light" /> : <EyeSlash size={16} weight="light" />, shortcut: "⇧H", onClick: () => toggleHide(sel), onBar: true },
-        { label: sel.inverted ? "Uninvert" : "Invert", icon: <SelectionInverse size={16} weight="light" />, shortcut: "⇧I", onClick: () => toggleInvert(sel), onBar: true },
-        { label: "Delete Mask", icon: <Trash size={16} weight="light" />, shortcut: "⌫", onClick: () => removeMaskWithUndo(sel.id), onBar: true },
+        { label: "Duplicate", icon: <Copy size={16} weight="light" />, shortcut: "⌘J", onClick: () => duplicateMaskNamed(sel.id) },
+        { label: sel.hidden ? "Show Mask" : "Hide Mask", icon: sel.hidden ? <Eye size={16} weight="light" /> : <EyeSlash size={16} weight="light" />, shortcut: "⇧H", onClick: () => toggleMaskHidden(sel.id) },
+        { label: sel.inverted ? "Uninvert" : "Invert", icon: <SelectionInverse size={16} weight="light" />, shortcut: "⇧I", onClick: () => toggleMaskInverted(sel.id) },
+        { label: "Delete Mask", icon: <Trash size={16} weight="light" />, shortcut: "⌫", onClick: () => removeMaskWithUndo(sel.id) },
       ];
-      return all.map(({ onBar: _, ...i }) => i);
     }
+    if (menu.kind === "more")
+      return [
+        { label: "Rename", icon: <PencilSimple size={16} weight="light" />, onClick: () => setRenaming(true) },
+        { label: "Duplicate", icon: <Copy size={16} weight="light" />, shortcut: "⌘J", onClick: () => duplicateMaskNamed(sel.id) },
+        { label: sel.hidden ? "Show Mask" : "Hide Mask", icon: sel.hidden ? <Eye size={16} weight="light" /> : <EyeSlash size={16} weight="light" />, shortcut: "⇧H", onClick: () => toggleMaskHidden(sel.id) },
+        { label: sel.inverted ? "Uninvert" : "Invert", icon: <SelectionInverse size={16} weight="light" />, shortcut: "⇧I", onClick: () => toggleMaskInverted(sel.id) },
+        { label: "Delete Mask", icon: <Trash size={16} weight="light" />, shortcut: "⌫", onClick: () => removeMaskWithUndo(sel.id) },
+      ];
+    const mode = menu.kind as Mode;
     return [
-      { label: `${menu.kind === "add" ? "Add to" : "Subtract from"} ${title}`, heading: true, onClick: () => undefined },
-      ...ADD_TOOLS.map((k) => toolItem(k, () => void startTool(k, menu.kind as Mode, sel.id))),
+      { label: `${mode === "add" ? "Add to" : "Subtract from"} ${title}`, heading: true, onClick: () => undefined },
+      ...ADD_TOOLS.map((k) => toolItem(k, () => aimAt(k, mode))),
     ];
   };
 
   return (
-    <div
-      className="@container pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-center px-3"
-      style={{ height: DOCK_SPACE }}
-    >
-      {/* Above the dock: what just happened (a few seconds), then the selected
-          mask's parts, so what a mask is made of is always in view. */}
+    <div className="@container pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-center px-3" style={{ height: DOCK_SPACE }}>
+      {/* Above the bar: what just happened, else what to do next; then the
+          selected mask's parts. */}
       <div className="absolute bottom-[calc(100%-2px)] left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5">
-        <ToastView className="" />
-        {/* Room for the parts strip, so a message never covers it. */}
-        {sel && !ui.tool && !picking && sel.components.length > 1 && <div className="h-8" />}
-      </div>
-      {/* No masks yet: the side panel is where you start (it shows the photo's
-          subjects too), so the dock waits until there's a mask to hold. */}
-      <div {...stop} className={`pointer-events-auto flex h-12 max-w-full items-center rounded px-1 ${glass} ${empty && !picking ? "hidden" : ""}`}>
-        {picking ? (
-          <div className="flex h-8 items-center gap-2 px-3 text-[12px] text-white/80">
-            <UsersThree size={15} weight="light" />
-            Choose what to mask in the panel on the right
-          </div>
+        {sel && !toolKind && !picking && <DockParts mask={sel} />}
+        {toast ? (
+          <ToastView className="" />
         ) : (
-          <>
-            {/* Your masks. The selected one opens up in place — its picture, name
-                and actions together (or the tool you're drawing into it with);
-                the others stay small. */}
-            {empty ? null : (
-              <div className="flex min-w-0 items-center gap-1.5 px-1 py-1">
-                {shown.map((m) => {
-                  const on = !pendingNew && ui.selMask === m.id;
-                  const title = maskTitle(m, masks);
-                  const nth = masks.indexOf(m);
-                  return (
-                    <DockItem
-                      key={m.id}
-                      label={`${m.hidden ? `${title} (hidden)` : title}${nth < 9 ? `  ·  ⌥${nth + 1}` : ""}`}
-                      selected={on || m.id === expandId}
-                      dim={m.hidden}
-                      hoverId={m.id}
-                      onClick={() => (expandId === m.id ? undefined : maskActions.select(m.id, null, "mask"))}
-                      onDoubleClick={() => {
-                        maskActions.select(m.id, null, "mask");
-                        setRenaming(true);
-                      }}
-                      onRemove={() => removeMaskWithUndo(m.id)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        maskActions.select(m.id, null, "mask");
-                        setMenu({ kind: "more", x: e.clientX, y: e.clientY - 4, ctx: true });
-                      }}
-                    >
-                      <DockTile mask={m} size={32} />
-                    </DockItem>
-                  );
-                })}
-                {overflow.length > 0 && (
-                  <DockItem label={`${overflow.length} more masks`} dashed btnRef={refs.overflow} onClick={(e) => open("overflow", e)}>
-                    <span className="text-[11px] font-medium tabular-nums">+{overflow.length}</span>
-                  </DockItem>
-                )}
-              </div>
-            )}
-            {/* The selected mask's actions (or the tool in use), in one slot of
-                fixed width after the tiles: selecting, drawing and finishing
-                never resize the dock, so nothing on it shifts. */}
-            {!empty && (
-              <div className="relative mx-1 flex h-10 w-[320px] shrink-0 items-center gap-1 rounded-sm border border-[#303030] bg-white/[0.04] py-1 pl-1.5 pr-0.5">
-                {pendingNew && (
-                  <DockItem label="New mask" dashed onClick={() => cancelTool()}>
-                    {ui.tool && ICON[ui.tool.kind]}
-                  </DockItem>
-                )}
-                {panel ? (
-                  <div key={ui.tool ? "tool" : partTool ? "part" : "sel"} className="flex min-w-0 flex-1 items-center gap-1">
-                    {panel}
-                  </div>
-                ) : (
-                  <span className="truncate px-1.5 text-[12px] text-[#777]">Select a mask, or click the photo to make one</span>
-                )}
-                {sel && !ui.tool && !picking && <DockParts mask={sel} />}
-              </div>
-            )}
-            <div className="flex items-center gap-1.5 px-1">
-              {empty &&
-                DOCK_TOOLS.map((k) => (
-                  <DockItem key={k} label={`${TOOL_LABEL[k]}${TOOL_KEY[k] ? `  ·  ${TOOL_KEY[k]}` : ""}`} dashed onClick={() => void startTool(k, "add", "new")}>
-                    {ICON[k]}
-                  </DockItem>
-                ))}
-              {/* The dock's main action: filled, with a word, so it reads first. */}
-              <IconTooltip label="New mask">
-                <button
-                  ref={refs.new}
-                  type="button"
-                  aria-label="New mask"
-                  aria-expanded={menu?.kind === "new"}
-                  onClick={(e) => open("new", e)}
-                  className={`flex h-8 shrink-0 items-center gap-1 rounded-sm px-2.5 text-[12px] font-medium text-[#1c1c1c] transition-colors ${
-                    menu?.kind === "new" ? "bg-white" : "bg-[#e2e2e2] hover:bg-white"
-                  }`}
-                >
-                  <Plus size={13} weight="bold" />
-                  New
-                </button>
-              </IconTooltip>
+          hint && (
+            <div key={hint} className="whitespace-nowrap rounded-full bg-black/55 px-3 py-1 text-[11px] text-white/75 backdrop-blur-sm animate-[as-dock-pop_.18s_ease-out]">
+              {hint}
             </div>
-
-            {/* 3 — How masks are shown on the photo (all masks). */}
-
-          </>
+          )
+        )}
+      </div>
+      <div {...stop} className="pointer-events-auto flex max-w-full items-center gap-2">
+        {/* New mask: always here, on its own, left of the bar (where you start). It puts down any
+            tool and clears the selection, so the bar shows the start choices. */}
+        <IconTooltip label="New mask  ·  Subject, Sky, People, Brush, Gradient…">
+          <button
+            ref={refs.new}
+            type="button"
+            aria-label="New mask"
+            aria-haspopup="menu"
+            aria-expanded={menu?.kind === "new"}
+            onClick={(e) => open("new", e)}
+            className={`flex h-12 shrink-0 items-center gap-1.5 rounded-[12px] px-4 text-[13px] font-medium transition-colors ${glass} ${
+              menu?.kind === "new" ? "bg-[#2a2a2a] text-white" : "text-[#e2e2e2] hover:bg-[#262626] hover:text-white"
+            }`}
+          >
+            <Plus size={14} weight="bold" />
+            <span className="@max-[860px]:hidden">New</span>
+            <CaretUp size={9} weight="bold" className={`text-[#8a8a8a] transition-transform ${menu?.kind === "new" ? "rotate-180" : ""}`} />
+          </button>
+        </IconTooltip>
+        {bar && (
+          <div className={`@container flex h-12 min-w-0 items-center gap-0.5 overflow-hidden rounded-[12px] px-1.5 ${glass}`} style={{ width: BAR_W }}>
+            {bar}
+          </div>
         )}
       </div>
       <style>{`@keyframes as-dock-pop{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}`}</style>
-
-      {menu && (
-        <FloatingMenu above at={menu} toggle={refs[menu.kind]} onClose={() => setMenu(null)} items={menuItems()} />
-      )}
+      {menu && <FloatingMenu above at={menu} toggle={menu.kind === "mask" ? chipRef : refs[menu.kind]} onClose={() => setMenu(null)} items={menuItems()} />}
     </div>
   );
 }

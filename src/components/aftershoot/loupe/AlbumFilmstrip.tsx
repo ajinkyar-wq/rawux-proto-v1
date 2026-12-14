@@ -7,6 +7,7 @@ import { editLookOf, type EditLook } from "./edit-preview";
 import { CroppedPhoto } from "./CroppedPhoto";
 import { PhotoContextMenu, PhotoMenuContext } from "../PhotoContextMenu";
 import { GalleryVerticalEnd } from "lucide-react";
+import { CaretDown, CaretUp } from "@phosphor-icons/react";
 import { dupOf, duplicateCount, imageOf } from "../duplicates";
 import { tilesOf, usePhotoFilter } from "../photo-filters";
 import { useTetherShots } from "../tether-shots";
@@ -47,6 +48,7 @@ export function AlbumFilmstrip({
   showDuplicates = false,
   activeId,
   onSelectPhoto,
+  collapsible = false,
 }: {
   selectedIndex: number;
   onSelect: (i: number, e?: React.MouseEvent) => void;
@@ -62,7 +64,10 @@ export function AlbumFilmstrip({
   activeId?: number;
   /** Unstacked Culling: a duplicate's tile was clicked. */
   onSelectPhoto?: (id: number) => void;
+  /** Starts folded to a thin bar, with a tab to open it (and fold it again). */
+  collapsible?: boolean;
 }) {
+  const [folded, setFolded] = useState(collapsible);
   const inSet = highlight ? new Set(highlight) : null;
   // The filter bar's filters (stack-aware in Culling).
   const filter = usePhotoFilter();
@@ -153,11 +158,27 @@ export function AlbumFilmstrip({
     window.addEventListener("pointerup", onUp);
   }
 
+  // The tab on the strip's top edge that folds / opens it.
+  const foldTab = collapsible && (
+    <button
+      type="button"
+      aria-label={folded ? "Show filmstrip" : "Hide filmstrip"}
+      title={folded ? "Show filmstrip" : "Hide filmstrip"}
+      onClick={() => setFolded(!folded)}
+      className="absolute -top-[13px] right-4 z-[6] flex h-3 w-9 items-center justify-center rounded-t-[6px] border border-b-0 border-white/[0.08] bg-[#1c1c1c] text-neutral-500 transition-colors hover:text-white"
+    >
+      {folded ? <CaretUp size={9} weight="bold" /> : <CaretDown size={9} weight="bold" />}
+    </button>
+  );
+  if (folded)
+    return <div className="relative h-1.5 shrink-0 border-t border-white/[0.05] bg-[#1c1c1c]">{foldTab}</div>;
+
   return (
     <div
       className="relative shrink-0 border-t border-white/[0.05] bg-[#1c1c1c]"
       style={{ height: stripHeight }}
     >
+      {foldTab}
       {/* Resize handle on the top edge: the edge line lights up on hover and
           a grab pill sits in the middle. Double-click resets the height. */}
       <div

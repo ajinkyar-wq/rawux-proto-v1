@@ -24,7 +24,7 @@ export const MASK_VERSIONS: { id: MaskVersion; label: string; hint: string }[] =
   { id: 2, label: "Version 2", hint: "Masks in panel, tool controls on canvas" },
   { id: 3, label: "Version 3", hint: "Floating masks, tool controls in panel" },
   { id: 4, label: "Version 4", hint: "Version 1, new look: photo thumbnails, simpler parts" },
-  { id: 5, label: "Version 5", hint: "Apple-style: click the photo to mask, masks in a glass dock" },
+  { id: 5, label: "Version 5", hint: "Apple-style: masks in one bar under the photo" },
   { id: 6, label: "Version 6", hint: "Version 4's masks list, Version 5's click-the-photo speed" },
 ];
 

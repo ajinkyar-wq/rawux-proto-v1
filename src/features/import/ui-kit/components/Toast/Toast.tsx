@@ -5,17 +5,19 @@ export interface ToastProps {
 	message: string
 	/** Optional button after the message (e.g. Undo). */
 	action?: { label: string; onClick: () => void }
+	/** Centre it over this area instead of the screen (viewport px): its centre x and bottom edge. */
+	anchor?: { x: number; bottom: number }
 }
 
 /** Short status message pinned to the bottom centre of the screen. It clears itself, so it has no close button. Always light, so it stands apart from the dark app, like a tooltip. */
-export function Toast({ message, action }: ToastProps) {
+export function Toast({ message, action, anchor }: ToastProps) {
 	return (
 		<div
 			role="status"
 			style={{
 				position: 'fixed',
-				left: '50%',
-				bottom: spacing[24],
+				left: anchor ? anchor.x : '50%',
+				bottom: anchor ? `calc(${window.innerHeight - anchor.bottom}px + ${spacing[24]})` : spacing[24],
 				transform: 'translateX(-50%)',
 				maxWidth: 520,
 				display: 'flex',

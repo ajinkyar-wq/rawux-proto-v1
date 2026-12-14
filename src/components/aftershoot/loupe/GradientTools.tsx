@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { CircleHalf, Gradient } from "@phosphor-icons/react";
 import { maskActions, type P } from "./mask-store";
+import { useMaskVersionId } from "./mask-version";
 
 // Linear / Radial gradient handles, ported from ai-region-select
 // (components/workspace/tools/LinearGradientTool.tsx + RadialGradientTool.tsx):
@@ -26,6 +28,18 @@ const ROTATE_CURSOR =
 // Keeps a handle its on-screen size inside the zoomed frame (composes with Tailwind v4 translate/scale).
 const UNSCALE = { transform: "scale(calc(1 / var(--k, 1)))" } as const;
 
+// Versions 1–3: a gradient's centre shows its mask's icon instead of a plain
+// blue dot / square: just the icon, no circle, like every other mask's pin.
+const useIconPins = () => useMaskVersionId() <= 3;
+const ICON_PIN =
+  "pointer-events-auto absolute flex h-[28px] w-[28px] -translate-x-1/2 -translate-y-1/2 items-center justify-center [filter:drop-shadow(0_0.5px_1px_rgba(0,0,0,0.55))_drop-shadow(0_2px_6px_rgba(0,0,0,0.35))] hover:scale-110 transition-transform";
+const ICON_PIN_ACTIVE = "#4c8dff";
+const ICON_PIN_IDLE = "rgba(255,255,255,0.94)";
+function GradientGlyph({ kind, active }: { kind: "linear" | "radial"; active?: boolean }) {
+  const I = kind === "linear" ? Gradient : CircleHalf;
+  return <I size={20} weight="fill" aria-hidden />;
+}
+
 const cursorForAngle = (deg: number) => {
   const a = ((deg % 180) + 180) % 180;
   return a < 22.5 || a >= 157.5 ? "ew-resize" : a < 67.5 ? "nwse-resize" : a < 112.5 ? "ns-resize" : "nesw-resize";
@@ -45,6 +59,7 @@ function perpLine(point: XY, a: XY, b: XY, total = 10000) {
 }
 
 export function LinearGradientHandles({ maskId, compId, shape, box, k, toPt, track }: Common & { shape: LinearShape }) {
+  const iconPins = useIconPins();
   const W = box.w || 1;
   const H = box.h || 1;
   const [dragging, setDragging] = useState<string | null>(null);
@@ -133,13 +148,23 @@ export function LinearGradientHandles({ maskId, compId, shape, box, k, toPt, tra
         style={{ left: end.x, top: end.y, ...UNSCALE }}
         onPointerDown={(e) => down(e, "rotate-end")}
       />
-      <div
-        className={`pointer-events-auto absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 cursor-move rounded-sm border-2 border-white bg-[#3B82F6] shadow-sm transition-transform hover:scale-110 ${
-          dragging === "move-center" ? "scale-110" : ""
-        }`}
-        style={{ left: center.x, top: center.y, ...UNSCALE }}
-        onPointerDown={(e) => down(e, "move-center")}
-      />
+      {iconPins ? (
+        <div
+          className={`${ICON_PIN} cursor-move hover:scale-110 ${dragging === "move-center" ? "scale-110" : ""}`}
+          style={{ left: center.x, top: center.y, color: ICON_PIN_ACTIVE, ...UNSCALE }}
+          onPointerDown={(e) => down(e, "move-center")}
+        >
+          <GradientGlyph kind="linear" active />
+        </div>
+      ) : (
+        <div
+          className={`pointer-events-auto absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 cursor-move rounded-sm border-2 border-white bg-[#3B82F6] shadow-sm transition-transform hover:scale-110 ${
+            dragging === "move-center" ? "scale-110" : ""
+          }`}
+          style={{ left: center.x, top: center.y, ...UNSCALE }}
+          onPointerDown={(e) => down(e, "move-center")}
+        />
+      )}
     </div>
   );
 }
@@ -194,6 +219,7 @@ export function RadialGradientHandles({
   toPt,
   track,
 }: Common & { shape: RadialShape; invert: boolean }) {
+  const iconPins = useIconPins();
   const W = box.w || 1;
   const H = box.h || 1;
   const [dragging, setDragging] = useState<RadialAction | null>(null);
@@ -300,6 +326,15 @@ export function RadialGradientHandles({
       </svg>
 
       {/* Center */}
+      {iconPins ? (
+        <div
+          className={`${ICON_PIN} cursor-move hover:scale-110 ${dragging === "move-center" ? "scale-110" : ""}`}
+          style={{ left: center.x, top: center.y, zIndex: 5, color: ICON_PIN_ACTIVE, ...UNSCALE }}
+          onPointerDown={(e) => down(e, "move-center")}
+        >
+          <GradientGlyph kind="radial" active />
+        </div>
+      ) : (
       <div
         className={`pointer-events-auto absolute flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 cursor-move items-center justify-center rounded-full border-2 border-white bg-blue-500 shadow-[0_2px_5px_rgba(0,0,0,0.3)] ring-2 ring-blue-500/30 transition-[transform,background-color,border-color,box-shadow] ${
           dragging === "move-center" ? "scale-110 ring-4 ring-blue-500/50" : "hover:scale-110 hover:ring-4 hover:ring-blue-500/30"
@@ -309,6 +344,7 @@ export function RadialGradientHandles({
       >
         <div className="h-1.5 w-1.5 rounded-full bg-white" />
       </div>
+      )}
 
       {/* Invert */}
       <button
@@ -366,6 +402,7 @@ export function GradientPin({
   selected: boolean;
   onSelect: () => void;
 }) {
+  const iconPins = useIconPins();
   const common = {
     onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
     onClick: (e: React.MouseEvent) => {
@@ -376,6 +413,16 @@ export function GradientPin({
     "data-mask-indicator": "",
     style: { left: `${x * 100}%`, top: `${y * 100}%`, zIndex: 3, ...UNSCALE },
   };
+  if (iconPins)
+    return (
+      <div
+        {...common}
+        className={`${ICON_PIN} ${selected ? "cursor-move" : "cursor-pointer"} hover:scale-110`}
+        style={{ ...common.style, color: selected ? ICON_PIN_ACTIVE : ICON_PIN_IDLE }}
+      >
+        <GradientGlyph kind={kind} active={selected} />
+      </div>
+    );
   if (selected)
     return kind === "linear" ? (
       <div {...common} className="pointer-events-auto absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 cursor-move rounded border-2 border-white bg-blue-600 shadow-md transition-colors hover:bg-blue-500" />

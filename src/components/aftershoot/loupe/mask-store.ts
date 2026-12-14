@@ -468,7 +468,7 @@ export function removeDraft() {
     setRemovals((rs) => [...rs, r], photo);
     // Removed: just its pin on the photo; clicking the pin opens its edit bar.
     setUi({ selMask: null, selComp: null });
-    useCullStore.getState().showToast(`${r.name} removed`, {
+    useCullStore.getState().showToast("Removed", {
       label: "Undo",
       onClick: () => {
         // Takes the removal back off; on the same photo the draft comes back to keep editing.
@@ -478,7 +478,7 @@ export function removeDraft() {
           setUi({ selMask: DRAFT_ID, selComp: null });
         } else if (ui.selMask === r.id) setUi({ selMask: null, selComp: null });
       },
-    });
+    }, "canvas");
   });
 }
 /** Deletes a removed area: the photo comes back there (Undo in the toast puts it back). */
@@ -492,13 +492,13 @@ export function deleteRemoval(id: string) {
   if (ui.editing === id) ui = { ...ui, editing: null };
   setRemovals((xs) => xs.filter((x) => x.id !== id), photo);
   if (ui.selMask === id) setUi({ selMask: null, selComp: null, tool: null });
-  useCullStore.getState().showToast(`${r.name} deleted`, {
+  useCullStore.getState().showToast("Deleted", {
     label: "Undo",
     onClick: () => {
       setRemovals((xs) => (xs.some((x) => x.id === r.id) ? xs : [...xs.slice(0, at), r, ...xs.slice(at)]), photo);
       if (ui.photo === photo && ui.scope === "removal") setUi({ selMask: r.id, selComp: null });
     },
-  });
+  }, "canvas");
 }
 /**
  * A section's reset. "manual": every hand-drawn removal on this photo (and the
@@ -520,7 +520,31 @@ export function resetRemovals(only: "manual" | "smart") {
   useCullStore.getState().showToast(only === "smart" ? "Smart removals reset" : "Manual patches reset", {
     label: "Undo",
     onClick: () => setRemovals((xs) => [...gone, ...xs.filter((x) => !gone.some((b) => b.id === x.id))], photo),
-  });
+  }, "canvas");
+}
+/** The types (Fire Alarms, …) on the current photo with an object removed by
+ *  Smart Object Removal. */
+export function smartRemovedTypes(photo = ui.photo): Set<string> {
+  const byLabel = new Map((scans[photo] ?? []).map((o) => [o.label, o.type]));
+  const types = new Set<string>();
+  for (const r of removalsOf(photo))
+    if (r.smart) for (const c of r.done ?? r.components) if (byLabel.has(c.label)) types.add(byLabel.get(c.label)!);
+  return types;
+}
+/** Resets one type's smart removals on the current photo: its objects come
+ *  back, ready to be ticked and removed again (no new scan). */
+export function resetSmartType(type: string) {
+  const photo = ui.photo;
+  const labels = new Set((scans[photo] ?? []).filter((o) => o.type === type).map((o) => o.label));
+  const gone = removalsOf(photo).filter((r) => r.smart && (r.done ?? r.components).some((c) => labels.has(c.label)));
+  if (!gone.length) return;
+  if (ui.tool) cancelTool();
+  if (gone.some((r) => r.id === ui.selMask || r.id === ui.editing)) ui = { ...ui, editing: null, selMask: null, selComp: null };
+  setRemovals((xs) => xs.filter((x) => !gone.some((g) => g.id === x.id)), photo);
+  useCullStore.getState().showToast(`${type} reset`, {
+    label: "Undo",
+    onClick: () => setRemovals((xs) => [...xs.filter((x) => !gone.some((b) => b.id === x.id)), ...gone], photo),
+  }, "canvas");
 }
 export function getUi() {
   return ui;
@@ -877,9 +901,9 @@ export const TOOL_LABEL: Record<ToolKind, string> = {
 /* -------------------------------------------------------- mask operations */
 
 /** Name the next new mask (Mask 1, Mask 2, …) or removal (Removal 1, …). */
-export function nextName(scope: Scope = "mask") {
+export function nextName(scope: Scope = "mask", photo = ui.photo) {
   const word = scope === "removal" ? "Removal" : "Mask";
-  const used = new Set(layersOf(ui.photo, scope).map((m) => m.name));
+  const used = new Set(layersOf(photo, scope).map((m) => m.name));
   let i = 1;
   while (used.has(`${word} ${i}`)) i++;
   return `${word} ${i}`;
@@ -1224,6 +1248,56 @@ function detectObjects(photo: string, aspect: number): Detected[] {
   return out;
 }
 
+/** A photo's objects not removed yet: its scan minus what its smart removals took. */
+export function pendingDetected(photo = ui.photo): Detected[] {
+  const gone = new Set(
+    removalsOf(photo)
+      .filter((r) => r.smart)
+      .flatMap((r) => (r.done ?? r.components).map((c) => c.label)),
+  );
+  return (scans[photo] ?? []).filter((o) => !gone.has(o.label));
+}
+
+/* Album-wide Smart Object Removal (album-removal.ts) works on any photo. */
+
+/** Scans a photo with no UI (cached, like scanPhoto). */
+export function scanQuietly(photo: string, aspect: number): Detected[] {
+  if (!scans[photo]) scans = { ...scans, [photo]: detectObjects(photo, aspect) };
+  return scans[photo];
+}
+/** Saves the scan cache and tells the panel (after a batch of quiet scans). */
+export function scansChanged() {
+  save(LS_SCAN, scans);
+  emit(false);
+}
+/** Forgets these photos' scans (a stopped album scan loses what it found). */
+export function forgetScans(photos: string[]) {
+  if (!photos.length) return;
+  const drop = new Set(photos);
+  scans = Object.fromEntries(Object.entries(scans).filter(([k]) => !drop.has(k)));
+  scansChanged();
+}
+/** Adds removed objects to a photo as smart removals, one per object (already
+ *  filled). Returns their ids. */
+export function addSmartRemovals(photo: string, each: Component[][]): string[] {
+  const ids: string[] = [];
+  for (const comps of each) {
+    const r: Removal = { id: uid(), name: nextName("removal", photo), components: comps, hidden: false, done: comps, smart: true };
+    setRemovals((xs) => [...xs, r], photo);
+    ids.push(r.id);
+  }
+  return ids;
+}
+/** Takes these removals off a photo (a stopped album removal). */
+export function dropRemovals(photo: string, ids: string[]) {
+  if (photo === ui.photo && ids.includes(ui.selMask ?? "")) ui = { ...ui, selMask: null, selComp: null, editing: null };
+  setRemovals((xs) => xs.filter((x) => !ids.includes(x.id)), photo);
+}
+/** A detected object as a removal's component. */
+export function objectComp(o: Detected): Component {
+  return { id: uid(), kind: "object", label: o.label, mode: "add", invert: false, shape: { t: "blobs", blobs: [o.blob], feather: 0.004 } };
+}
+
 /** The current photo's scan results (null until it's been scanned). */
 export function scanResultsOf(photo = ui.photo): Detected[] | null {
   return scans[photo] ?? null;
@@ -1250,38 +1324,26 @@ export function scanPhoto(again = false) {
     save(LS_SCAN, scans);
     if (ui.photo === photo) ui = { ...ui, scanning: null };
     emit(false);
-    if (!found.length && ui.photo === photo) useCullStore.getState().showToast("No distractions found");
+    if (!found.length && ui.photo === photo) useCullStore.getState().showToast("No distractions found", undefined, "canvas");
   }, SCAN_MS);
 }
 
 /** Removes the ticked types' objects: one removal, one component per object. */
 export function removeDetected(types: string[]) {
   const photo = ui.photo;
-  const objs = (scanResultsOf(photo) ?? []).filter((o) => types.includes(o.type));
+  // Only what's still there (an album removal may have taken some already).
+  const objs = pendingDetected(photo).filter((o) => types.includes(o.type));
   if (!objs.length || ui.busy) return;
   setUi({ busy: objs.length > 1 ? `Removing ${objs.length} objects…` : "Removing object…", tool: null });
   // One removal per object (each gets its own pin), removed right away (this
   // was its Remove). All are filled first, then added together.
-  const each: Component[][] = objs.map((o) => [
-    {
-      id: uid(),
-      kind: "object",
-      label: o.label,
-      mode: "add",
-      invert: false,
-      shape: { t: "blobs", blobs: [o.blob], feather: 0.004 },
-    },
-  ]);
+  const each: Component[][] = objs.map((o) => [objectComp(o)]);
   const src = ui.src;
   const aspect = ui.aspect;
   void Promise.all(each.map((comps) => ensureFill(src, comps, aspect))).then(() => {
     ui = { ...ui, busy: null };
     if (ui.photo !== photo) return emit(false);
-    // One at a time, so each takes the next free name (Removal 2, 3, …).
-    for (const comps of each) {
-      const r: Removal = { id: uid(), name: nextName("removal"), components: comps, hidden: false, done: comps, smart: true };
-      setRemovals((xs) => [...xs, r], photo);
-    }
+    addSmartRemovals(photo, each);
     setUi({ selMask: null, selComp: null, tool: null });
   });
 }
