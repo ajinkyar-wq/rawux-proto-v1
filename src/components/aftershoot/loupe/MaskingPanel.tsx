@@ -1,6 +1,7 @@
 import { createContext, forwardRef, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
+  ArrowCounterClockwise,
   Cloud,
   CircleHalf,
   CaretDown,
@@ -78,6 +79,7 @@ import {
   objectArmed,
   peopleOf,
   selected,
+  partIsOff,
   startTool,
   TOOL_LABEL,
   useMaskStore,
@@ -89,6 +91,7 @@ import {
   pinOf,
 } from "./mask-store";
 import { MaskBrushToolbar, maskImageStyle } from "./MaskLayer";
+import { BrushSliderRow } from "./BrushToolbar";
 import {
   MASK_VERSIONS,
   openMaskChooser,
@@ -137,7 +140,7 @@ const ICON_COMP: Record<ToolKind, KitIcon> = {
 };
 
 export function MaskingPanel() {
-  const { ui, masks } = useMaskStore();
+  const { ui, masks } = useMaskStore(true);
   const sel = selected();
   const pendingNew = !!ui.tool && ui.tool.target === "new" && !ui.peoplePicker && !ui.landPicker;
   // People / Landscape picking takes over the panel: the list, overlay toggle
@@ -163,6 +166,19 @@ export function MaskingPanel() {
       : brushArmed()
         ? "Brush"
         : null;
+  // Switched off on its own bar, the section stays (with the last tool's title).
+  const brushShown = useBrushBarShown();
+  const [lastTitle, setLastTitle] = useState("Brush");
+  useEffect(() => {
+    if (toolTitle) setLastTitle(toolTitle);
+  }, [toolTitle]);
+  // The selected part's own Feather / Edge (AI masks) or Feather (Radial),
+  // laid out like the Brush section. All versions: AI masks and radials have
+  // no floating bar, so the panel is where these live (Version 2 too).
+  const edgePart =
+    !picking && !toolTitle && !ui.tool && sel.mask && sel.comp && partEdgeKind(sel.comp) ? sel.comp : null;
+  // A tool band (#242424) is above the sliders: it marks the region, so no divider under it.
+  const band = (!picking && brushShown && !v2) || !!edgePart;
 
   return (
     <div className="flex flex-col gap-3">
@@ -184,10 +200,16 @@ export function MaskingPanel() {
           laid out in the panel (the Masks list floats there instead). */}
       {/* Only while that tool is in use (picked from Add / Subtract, or a brush
           part being edited): its own Add / Subtract, Reset and settings. */}
-      {!picking && toolTitle && !v2 && (
-        <section className={`flex flex-col gap-3 ${floating ? "" : "border-t border-white/5 pt-3"}`}>
-          <MaskBrushToolbar docked title={toolTitle} />
-        </section>
+      {!picking && brushShown && !v2 && (
+        <ToolSurface>
+          <MaskBrushToolbar docked title={toolTitle ?? lastTitle} />
+        </ToolSurface>
+      )}
+
+      {edgePart && sel.mask && (
+        <ToolSurface>
+          <PartEdgeSettings key={edgePart.id} maskId={sel.mask.id} comp={edgePart} />
+        </ToolSurface>
       )}
 
       {/* Tool settings section (Brush, Object, Radial, …) — hidden for now; the
@@ -201,7 +223,7 @@ export function MaskingPanel() {
             key={sel.mask.id}
             mask={sel.mask}
             // Nothing above it when the list floats and no brush / object section shows.
-            first={floating && !(toolTitle && !v2) && !SHOW_TOOL_SETTINGS}
+            first={band || (floating && !SHOW_TOOL_SETTINGS)}
           />
         </AdjustingArea>
       )}
@@ -404,7 +426,7 @@ const isOver = (el: Element | null, x: number, y: number) => {
  *  (above the sliders), and drag it back out onto the photo to float it; the
  *  arrow in its header collapses it to a narrow, thumbnails-only strip. */
 export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
-  const { ui, masks } = useMaskStore();
+  const { ui, masks } = useMaskStore(true);
   const version = useMaskVersion();
   const layout = useMaskListLayout();
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
@@ -864,6 +886,26 @@ const PickToDelete = createContext<{ picked: Set<string>; toggle: (id: string) =
 
 /** The mask's adjustment sliders: while the pointer is on them the overlay
  *  hides (body.as-mask-adjusting, read by MaskLayer), and shows again after. */
+/** Tool controls in the panel (Brush, Object, an AI mask's / Radial's Feather
+ *  and Edge): a #242424 band across the panel's full width (out past its
+ *  12px padding), so they read apart from the mask's adjustments. */
+function ToolSurface({ children }: { children: ReactNode }) {
+  return (
+    <section
+      className="flex flex-col gap-3"
+      style={{
+        background: kitSurface.elevated,
+        // Up over the gap / panel padding above it, out to both panel edges;
+        // no divider below — the colour is the boundary.
+        margin: `calc(-1 * ${kitSpacing[12]}) calc(-1 * ${kitSpacing[12]}) 0`,
+        padding: kitSpacing[12],
+      }}
+    >
+      {children}
+    </section>
+  );
+}
+
 function AdjustingArea({ children }: { children: ReactNode }) {
   const set = (on: boolean) => document.body.classList.toggle("as-mask-adjusting", on);
   useEffect(() => () => set(false), []);
@@ -897,7 +939,7 @@ function pickAi(m: AiMaskItem) {
 
 /** An AI mask tile: its icon (like the Tools tiles), not a photo preview. */
 function AiTile({ m }: { m: AiMaskItem }) {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   // People show their face (cropped from the photo); the rest an icon.
   useFaceData(); // re-render when face detection finishes
   const maskHead = useHead(m.personId ? m.url : undefined);
@@ -976,7 +1018,7 @@ function LoadingTile({ label }: { label: string }) {
 }
 
 function MaskTiles({ onPicked }: { onPicked: () => void }) {
-  useMaskStore(); // re-render as the AI masks arrive
+  useMaskStore(true); // re-render as the AI masks arrive
   const ai = aiMasksOf() ?? [];
   // Each group shows up the moment its masks are ready.
   const pending = aiPending();
@@ -1058,7 +1100,7 @@ function PickRow({
   hoverKey?: string;
   indent?: boolean;
 }) {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   const hovered = !!hoverKey && ui.pickHover === hoverKey;
   return (
     <label
@@ -1082,7 +1124,7 @@ function PickRow({
 }
 
 function PickerFooter({ canCreate, onCreate }: { canCreate: boolean; onCreate: () => void }) {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   return (
     <div className="flex flex-col gap-3 border-t border-white/5 pt-3">
       {ui.tool?.target === "new" && (
@@ -1158,7 +1200,7 @@ function AreaThumb({
   size: number;
   round?: boolean;
 }) {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   const aspect = usePhotoAspect();
   const b = ui.src ? maskBounds(`${ui.src}|${areaKey}`, mask, aspect) : null;
   // A square crop (in pixels) around the area, with some room around it.
@@ -1247,7 +1289,7 @@ function AreaTile({
 }
 
 function PeoplePicker() {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   useEffect(() => () => maskActions.pickHover(null), []);
   const people = peopleOf().filter((p) => !ui.peopleOnly || p.id === ui.peopleOnly);
   return (
@@ -1304,7 +1346,7 @@ function PeoplePicker() {
 }
 
 function LandscapePicker() {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   useEffect(() => () => maskActions.pickHover(null), []);
   const land = landOf();
   return (
@@ -1335,7 +1377,7 @@ function LandscapePicker() {
 // another photo's), so thumbnails fit the whole photo instead of filling.
 const photoAspects = new Map<string, number>();
 function usePhotoAspect() {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   const [, bump] = useState(0);
   const known = ui.src ? photoAspects.get(ui.src) : undefined;
   useEffect(() => {
@@ -1351,6 +1393,36 @@ function usePhotoAspect() {
   return known ?? (ui.aspect || 1.5);
 }
 
+// While the pointer is held (dragging a gradient, painting, moving a slider)
+// the Masks list thumbnails keep their last picture and catch up on release:
+// re-encoding each one as a PNG every frame is what made drags stutter.
+let pointerHeld = false;
+const releaseListeners = new Set<() => void>();
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", () => (pointerHeld = true), true);
+  const up = () => {
+    if (!pointerHeld) return;
+    pointerHeld = false;
+    releaseListeners.forEach((f) => f());
+  };
+  window.addEventListener("pointerup", up, true);
+  window.addEventListener("pointercancel", up, true);
+}
+function useSettledMaskUrl(mask: Pick<Mask, "components" | "inverted">, aspect: number) {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const f = () => bump((n) => n + 1);
+    releaseListeners.add(f);
+    return () => void releaseListeners.delete(f);
+  }, []);
+  const last = useRef<{ url: string; aspect: number } | null>(null);
+  if (!mask.components.length) return null;
+  if (pointerHeld && last.current && last.current.aspect === aspect) return last.current.url;
+  const url = maskUrl(mask, aspect);
+  last.current = { url, aspect };
+  return url;
+}
+
 function Thumb({
   mask,
   size,
@@ -1362,6 +1434,7 @@ function Thumb({
   previewId?: string;
 }) {
   const a = usePhotoAspect();
+  const url = useSettledMaskUrl(mask, a);
   // Leaving (or the row going away) ends the preview, unless another thumbnail took over.
   const end = () => previewId && getUi().hoverMask === previewId && maskActions.hover(null);
   useEffect(() => () => void end(), [previewId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1374,9 +1447,7 @@ function Thumb({
     >
       {/* The photo's area is black; the letterbox around it stays the tile tint. */}
       <div className="relative bg-black" style={{ width: a >= 1 ? size : size * a, height: a >= 1 ? size / a : size }}>
-        {mask.components.length > 0 && (
-          <div className="absolute inset-0 bg-white/80" style={maskImageStyle(maskUrl(mask, a))} />
-        )}
+        {url && <div className="absolute inset-0 bg-white/80" style={maskImageStyle(url)} />}
       </div>
     </div>
   );
@@ -1386,7 +1457,7 @@ function Thumb({
 const foldedMasks = new Set<string>();
 
 function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   // No layers: a mask is one area. Add / Subtract / Intersect change it in
   // place (applied in the order you do them); its parts aren't listed.
   const pendingHere = !!ui.tool && ui.tool.target === mask.id && !ui.peoplePicker && !ui.landPicker;
@@ -1475,7 +1546,7 @@ function MaskRow({ mask, active }: { mask: Mask; active: boolean }) {
           />
         </button>
         )}
-        <Thumb mask={mask} size={compact ? 48 : 40} previewId={mask.id} />
+        <Thumb mask={mask} size={40} previewId={mask.id} />
         {compact ? null : renaming ? (
           <RenameInput mask={mask} onDone={() => setRenaming(false)} />
         ) : (
@@ -1588,7 +1659,7 @@ function RenameInput({ mask, onDone }: { mask: Mask; onDone: () => void }) {
 }
 
 function ComponentRow({ mask, comp, first }: { mask: Mask; comp: Component; first: boolean }) {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   const active = !ui.tool && ui.selComp === comp.id;
   const compact = useContext(Compact);
   return (
@@ -1597,7 +1668,9 @@ function ComponentRow({ mask, comp, first }: { mask: Mask; comp: Component; firs
       tabIndex={0}
       onClick={() => maskActions.select(mask.id, comp.id)}
       onKeyDown={(e) => e.key === "Enter" && maskActions.select(mask.id, comp.id)}
-      className={`-mx-1.5 flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 ${
+      // Collapsed card: the part's icon sits at the right, under the right edge
+      // of the mask's thumbnail.
+      className={`-mx-1.5 flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 ${compact ? "justify-end" : ""} ${
         active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"
       }`}
     >
@@ -1684,7 +1757,7 @@ function PendingMaskRow() {
 
 /** What the active tool is about to do to the mask (e.g. "Subtract · Sky · Detecting…"). */
 function PendingStatus() {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   const tool = ui.tool;
   if (!tool) return null;
   const waitsOnAi =
@@ -1761,7 +1834,7 @@ function AddButton({
  *  gets the floating brush bar (MaskBrushBarV2) for its size / Brush / Eraser. The side panel has no
  *  Add / Subtract in this version. */
 export function MaskCanvasBar() {
-  const { ui, masks } = useMaskStore();
+  const { ui, masks } = useMaskStore(true);
   const version = useMaskVersion();
   const [menu, setMenu] = useState<"add" | "subtract" | null>(null);
   // Sky picked in a photo with none: the note shows from then until the menu closes.
@@ -1812,15 +1885,18 @@ export function MaskCanvasBar() {
   // a mask already selected) until you pick a tool, select a mask / part or
   // its dot, or change the mask; ✓ Done hides it again.
   const [engaged, setEngaged] = useState(false);
+  // The tool last picked from this bar's Add / Subtract menu.
+  const menuPick = useRef<{ kind: string; mode: "add" | "subtract" } | null>(null);
+  useEffect(() => {
+    if (!ui.tool) menuPick.current = null;
+  }, [ui.tool]);
   const actKey = `${ui.selMask}|${ui.selComp}|${mask?.components.length ?? 0}`;
   const lastAct = useRef<string | null>(null);
   useEffect(() => {
-    if (lastAct.current !== null && lastAct.current !== actKey) setEngaged(true);
+    // Not when a part is just let go of (putting the brush down clears it).
+    if (lastAct.current !== null && lastAct.current !== actKey && ui.selComp) setEngaged(true);
     lastAct.current = actKey;
   }, [actKey]);
-  useEffect(() => {
-    if (ui.tool) setEngaged(true);
-  }, [ui.tool]);
   useEffect(() => {
     if (!target) setEngaged(false);
   }, [target]);
@@ -1839,6 +1915,8 @@ export function MaskCanvasBar() {
       // handles (dragging a gradient) — not on any other UI over it.
       if (e.button !== 0 || !t.closest("[data-mask-surface], [data-mask-indicator]")) return;
       setDrawing(true);
+      // A mask's dot brings the bar back after ✓ Done, even for the selected mask.
+      if (t.closest("[data-mask-indicator]")) setEngaged(true);
     };
     const onUp = () => setDrawing(false);
     window.addEventListener("pointerdown", onDown, true);
@@ -1914,12 +1992,17 @@ export function MaskCanvasBar() {
   // here is highlighted for it — only the button whose menu is open.
   const done = () => {
     cancelTool();
-    maskActions.select(null, null);
+    setEngaged(false);
   };
   // Same pieces and look as Object Removal's edit bar (RemovalEditBar): the
   // kit's DropdownSelector + Menu for Add / Subtract, dividers, IconButtons.
   // Lit: the Add or Subtract the tool in hand was picked from.
-  const inHand = ui.tool && ui.tool.target === target ? ui.tool.mode : null;
+  // Only a tool picked from this bar's own menu (not the side panel's Brush).
+  const fromMenu = menuPick.current;
+  const inHand =
+    ui.tool && ui.tool.target === target && fromMenu?.kind === ui.tool.kind && fromMenu.mode === ui.tool.mode
+      ? ui.tool.mode
+      : null;
   const entries = (mode: "add" | "subtract"): MenuEntry[] =>
     ADD_TOOLS.map((k) => {
       const sky = k === "sky" ? skyState() : "found";
@@ -1936,6 +2019,7 @@ export function MaskCanvasBar() {
           if (sky === "none") return setSkyTried(true);
           if (sky !== "found") return;
           if (ui.tool) cancelTool();
+          menuPick.current = { kind: k, mode };
           void startTool(k, mode, target);
         },
       };
@@ -1989,6 +2073,11 @@ export function MaskCanvasBar() {
         drawing ? "pointer-events-none opacity-0" : ""
       } transition-opacity duration-150 [body.as-mask-adjusting_&]:pointer-events-none [body.as-mask-adjusting_&]:opacity-0`}
     >
+      {/* Grip: the bar can be dragged (by this or its frame). Same pill as the
+          Masks card's grip, standing up. */}
+      <div aria-hidden className="flex h-6 items-center px-0.5">
+        <div className="h-4 w-1 rounded-full bg-white/20" />
+      </div>
       {modeBtn("add")}
       {modeBtn("subtract")}
       {divider}
@@ -2030,14 +2119,27 @@ export function MaskCanvasBar() {
   );
 }
 
+/** A brush / object tool in use — or switched off on its own bar, which then
+ *  stays up (tool shown off) for that mask; another mask or tool puts it away. */
+function useBrushBarShown(): boolean {
+  const { ui } = useMaskStore(true);
+  const inUse = objectArmed() || brushArmed();
+  // Switched off on its bar: stays up only while that Brush / Object part is
+  // still the one selected. Selecting anything else (Subject, another part,
+  // the mask itself) puts it away.
+  const c = selected().comp;
+  const offHere = !ui.tool && partIsOff() && !!c && (c.shape.t === "brush" || c.kind === "object");
+  return inUse || offHere;
+}
+
 /** Version 2: the floating brush bar from before (Brush + / Eraser, size,
  *  Reset, collapse; drag to any edge) while a brush or object tool is in use. */
 export function MaskBrushBarV2() {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   const version = useMaskVersion();
   // A brush / object tool picked, or a Brush / Object part selected.
-  const inUse = objectArmed() || brushArmed();
-  if (version !== 2 || ui.peoplePicker || ui.landPicker || !inUse) return null;
+  const shown = useBrushBarShown();
+  if (version !== 2 || ui.peoplePicker || ui.landPicker || !shown) return null;
   return <MaskBrushToolbar noTools />;
 }
 
@@ -2098,7 +2200,7 @@ const setSizePos = (v: number) => maskActions.brush({ size: Math.max(0.004, Math
 
 /** Brush: the same settings as its floating toolbar. */
 function BrushOptions() {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   const b = ui.brush;
   const [kSize, ownSize] = useOutsideKey(sizePos(b.size));
   const [kFeather, ownFeather] = useOutsideKey(b.feather * 100);
@@ -2152,7 +2254,7 @@ function BrushOptions() {
 
 /** Select Object: draw a box, or paint over the object. */
 function ObjectOptions() {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   const [kSize, ownSize] = useOutsideKey(sizePos(ui.brush.size));
   const [kFeather, ownFeather] = useOutsideKey(ui.objectOpts.feather);
   const [kEdge, ownEdge] = useOutsideKey(ui.objectOpts.edge);
@@ -2237,10 +2339,69 @@ function ObjectEdgeOptions({ comp, maskId }: { comp: Component; maskId: string }
   );
 }
 
+/** AI masks (Subject, Sky, Background, People, Landscape): Feather + Edge.
+ *  Radial Gradient: Feather. Anything else: none. */
+const AI_KINDS: readonly ToolKind[] = ["subject", "sky", "background", "people", "landscape"];
+function partEdgeKind(c: Component): "ai" | "radial" | null {
+  if (c.shape.t === "radial") return "radial";
+  return AI_KINDS.includes(c.kind) && c.shape.t === "raster" ? "ai" : null;
+}
+const RADIAL_FEATHER = 50; // MaskLayer draws new radials with feather 0.5
+
+/** The selected AI mask / Radial Gradient part's settings, in the side panel:
+ *  same accordion header (title · Reset) and slider rows as the Brush section. */
+function PartEdgeSettings({ maskId, comp }: { maskId: string; comp: Component }) {
+  const [open, setOpen] = useState(true);
+  const kind = partEdgeKind(comp);
+  const upd = (fn: (c: Component) => Component) => maskActions.updateComp(maskId, comp.id, fn);
+  const setRadial = (v: number) =>
+    upd((c) => (c.shape.t === "radial" ? { ...c, shape: { ...c.shape, feather: v / 100 } } : c));
+  const feather = kind === "radial" && comp.shape.t === "radial" ? Math.round(comp.shape.feather * 100) : (comp.feather ?? 0);
+  const edge = comp.edge ?? 0;
+  const atDefault = kind === "radial" ? feather === RADIAL_FEATHER : feather === 0 && edge === 0;
+  const reset = () => (kind === "radial" ? setRadial(RADIAL_FEATHER) : upd((c) => ({ ...c, feather: 0, edge: 0 })));
+  return (
+    <div data-loupe-ui className="flex flex-col gap-3 text-[#e2e2e2]">
+      <div className="flex h-6 items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-neutral-200"
+        >
+          <CaretDown size={12} weight="fill" className={`text-neutral-400 transition-transform ${open ? "" : "-rotate-90"}`} />
+          {comp.label}
+        </button>
+        <IconTooltip label="Reset">
+          <button
+            type="button"
+            disabled={atDefault}
+            onClick={reset}
+            className="rounded p-0.5 text-neutral-500 enabled:hover:bg-white/5 enabled:hover:text-white disabled:opacity-40"
+          >
+            <ArrowCounterClockwise size={16} weight="light" />
+          </button>
+        </IconTooltip>
+      </div>
+      {open && (
+        <div className="flex flex-col gap-3">
+          {kind === "radial" ? (
+            <BrushSliderRow label="Feather" value={feather} min={0} max={100} initial={RADIAL_FEATHER} onChange={setRadial} />
+          ) : (
+            <>
+              <BrushSliderRow label="Feather" value={feather} min={0} max={100} initial={0} onChange={(v) => upd((c) => ({ ...c, feather: v }))} />
+              <BrushSliderRow label="Edge" value={edge} min={-100} max={100} initial={0} centered onChange={(v) => upd((c) => ({ ...c, edge: v }))} />
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const SHOW_TOOL_SETTINGS = false;
 
 function ToolOptions({ comp, maskId }: { comp: Component | null; maskId: string | null }) {
-  const { ui } = useMaskStore();
+  const { ui } = useMaskStore(true);
   const brush = brushArmed();
   if (ui.tool?.kind === "object") return <ObjectOptions />;
   if (comp?.kind === "object" && maskId) return <ObjectEdgeOptions comp={comp} maskId={maskId} />;
