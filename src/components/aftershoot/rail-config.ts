@@ -31,8 +31,9 @@ export type RailItem =
   { kind: "icon"; key: RailKey; icon: RailIcon; label: string } | { kind: "divider" };
 
 // Top-level app tabs (toolbar CULL / ENHANCE switch, as in the main app).
-// Culling lives in CULL; editing + retouching live in ENHANCE.
-export type AppTab = "cull" | "enhance";
+// Culling lives in CULL; editing + retouching live in ENHANCE. A tethered
+// album has TETHER (camera + capture, Loupe only) and ENHANCE, no CULL.
+export type AppTab = "cull" | "tether" | "enhance";
 
 // Which layout the album was opened with (picked on the landing screen).
 //   oneTab: ENHANCE has a single Editing & Retouching tab. Editing keeps its
@@ -56,37 +57,43 @@ const CULL_RAIL: RailItem[] = [
   { kind: "icon", key: "cull", icon: ScissorsIcon, label: "AI Culling" },
 ];
 
+// TETHER is Loupe-only, so its grid rail is never shown; it mirrors ENHANCE.
+const withTether = <T>(r: { cull: T; enhance: T }): Record<AppTab, T> => ({
+  ...r,
+  tether: r.enhance,
+});
+
 export const TAB_RAIL: Record<Layout, Record<AppTab, RailItem[]>> = {
-  oneTab: {
+  oneTab: withTether({
     cull: CULL_RAIL,
     enhance: [
       ...ONE_CLICK,
       { kind: "icon", key: "editRetouchAll", icon: PaletteIcon, label: "Editing & Retouching" },
     ],
-  },
-  ui1: {
+  }),
+  ui1: withTether({
     cull: CULL_RAIL,
     enhance: [
       ...ONE_CLICK,
       { kind: "icon", key: "edit", icon: PaletteIcon, label: "AI Editing" },
       { kind: "icon", key: "retouch", icon: RetouchIcon, label: "AI Retouching" },
     ],
-  },
-  ui2: {
+  }),
+  ui2: withTether({
     cull: CULL_RAIL,
     enhance: [
       ...ONE_CLICK,
       { kind: "icon", key: "editRetouch", icon: PaletteIcon, label: "Edit & Retouch" },
       { kind: "icon", key: "aiTools", icon: Shapes, label: "AI Crop, Masking & Denoise" },
     ],
-  },
+  }),
 };
 
 // Default grid side panel when landing on a tab.
 export const TAB_DEFAULT_RAIL: Record<Layout, Record<AppTab, RailKey>> = {
-  oneTab: { cull: "cull", enhance: "editRetouchAll" },
-  ui1: { cull: "cull", enhance: "edit" },
-  ui2: { cull: "cull", enhance: "editRetouch" },
+  oneTab: withTether({ cull: "cull", enhance: "editRetouchAll" }),
+  ui1: withTether({ cull: "cull", enhance: "edit" }),
+  ui2: withTether({ cull: "cull", enhance: "editRetouch" }),
 };
 
 // Grid panel that shows an AI action's results once it finishes.

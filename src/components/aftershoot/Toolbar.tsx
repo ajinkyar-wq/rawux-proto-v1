@@ -18,10 +18,11 @@ import type { AppTab } from "./rail-config";
 
 export type ViewMode = "grid" | "loupe" | "survey";
 
-const TABS: { key: AppTab; label: string }[] = [
-  { key: "cull", label: "CULL" },
-  { key: "enhance", label: "Edit & Retouch" },
-];
+const TAB_LABEL: Record<AppTab, string> = {
+  cull: "CULL",
+  tether: "Tether",
+  enhance: "Edit & Retouch",
+};
 
 // Two rows, like the main app:
 //   AppBar  — full width: album, CULL / ENHANCE tabs, Export.
@@ -34,12 +35,12 @@ export function AppBar({
   albumName = "Album Name",
   onAdd,
   onOpenSettings,
-  showTabs = true,
+  tabs = ["cull", "enhance"],
 }: {
   tab: AppTab;
   onChangeTab: (tab: AppTab) => void;
-  // Tethered albums are always in Edit & Retouch, so the switcher is hidden.
-  showTabs?: boolean;
+  // Tabs in the switcher: a tethered album has Tether + Edit & Retouch, no CULL.
+  tabs?: AppTab[];
   // Home returns to the Home screen.
   onHome?: () => void;
   albumName?: string;
@@ -75,22 +76,20 @@ export function AppBar({
         </button>
       </div>
 
-      {/* CULL / EDIT & RETOUCH feature switcher */}
-      {showTabs && (
-        <div className="flex items-center rounded bg-[#111] p-0.5">
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => onChangeTab(t.key)}
-              className={`flex min-w-20 items-center justify-center whitespace-nowrap rounded px-3 py-1.5 text-[11px] font-semibold uppercase leading-3 tracking-[0.5px] ${
-                tab === t.key ? "bg-[#303030] text-[#e2e2e2]" : "text-[#777] hover:text-[#ababab]"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-      )}
+      {/* CULL / EDIT & RETOUCH feature switcher (TETHER / EDIT & RETOUCH when tethered) */}
+      <div className="flex items-center rounded bg-[#111] p-0.5">
+        {tabs.map((key) => (
+          <button
+            key={key}
+            onClick={() => onChangeTab(key)}
+            className={`flex min-w-20 items-center justify-center whitespace-nowrap rounded px-3 py-1.5 text-[11px] font-semibold uppercase leading-3 tracking-[0.5px] ${
+              tab === key ? "bg-[#303030] text-[#e2e2e2]" : "text-[#777] hover:text-[#ababab]"
+            }`}
+          >
+            {TAB_LABEL[key]}
+          </button>
+        ))}
+      </div>
 
       {/* Right controls */}
       <div className="flex w-[400px] shrink-0 items-center justify-end gap-2">
@@ -132,25 +131,30 @@ export function ViewBar({
 }) {
   return (
     <div className="flex h-10 shrink-0 items-center gap-1 border-b border-white/5 bg-[#1a1a1a] px-3">
-      <IconTooltip label="Grid view" side="bottom">
-        <ToolbarBtn active={viewMode === "grid"} onClick={() => onChangeViewMode("grid")}>
-          <LayoutGrid className="h-[15px] w-[15px]" strokeWidth={1.5} />
-        </ToolbarBtn>
-      </IconTooltip>
-      <IconTooltip label="Loupe view" side="bottom">
-        <ToolbarBtn active={viewMode === "loupe"} onClick={() => onChangeViewMode("loupe")}>
-          <Monitor className="h-[15px] w-[15px]" strokeWidth={1.5} />
-        </ToolbarBtn>
-      </IconTooltip>
-      {/* Survey is a culling activity → CULL tab only. */}
-      {cullComplete && tab === "cull" && (
-        <IconTooltip label="Survey mode" side="bottom">
-          <ToolbarBtn active={viewMode === "survey"} onClick={() => onChangeViewMode("survey")}>
-            <Columns2 className="h-[15px] w-[15px]" strokeWidth={1.5} />
-          </ToolbarBtn>
-        </IconTooltip>
+      {/* Tether is Loupe-only: no Grid / Loupe toggles. */}
+      {tab !== "tether" && (
+        <>
+          <IconTooltip label="Grid view" side="bottom">
+            <ToolbarBtn active={viewMode === "grid"} onClick={() => onChangeViewMode("grid")}>
+              <LayoutGrid className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            </ToolbarBtn>
+          </IconTooltip>
+          <IconTooltip label="Loupe view" side="bottom">
+            <ToolbarBtn active={viewMode === "loupe"} onClick={() => onChangeViewMode("loupe")}>
+              <Monitor className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            </ToolbarBtn>
+          </IconTooltip>
+          {/* Survey is a culling activity → CULL tab only. */}
+          {cullComplete && tab === "cull" && (
+            <IconTooltip label="Survey mode" side="bottom">
+              <ToolbarBtn active={viewMode === "survey"} onClick={() => onChangeViewMode("survey")}>
+                <Columns2 className="h-[15px] w-[15px]" strokeWidth={1.5} />
+              </ToolbarBtn>
+            </IconTooltip>
+          )}
+          <Divider />
+        </>
       )}
-      <Divider />
       <IconTooltip label="Sort" side="bottom">
         <ToolbarBtn>
           <ArrowUpDown className="h-[15px] w-[15px]" strokeWidth={1.5} />

@@ -230,15 +230,15 @@ function Workspace({
 }) {
   // The seeded album history leaves the user in Grid on SEED_END.image; a new
   // album starts in Grid on its first image.
-  // A tethered album (Tethered Shooting in the import flow) stays in Edit &
-  // Retouch with no CULL / ENHANCE switcher, and opens in Loupe on Tethering.
+  // A tethered album (Tethered Shooting in the import flow) has TETHER and
+  // EDIT & RETOUCH tabs (no CULL), and opens on Tether, in Loupe on Tethering.
   const [tethered] = useState(() => useCullStore.getState().isAlbumTethered);
   const startImage = isNew || tethered ? 0 : SEED_END.image;
   const [viewMode, setViewMode] = useState<ViewMode>(
     tethered ? "loupe" : isNew ? "grid" : SEED_END.view,
   );
   // CULL / ENHANCE app tab (toolbar).
-  const [appTab, setAppTab] = useState<AppTab>(sectionTab(section));
+  const [appTab, setAppTab] = useState<AppTab>(tethered ? "tether" : sectionTab(section));
   const [activeRail, setActiveRail] = useState<RailKey>(sectionRail(layout, section));
   // Grid side panel collapses when the active rail icon is clicked again
   // (same behaviour as loupe); clicking it again or another icon reopens it.
@@ -340,23 +340,23 @@ function Workspace({
   historyRef.current = history;
   // Loupe's open tool survives switching to Grid/Survey and back.
   const [lastLoupeRail, setLastLoupeRail] = useState<LoupeRailKey | null>(null);
-  const [railRequest, setRailRequest] = useState<{ key: LoupeRailKey; n: number } | null>(
-    tethered ? { key: "camera", n: 0 } : null,
-  );
+  const [railRequest, setRailRequest] = useState<{ key: LoupeRailKey; n: number } | null>(null);
   const [toast, setToast] = useState<UndoFeedbackItem | null>(null);
   const clearToast = useCallback(() => setToast(null), []);
 
   // Switch CULL ↔ ENHANCE: the rails swap to that tab's tools. Survey is a
   // culling view, so leaving CULL from Survey drops back to Grid.
+  // Tethered albums: Tether is Loupe-only (camera + capture).
   const changeTab = (tab: AppTab) => {
-    if (tab === appTab || tethered) return;
+    if (tab === appTab) return;
     setAppTab(tab);
     // Photos added to this album later come back to the tab they were added from.
     useCullStore.getState().setActiveSection(tab === "cull" ? "cull" : "edit");
     setActiveRail(TAB_DEFAULT_RAIL[layout][tab]);
     setGridPanelOpen(true);
     setRailRequest(null);
-    if (tab !== "cull" && viewMode === "survey") setViewMode("grid");
+    if (tab === "tether") setViewMode("loupe");
+    else if (tab !== "cull" && viewMode === "survey") setViewMode("grid");
   };
 
   // Grid multi-selection (⌘-click toggles, ⇧-click selects a range).
@@ -462,7 +462,8 @@ function Workspace({
 
   // View switches are recorded as album navigation.
   const changeView = (mode: ViewMode) => {
-    if (mode === viewMode) return;
+    // Tether is Loupe-only (G / Esc don't leave it).
+    if (mode === viewMode || appTab === "tether") return;
     if (mode === "grid" && viewMode === "loupe") syncGridRailFromLoupe();
     history.record({
       kind: "nav",
@@ -517,6 +518,11 @@ function Workspace({
       if (view !== "loupe") setRailRequest(null);
       // History never takes you to Cull (Survey is a culling view).
       if (view === "survey") view = "grid";
+      // Tether is Loupe-only: a Grid step lands in Edit & Retouch.
+      if (view === "grid" && appTab === "tether") {
+        setAppTab("enhance");
+        setActiveRail(TAB_DEFAULT_RAIL[layout].enhance);
+      }
       if (view === "grid" && viewMode === "loupe") syncGridRailFromLoupe();
       setViewMode(view);
       const albumImages = images.map(imageOf);
@@ -1073,8 +1079,16 @@ function Workspace({
               <TetherSetupModal />
               <AppBar
                 tab={appTab}
-                onChangeTab={changeTab}
-                showTabs={!tethered}
+                onChangeTab={(tab) => {
+                  changeTab(tab);
+                  // Tethered album: clicking Edit & Retouch always lands on its Grid.
+                  if (tethered && tab === "enhance") {
+                    if (viewMode !== "grid") setGridSelection(new Set([selectedGridTile]));
+                    setRailRequest(null);
+                    setViewMode("grid");
+                  }
+                }}
+                tabs={tethered ? ["tether", "enhance"] : undefined}
                 onHome={onHome}
                 albumName={albumName}
                 onAdd={onAdd}

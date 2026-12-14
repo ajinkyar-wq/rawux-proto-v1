@@ -134,8 +134,8 @@ export function LoupeView({
     // Coming from a grid Editing / Retouching tab always lands on that tool.
     const preferred =
       gridToolRail(entryRail) ?? lastRail ?? initialRail(ai.actionStatuses, entryRail);
-    if (loupeRailInTab(preferred, tab, useCullStore.getState().isAlbumTethered)) return preferred;
-    return tab === "cull" ? "ai" : "edit";
+    if (loupeRailInTab(preferred, tab)) return preferred;
+    return tab === "cull" ? "ai" : tab === "tether" ? "camera" : "edit";
   });
   useEffect(() => {
     onRailChange?.(activeRail);
