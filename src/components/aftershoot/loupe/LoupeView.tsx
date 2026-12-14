@@ -574,8 +574,8 @@ export function LoupeView({
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <LoupeImage
                   image={selectedIndex}
-                  // Masking / Object Removal with a brush in hand: two-finger scroll
-                  // (or the wheel) sizes the brush instead of panning or stepping photos.
+                  // Masking / Object Removal with a brush in hand: two-finger swipe
+                  // (or the wheel) sizes the brush; pinch zooms the photo.
                   onBrushWheel={
                     maskRail && anyBrushArmed()
                       ? (dy) => {

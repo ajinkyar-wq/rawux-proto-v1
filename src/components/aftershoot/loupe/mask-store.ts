@@ -1216,10 +1216,22 @@ export function objectArmed() {
   return !partIsOff() && !!objectPartSelected();
 }
 
+// Brush size stays the same size ON SCREEN when you zoom (as in Lightroom):
+// zoomed in 4×, the brush covers a quarter as much of the photo. The size
+// setting itself (slider, readout) doesn't change. MaskLayer reports the zoom.
+let viewZoom = 1;
+export function setBrushViewZoom(z: number) {
+  viewZoom = Math.max(1, z);
+}
+/** The brush's size on the photo (fraction of its width) at the current zoom. */
+export function brushSizeOnPhoto(size = ui.brush.size) {
+  return size / viewZoom;
+}
+
 /** Brush select: the painted area's box + points along the stroke go to SAM. */
 export function commitObjectStroke(points: P[]) {
   if (!points.length) return;
-  const rx = ui.brush.size / 2; // brush size is a fraction of the photo width
+  const rx = brushSizeOnPhoto() / 2; // brush size is a fraction of the photo width
   const ry = rx * ui.aspect;
   let x1 = 1, y1 = 1, x2 = 0, y2 = 0;
   for (const [x, y] of points) {
@@ -1665,7 +1677,7 @@ export const maskActions = {
     const b = ui.scope === "removal" ? { ...ui.brush, ...REMOVAL_BRUSH } : ui.brush;
     const stroke: Stroke = {
       pts: [pt],
-      size: b.size,
+      size: brushSizeOnPhoto(b.size),
       feather: b.feather,
       flow: b.flow,
       // Alt flips to the other mode while held (Lightroom): brush ⇄ eraser.

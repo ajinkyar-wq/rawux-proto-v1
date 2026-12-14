@@ -11,6 +11,8 @@ import { useMaskHistory } from "./mask-history";
 import { BoundingBox, PaintBrush, ScribbleLoop } from "@phosphor-icons/react";
 import {
   brushArmed,
+  brushSizeOnPhoto,
+  setBrushViewZoom,
   cancelTool,
   commitColorAt,
   commitComponent,
@@ -196,6 +198,7 @@ export function MaskLayer({
         if (z > 0 && Math.abs(z - last) / last > 0.005) {
           last = z;
           el.style.setProperty("--k", String(z));
+          setBrushViewZoom(z);
           setK(z);
         }
       }
@@ -532,7 +535,7 @@ export function MaskLayer({
       track(
         (q) => {
           // Distances in photo-width units (y scaled by the box aspect).
-          const step = getUi().brush.size * 0.1;
+          const step = brushSizeOnPhoto() * 0.1;
           if (Math.hypot(q[0] - last[0], (q[1] - last[1]) / aspect) < step) return;
           last = q;
           batch.push(q);
@@ -614,7 +617,8 @@ export function MaskLayer({
     ? ui.tool.kind === "brush" && ui.tool.mode === "subtract"
     : sel.comp?.shape.t === "brush" && sel.comp.mode === "subtract";
   const takesAway = erasing !== subtractBrush;
-  const cursorPx = ui.brush.size * (box.w || 1);
+  // Same on-screen size at any zoom (see brushSizeOnPhoto).
+  const cursorPx = brushSizeOnPhoto(ui.brush.size) * (box.w || 1);
 
   return (
     // Outside Masking it only paints (mask previews): it must never take the
