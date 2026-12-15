@@ -37,6 +37,7 @@ import {
   type CompareState,
 } from "./compare";
 import { photoUrl } from "../cull-data";
+import { RetouchVersionSelector } from "./RetouchVersionSelector";
 import { ImageInfoCard } from "./ImageInfoCard";
 import { faceCount, faceZoomPercent, facePos, takePendingFace } from "../faces";
 import type { FaceControls } from "../panels/KeyFacesGrid";
@@ -690,6 +691,8 @@ export function LoupeView({
                       {activeRail === "mask" && <MaskBrushBarV2 />}
                       {/* Masking: prototype version chooser (blocks the canvas, each time Masking opens). */}
                       {activeRail === "mask" && <MaskVersionSelector />}
+                      {/* Retouch: prototype version chooser (blocks the canvas, each time Retouch opens). */}
+                      {activeRail === "patch" && <RetouchVersionSelector />}
                       {/* Image info floats over the canvas (ⓘ in the bottom bar). */}
                       {infoOpen && (
                         <ImageInfoCard

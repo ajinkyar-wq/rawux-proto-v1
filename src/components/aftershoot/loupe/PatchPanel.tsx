@@ -16,6 +16,7 @@ import {
   Button,
   Checkbox,
   CircleNotch,
+  Info,
   textStyle,
   DoorOpen,
   FireExtinguisher,
@@ -414,6 +415,22 @@ export function PatchPanel() {
         </div>
         {/* Brush's own settings, under its tile. */}
         {brushTile && <BrushOptions />}
+        {/* Once a patch is removed: how to get back into it (its dot on the photo). */}
+        {removalsOf(ui.photo).some((r) => !r.smart && r.done?.length) && (
+          <p className="flex items-center gap-1.5 text-[13px] leading-5 text-[#777]">
+            <Info size={16} weight="regular" className="shrink-0" />
+            <span className="inline-flex flex-wrap items-center gap-1">
+              Click
+              {/* The dot as it looks on the photo. */}
+              <span
+                aria-label="dot"
+                className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border-[1.5px] border-white/70 opacity-60"
+                style={{ background: "#3b82f6" }}
+              />
+              on the image to edit patch
+            </span>
+          </p>
+        )}
       </section>
     </>
   );

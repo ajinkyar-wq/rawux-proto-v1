@@ -5,6 +5,7 @@ import { prefetchAnalyses, warmObjectModel } from "./ai-masks";
 import { SAMPLE_COUNT, sampleUrl } from "../cull-data";
 import { RemovalActionBar, RemovalEditBar, RemovalPins, RemovedFills } from "./RemovalCanvas";
 import { scanPreviewOf } from "./removal-tools";
+import { useRetouchVersion } from "./retouch-version";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
 import { BrushToolbar, BrushToolbarDocked, type ToolbarBrush } from "./BrushToolbar";
 import { useMaskHistory } from "./mask-history";
@@ -12,6 +13,7 @@ import { BoundingBox, PaintBrush, ScribbleLoop } from "@phosphor-icons/react";
 import {
   brushArmed,
   cancelTool,
+  DRAFT_ID,
   commitColorAt,
   commitComponent,
   commitObjectRect,
@@ -207,6 +209,7 @@ export function MaskLayer({
   const masks = masksOf(key);
   // What the rows / pins / overlay work on: masks, or removals in Object Removal.
   const removing = interactive && scope === "removal";
+  const retouchV2 = useRetouchVersion() === 2;
   const layers = interactive ? layersOf(key, scope) : masks;
   // Read from this layer's own list (masks or removals), never the other one.
   const selLayer = ui.photo === key ? (layers.find((m) => m.id === ui.selMask) ?? null) : null;
@@ -911,7 +914,8 @@ export function MaskLayer({
           )}
 
           {/* A drawn removal waiting: Remove / Cancel under it. */}
-          {removing && !ui.tool && !ui.busy && !dragging && (
+          {/* Version 2 keeps it up while a tool picked from its Add / Subtract is in hand. */}
+          {removing && (!ui.tool || (retouchV2 && (ui.tool.target === "removal" || ui.tool.target === DRAFT_ID))) && !ui.busy && !dragging && (
             <RemovalActionBar
               photo={key}
               k={k}

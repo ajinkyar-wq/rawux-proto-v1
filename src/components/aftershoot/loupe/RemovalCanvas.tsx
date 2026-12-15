@@ -20,6 +20,7 @@ import {
   type MenuEntry,
 } from "@/features/import/ui-kit";
 import { activeRemovalTool, REMOVAL_TOOLS } from "./removal-tools";
+import { useRetouchVersion } from "./retouch-version";
 import {
   boundsOf,
   brushArmed,
@@ -36,6 +37,7 @@ import {
   removalPending,
   removalsOf,
   removeArea,
+  selectedLayer,
   removeDraft,
   useMaskStore,
   type Component,
@@ -154,14 +156,72 @@ export function RemovalActionBar({
   onPointerMove: (e: ReactPointerEvent) => void;
 }) {
   const { ui } = useMaskStore();
+  const v2 = useRetouchVersion() === 2;
   const barRef = useRef<HTMLDivElement>(null);
+  const addRef = useRef<HTMLSpanElement>(null);
+  const subRef = useRef<HTMLSpanElement>(null);
+  const [menu, setMenu] = useState<Mode | null>(null);
   // Below the point; above it when there's no room below. Gap = 12px each side.
   const nudge = useKeepInside(barRef, "down", (h) => h + 24);
-  if (ui.selMask !== DRAFT_ID) return null;
+  const isDraft = ui.selMask === DRAFT_ID;
+  // Gone, or drawing again: close the menu.
+  useEffect(() => {
+    if (!isDraft) setMenu(null);
+  }, [isDraft]);
+  // The kit's Menu closes on mousedown, which the photo swallows: close it on
+  // any pointer-down outside it as well.
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (t?.closest?.('[role="menu"]') || barRef.current?.contains(t)) return;
+      setMenu(null);
+    };
+    window.addEventListener("pointerdown", close, true);
+    return () => window.removeEventListener("pointerdown", close, true);
+  }, [menu]);
+  if (!isDraft) return null;
   const d = draftLayer();
   const b = d && removalPending(d) ? boundsOf(d) : null;
   if (!d || !b) return null;
   const [x, y] = at ?? [(b[0] + b[2]) / 2, b[3]];
+  // Version 2: what's in hand on the patch (lights Add or Subtract, ticks its type).
+  const onDraft = ui.tool && (ui.tool.target === "removal" || ui.tool.target === DRAFT_ID) ? ui.tool : null;
+  const brushOn = !ui.tool && brushArmed();
+  const mode: Mode | null = onDraft
+    ? onDraft.mode
+    : brushOn
+      ? ui.brush.erase || selectedLayer().comp?.mode === "subtract"
+        ? "subtract"
+        : "add"
+      : null;
+  const current = mode ? activeRemovalTool() : null;
+  const entries = (m: Mode): MenuEntry[] =>
+    REMOVAL_TOOLS.map((t) => ({
+      key: t.id,
+      label: t.label,
+      icon: t.icon,
+      isChecked: mode === m && current === t.id,
+      onSelect: () => {
+        setMenu(null);
+        if (getUi().tool) cancelTool();
+        void startTool(t.kind, m, "removal", t.variant);
+      },
+    }));
+  const picker = (m: Mode, label: string, icon: Icon, ref: React.RefObject<HTMLSpanElement | null>) => (
+    <span ref={ref} className="inline-flex">
+      <DropdownSelector
+        icon={icon}
+        label={label}
+        labelTextStyle="body-13"
+        active={mode === m}
+        isOpen={menu === m}
+        onToggle={() => setMenu(menu === m ? null : m)}
+        onClose={() => setMenu(null)}
+      />
+      <Menu isOpen={menu === m} onClose={() => setMenu(null)} anchorRef={ref} entries={entries(m)} />
+    </span>
+  );
   return (
     <div
       ref={barRef}
@@ -184,10 +244,34 @@ export function RemovalActionBar({
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
     >
-      <Button variant="ghost" size="xs" onClick={() => draftActions.clear()}>
+      {v2 && (
+        <>
+          {picker("add", "Add", PlusCircle, addRef)}
+          {picker("subtract", "Subtract", MinusCircle, subRef)}
+          <div style={{ margin: `0 ${spacing[2]}` }}>
+            <Divider orientation="vertical" size={20} />
+          </div>
+        </>
+      )}
+      <Button
+        variant="ghost"
+        size="xs"
+        onClick={() => {
+          if (getUi().tool) cancelTool();
+          draftActions.clear();
+        }}
+      >
         Cancel
       </Button>
-      <Button variant="secondary" size="xs" disabled={!!ui.busy} onClick={() => removeDraft()}>
+      <Button
+        variant="secondary"
+        size="xs"
+        disabled={!!ui.busy}
+        onClick={() => {
+          if (getUi().tool) cancelTool();
+          removeDraft();
+        }}
+      >
         Remove
       </Button>
     </div>
