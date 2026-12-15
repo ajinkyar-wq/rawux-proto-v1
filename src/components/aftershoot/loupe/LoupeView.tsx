@@ -135,8 +135,8 @@ export function LoupeView({
     // Coming from a grid Editing / Retouching tab always lands on that tool.
     const preferred =
       gridToolRail(entryRail) ?? lastRail ?? initialRail(ai.actionStatuses, entryRail);
-    if (loupeRailInTab(preferred, tab, useCullStore.getState().isAlbumTethered)) return preferred;
-    return tab === "cull" ? "ai" : "edit";
+    if (loupeRailInTab(preferred, tab)) return preferred;
+    return tab === "cull" ? "ai" : tab === "tether" ? "camera" : "edit";
   });
   useEffect(() => {
     onRailChange?.(activeRail);
@@ -575,8 +575,8 @@ export function LoupeView({
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <LoupeImage
                   image={selectedIndex}
-                  // Masking / Object Removal with a brush in hand: two-finger scroll
-                  // (or the wheel) sizes the brush instead of panning or stepping photos.
+                  // Masking / Object Removal with a brush in hand: two-finger swipe
+                  // (or the wheel) sizes the brush; pinch zooms the photo.
                   onBrushWheel={
                     maskRail && anyBrushArmed()
                       ? (dy) => {

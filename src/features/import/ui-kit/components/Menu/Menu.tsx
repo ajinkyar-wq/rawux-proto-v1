@@ -147,7 +147,8 @@ export function Menu({ isOpen, onClose, anchorRef, entries, align = 'left', anch
 	)
 }
 
-function MenuItem({ label, icon: IconComponent, isDanger, isChecked, hasCheckbox, onSelect }: { label: string; icon?: Icon; isDanger?: boolean; isChecked?: boolean; hasCheckbox?: boolean; onSelect: () => void }) {
+/** One row of the menu (the design system's dropdown item); also usable on its own as a list row. */
+export function MenuItem({ label, icon: IconComponent, isDanger, isChecked, hasCheckbox, isProminent, onSelect }: { label: string; icon?: Icon; isDanger?: boolean; isChecked?: boolean; hasCheckbox?: boolean; /** A row sitting in a panel beside other labels rather than in a menu: regular-weight secondary text, with the icon a step dimmer (like a tile's icon and label). */ isProminent?: boolean; onSelect: () => void }) {
 	const [hovered, setHovered] = useState(false)
 
 	return (
@@ -167,14 +168,14 @@ function MenuItem({ label, icon: IconComponent, isDanger, isChecked, hasCheckbox
 				border: 'none',
 				borderRadius: radius.sm,
 				background: hovered ? surface.clearHover : surface.clear,
-				color: isDanger ? colors.type.error : hovered ? typeColor.secondary : typeColor.muted,
+				color: isDanger ? colors.type.error : isProminent ? (hovered ? typeColor.primary : typeColor.secondary) : hovered ? typeColor.secondary : typeColor.muted,
 				textAlign: 'left',
 				cursor: 'pointer',
 				transition: hoverTransition,
-				...textStyle('label-12'),
+				...textStyle(isProminent ? 'body-12' : 'label-12'),
 			}}
 		>
-			{hasCheckbox ? <CheckboxMark checked={!!isChecked} /> : IconComponent && <IconComponent size={16} />}
+			{hasCheckbox ? <CheckboxMark checked={!!isChecked} /> : IconComponent && <IconComponent size={16} color={isProminent && !hovered ? typeColor.muted : undefined} />}
 			<span style={{ flex: 1, whiteSpace: 'nowrap' }}>{label}</span>
 			{!hasCheckbox && isChecked && <Check size={16} color={typeColor.secondary} />}
 		</button>

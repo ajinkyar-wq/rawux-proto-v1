@@ -170,6 +170,9 @@ export type UiState = {
   /** Set when the MASK itself was selected (its row or dot), as `${mask}|${part}`;
    *  any other selection — a part's row, a part just made — clears it. */
   maskFocus: string | null;
+  /** Brush / Object switched off on its bar while its part stays selected, as
+   *  `${mask}|${part}`; picking anything else clears it. */
+  partOff: string | null;
   hoverMask: string | null;
   /** People / Landscape picker row under the mouse: the photo previews just that mask. */
   pickHover: string | null;
@@ -288,6 +291,7 @@ let ui: UiState = {
   selMask: null,
   selComp: null,
   maskFocus: null,
+  partOff: null,
   hoverMask: null,
   pickHover: null,
   tool: null,
@@ -331,11 +335,38 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
-/** Re-renders on any mask change. */
-export function useMaskStore() {
+// While you drag on the photo (painting, moving a gradient or its handles),
+// the side panel and Masks list don't need to redraw every frame: `lazy`
+// subscribers hold still and catch up once on release, so the photo gets
+// every frame to itself.
+let canvasHeld = false;
+let heldVersion = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "pointerdown",
+    (e) => {
+      const t = e.target as Element | null;
+      if (e.button !== 0 || !t?.closest?.("[data-mask-surface], [data-mask-indicator]")) return;
+      canvasHeld = true;
+      heldVersion = version;
+    },
+    true,
+  );
+  const up = () => {
+    if (!canvasHeld) return;
+    canvasHeld = false;
+    emit(false);
+  };
+  window.addEventListener("pointerup", up, true);
+  window.addEventListener("pointercancel", up, true);
+}
+
+/** Re-renders on any mask change. `lazy` (panel UI): not during a drag on the
+ *  photo; it catches up when the drag ends. */
+export function useMaskStore(lazy = false) {
   useSyncExternalStore(
     subscribe,
-    () => version,
+    () => (lazy && canvasHeld ? heldVersion : version),
     () => 0,
   );
   return { ui, masks: masksOf(ui.photo) };
@@ -1182,13 +1213,25 @@ export function objectPartInHand(): { maskId: string; compId: string; feather: n
  *  or (Masking) an Object part is selected — then picks refine that part. */
 export function objectArmed() {
   if (ui.tool) return ui.tool.kind === "object";
-  return !!objectPartSelected();
+  return !partIsOff() && !!objectPartSelected();
+}
+
+// Brush size stays the same size ON SCREEN when you zoom (as in Lightroom):
+// zoomed in 4×, the brush covers a quarter as much of the photo. The size
+// setting itself (slider, readout) doesn't change. MaskLayer reports the zoom.
+let viewZoom = 1;
+export function setBrushViewZoom(z: number) {
+  viewZoom = Math.max(1, z);
+}
+/** The brush's size on the photo (fraction of its width) at the current zoom. */
+export function brushSizeOnPhoto(size = ui.brush.size) {
+  return size / viewZoom;
 }
 
 /** Brush select: the painted area's box + points along the stroke go to SAM. */
 export function commitObjectStroke(points: P[]) {
   if (!points.length) return;
-  const rx = ui.brush.size / 2; // brush size is a fraction of the photo width
+  const rx = brushSizeOnPhoto() / 2; // brush size is a fraction of the photo width
   const ry = rx * ui.aspect;
   let x1 = 1, y1 = 1, x2 = 0, y2 = 0;
   for (const [x, y] of points) {
@@ -1520,6 +1563,10 @@ export const maskActions = {
   select(maskId: string | null, compId: string | null = null, focus: "mask" | "part" = "part") {
     setUi({ selMask: maskId, selComp: compId, maskFocus: focus === "mask" ? `${maskId}|${compId}` : null });
   },
+  /** Brush / Object on its bar: off keeps the part selected, on paints into it again. */
+  partOff(off: boolean) {
+    setUi({ partOff: off ? `${ui.selMask}|${ui.selComp}` : null });
+  },
   peopleSeparate(v: boolean) {
     setUi({ peopleSeparate: v });
   },
@@ -1630,7 +1677,7 @@ export const maskActions = {
     const b = ui.scope === "removal" ? { ...ui.brush, ...REMOVAL_BRUSH } : ui.brush;
     const stroke: Stroke = {
       pts: [pt],
-      size: b.size,
+      size: brushSizeOnPhoto(b.size),
       feather: b.feather,
       flow: b.flow,
       // Alt flips to the other mode while held (Lightroom): brush ⇄ eraser.
@@ -1691,6 +1738,11 @@ export function selectedLayer(): { mask: Layer | null; comp: Component | null } 
   return { mask, comp };
 }
 
+/** The selected Brush / Object part was switched off on its bar (it stays selected). */
+export function partIsOff() {
+  return !!ui.partOff && ui.partOff === `${ui.selMask}|${ui.selComp}`;
+}
+
 /** True while the mask itself (not one of its parts) is what's selected. */
 export function maskFocused() {
   return !!ui.maskFocus && ui.maskFocus === `${ui.selMask}|${ui.selComp}`;
@@ -1699,6 +1751,7 @@ export function maskFocused() {
 /** True when the brush paints on click-drag (Brush tool armed, or a brush component selected). */
 export function brushArmed() {
   if (ui.tool) return ui.tool.kind === "brush";
+  if (partIsOff()) return false;
   const { comp } = selectedLayer();
   return comp?.shape.t === "brush";
 }
@@ -1880,6 +1933,13 @@ function coverage(c: Component, W: number, H: number): HTMLCanvasElement {
   const idKey = `${rasterVersion}|${W}x${H}`;
   const hit = covById.get(c);
   if (hit && hit.key === idKey) return hit.cv;
+  // Brush parts: built incrementally while painting (no re-serialising every
+  // point into a cache key, no redrawing the whole stroke each frame).
+  if (c.shape.t === "brush") {
+    const cv = brushCoverage(c, c.shape.strokes, W, H);
+    covById.set(c, { key: idKey, cv });
+    return cv;
+  }
   const key = `${idKey}|${JSON.stringify(c)}`;
   let cv = covCache.get(key);
   if (!cv) {
@@ -1892,6 +1952,85 @@ function coverage(c: Component, W: number, H: number): HTMLCanvasElement {
 }
 
 /** One component's coverage (white, alpha = amount) on its own canvas. */
+/** One brush stroke (or its points from `from` on) onto ctx. `opaque`: at full
+ *  strength and always painting (the stroke in progress, composited later
+ *  with its flow / eraser mode). */
+function paintStroke(ctx: CanvasRenderingContext2D, st: Stroke, W: number, H: number, from = 0, opaque = false) {
+  if (!st.pts.length) return;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#fff";
+  // Same look as drawCoverage: Size is the solid core, feather fades outward.
+  const w = st.size * W;
+  const fade = st.feather * (w / 2);
+  const blur = fade / 4;
+  ctx.globalCompositeOperation = opaque ? "source-over" : st.erase ? "destination-out" : "source-over";
+  ctx.globalAlpha = opaque ? 1 : st.flow;
+  ctx.lineWidth = w + fade;
+  ctx.filter = blur > 0.3 ? `blur(${blur.toFixed(2)}px)` : "none";
+  const start = Math.max(0, from);
+  const pts = st.pts;
+  ctx.beginPath();
+  ctx.moveTo(pts[start][0] * W, pts[start][1] * H);
+  if (start === pts.length - 1) ctx.lineTo(pts[start][0] * W, pts[start][1] * H);
+  for (let i = start + 1; i < pts.length; i++) ctx.lineTo(pts[i][0] * W, pts[i][1] * H);
+  ctx.stroke();
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.filter = "none";
+}
+
+/** Per brush part: every finished stroke on `base`, the stroke being painted
+ *  on `live` (opaque). A new point only adds its segment to `live`. */
+type BrushLive = { W: number; H: number; strokes: Stroke[]; base: HTMLCanvasElement; live: HTMLCanvasElement; drawn: number };
+const brushLive = new Map<string, BrushLive>();
+function brushCoverage(c: Component, strokes: Stroke[], W: number, H: number): HTMLCanvasElement {
+  const n = strokes.length;
+  const last = strokes[n - 1];
+  // Per size too: the photo, its overlay and the thumbnails may ask at different heights.
+  const key = `${c.id}|${W}x${H}`;
+  let b = brushLive.get(key);
+  const sameEarlier = (k: number) => {
+    for (let i = 0; i < k; i++) if (b!.strokes[i] !== strokes[i]) return false;
+    return true;
+  };
+  const sameStart = (a: Stroke | undefined, z: Stroke | undefined) =>
+    !!a && !!z && a.size === z.size && a.feather === z.feather && a.flow === z.flow && a.erase === z.erase && a.pts[0] === z.pts[0];
+  if (b && b.W === W && b.H === H && n === b.strokes.length && n > 0 && sameEarlier(n - 1) && sameStart(b.strokes[n - 1], last) && last.pts.length >= b.drawn && last.pts[b.drawn - 1] === b.strokes[n - 1].pts[b.drawn - 1]) {
+    // The same stroke, longer: draw just the new part.
+    if (last.pts.length > b.drawn) paintStroke(b.live.getContext("2d")!, last, W, H, b.drawn - 1, true);
+  } else if (b && b.W === W && b.H === H && n === b.strokes.length + 1 && sameEarlier(n - 1)) {
+    // A new stroke: the one before it goes onto base (drawn exactly), then start fresh.
+    const prev = strokes[n - 2];
+    if (prev) paintStroke(b.base.getContext("2d")!, prev, W, H);
+    const lc = b.live.getContext("2d")!;
+    lc.clearRect(0, 0, W, H);
+    paintStroke(lc, last, W, H, 0, true);
+  } else {
+    // Anything else (undo, a reload, another size): rebuild.
+    b = { W, H, strokes, base: newCanvas(W, H), live: newCanvas(W, H), drawn: 0 };
+    const bc = b.base.getContext("2d")!;
+    for (let i = 0; i < n - 1; i++) paintStroke(bc, strokes[i], W, H);
+    if (last) paintStroke(b.live.getContext("2d")!, last, W, H, 0, true);
+  }
+  b.strokes = strokes;
+  b.drawn = last?.pts.length ?? 0;
+  if (!brushLive.has(key) && brushLive.size > 40) brushLive.clear();
+  brushLive.set(key, b);
+  // This frame's picture: finished strokes + the live one at its flow / mode.
+  const out = newCanvas(W, H);
+  const ctx = out.getContext("2d")!;
+  ctx.drawImage(b.base, 0, 0);
+  if (last) {
+    ctx.globalAlpha = last.flow;
+    ctx.globalCompositeOperation = last.erase ? "destination-out" : "source-over";
+    ctx.drawImage(b.live, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+  }
+  return c.invert ? invertAlpha(out) : out;
+}
+
 function drawCoverage(c: Component, W: number, H: number): HTMLCanvasElement {
   const cv = newCanvas(W, H);
   const ctx = cv.getContext("2d")!;

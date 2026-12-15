@@ -574,33 +574,22 @@ export const LOUPE_TOP_RAIL: RailItem[] = [
   HISTORY_ITEM,
 ];
 
-// Tethering is an editing concern — hidden in CULL, which keeps only the
-// keyboard shortcuts. Tethering only appears for an album started from the
-// import flow's Tethered Shooting card. Image info is a floating card on the
-// canvas (ⓘ in the bottom bar), not a rail panel.
-export const loupeBottomRail = (tab: AppTab, tethered = false): RailItem[] => [
-  ...(tab === "cull"
-    ? []
-    : ([
-        ...(tethered
-          ? [
-              { kind: "icon", key: "camera", icon: CameraIcon, label: "Tethering" },
-              { kind: "divider" },
-            ]
-          : []),
-      ] as RailItem[])),
+// Image info is a floating card on the canvas (ⓘ in the bottom bar), not a
+// rail panel, so every tab's bottom rail is just the keyboard shortcuts.
+export const loupeBottomRail = (): RailItem[] => [
   { kind: "icon", key: "keyboard", icon: KeyboardIcon, label: "Keyboard shortcuts" },
 ];
 
-// Loupe rail per app tab: CULL keeps culling only; ENHANCE carries the
-// editing + retouching tools, then History.
+// Loupe rail per app tab: CULL keeps culling only; TETHER (tethered albums
+// only) carries the camera; ENHANCE the editing + retouching tools, then History.
 export const LOUPE_TAB_RAIL: Record<AppTab, RailItem[]> = {
   cull: [AI],
+  tether: [{ kind: "icon", key: "camera", icon: CameraIcon, label: "Tethering" }],
   enhance: LOUPE_TOP_RAIL,
 };
 
-export const loupeRailInTab = (key: LoupeRailKey, tab: AppTab, tethered = false) =>
-  [...LOUPE_TAB_RAIL[tab], ...loupeBottomRail(tab, tethered)].some(
+export const loupeRailInTab = (key: LoupeRailKey, tab: AppTab) =>
+  [...LOUPE_TAB_RAIL[tab], ...loupeBottomRail()].some(
     (item) => item.kind === "icon" && item.key === key,
   );
 
@@ -610,7 +599,9 @@ export const tabOfLoupeRail = (key: LoupeRailKey): AppTab | null =>
     ? null
     : loupeRailInTab(key, "cull")
       ? "cull"
-      : "enhance";
+      : loupeRailInTab(key, "tether")
+        ? "tether"
+        : "enhance";
 
 // Hover-animation length (ms) per icon. The rails delay the long-hover label by
 // this much so it starts once the animation finishes. Keep in sync with

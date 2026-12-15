@@ -1,5 +1,5 @@
 import { fromOriented, type Orient } from "./crop-config";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { sliderKey, useAlbumHistoryContext } from "../history/album-history";
 import { prefetchAnalyses, warmObjectModel } from "./ai-masks";
 import { SAMPLE_COUNT, sampleUrl } from "../cull-data";
@@ -12,12 +12,15 @@ import { useMaskHistory } from "./mask-history";
 import { BoundingBox, PaintBrush, ScribbleLoop } from "@phosphor-icons/react";
 import {
   brushArmed,
+  brushSizeOnPhoto,
+  setBrushViewZoom,
   cancelTool,
   DRAFT_ID,
   commitColorAt,
   commitComponent,
   commitObjectRect,
   maskFocused,
+  partIsOff,
   objectArmed,
   commitObjectStroke,
   landOf,
@@ -30,6 +33,7 @@ import {
   maskKeyFor,
   masksOf,
   maskUrl,
+  maskCanvas,
   OVERLAY_MODES,
   pinOf,
   draftActions,
@@ -196,6 +200,7 @@ export function MaskLayer({
         if (z > 0 && Math.abs(z - last) / last > 0.005) {
           last = z;
           el.style.setProperty("--k", String(z));
+          setBrushViewZoom(z);
           setK(z);
         }
       }
@@ -533,7 +538,7 @@ export function MaskLayer({
       track(
         (q) => {
           // Distances in photo-width units (y scaled by the box aspect).
-          const step = getUi().brush.size * 0.1;
+          const step = brushSizeOnPhoto() * 0.1;
           if (Math.hypot(q[0] - last[0], (q[1] - last[1]) / aspect) < step) return;
           last = q;
           batch.push(q);
@@ -595,7 +600,11 @@ export function MaskLayer({
     // appears / disappears on hover or while dragging.
     // A tool picked for a NEW mask (Brush, Object, gradients, …) starts
     // clean: the previously selected mask's overlay goes right away.
-    (ui.overlay.show && !(ui.tool && ui.tool.target === "new") && sel.mask) ||
+    // A hidden mask shows no overlay either.
+    // Exception: hovering a mask's thumbnail in the Masks list previews that
+    // mask (hidden or not, overlay on or off) until the mouse leaves it.
+    (!removing && layers.find((l) => l.id === ui.hoverMask)) ||
+    (ui.overlay.show && !(ui.tool && ui.tool.target === "new") && sel.mask && !sel.mask.hidden && sel.mask) ||
     // Object Removal: the selected area always shows (the draft, or a removed
     // area opened from its pin), overlay on or off; else the one whose pin is hovered.
     (removing && sel.mask) ||
@@ -611,7 +620,8 @@ export function MaskLayer({
     ? ui.tool.kind === "brush" && ui.tool.mode === "subtract"
     : sel.comp?.shape.t === "brush" && sel.comp.mode === "subtract";
   const takesAway = erasing !== subtractBrush;
-  const cursorPx = ui.brush.size * (box.w || 1);
+  // Same on-screen size at any zoom (see brushSizeOnPhoto).
+  const cursorPx = brushSizeOnPhoto(ui.brush.size) * (box.w || 1);
 
   return (
     // Outside Masking it only paints (mask previews): it must never take the
@@ -949,7 +959,6 @@ function MaskOverlay({ mask, aspect, src }: { mask: MaskLike; aspect: number; sr
   const { ui } = useMaskStore();
   const { mode, color, opacity } = ui.overlay;
   const op = opacity / 100;
-  const u = maskUrl(mask, aspect);
   const base = "pointer-events-none absolute inset-0";
   if (mode === "color" || mode === "colorBW")
     return (
@@ -957,26 +966,54 @@ function MaskOverlay({ mask, aspect, src }: { mask: MaskLike; aspect: number; sr
         {mode === "colorBW" && (
           <img src={src} alt="" className={`${base} h-full w-full max-w-none object-cover`} style={{ filter: "grayscale(1)" }} />
         )}
-        <div className={base} style={{ background: color, opacity: op, ...maskImageStyle(u) }} />
+        <OverlayCanvas mask={mask} aspect={aspect} fill={color} opacity={op} />
       </>
     );
   if (mode === "imageBlack" || mode === "imageWhite")
     return (
-      <div
-        className={base}
-        style={{
-          background: mode === "imageBlack" ? "#000" : "#fff",
-          opacity: Math.max(0.6, op),
-          ...maskImageStyle(maskUrl(mask, aspect, true)),
-        }}
-      />
+      <OverlayCanvas mask={mask} aspect={aspect} invert fill={mode === "imageBlack" ? "#000" : "#fff"} opacity={Math.max(0.6, op)} />
     );
   return (
     <>
       <div className={base} style={{ background: "#000" }} />
-      <div className={base} style={{ background: "#fff", ...maskImageStyle(u) }} />
+      <OverlayCanvas mask={mask} aspect={aspect} fill="#fff" opacity={1} />
     </>
   );
+}
+
+/** The overlay drawn straight from the mask's canvas (fill where the mask is),
+ *  not as a PNG data URL in a CSS mask: dragging a gradient or painting
+ *  redraws a canvas each frame instead of encoding and decoding a PNG. */
+function OverlayCanvas({
+  mask,
+  aspect,
+  fill,
+  opacity,
+  invert = false,
+}: {
+  mask: MaskLike;
+  aspect: number;
+  fill: string;
+  opacity: number;
+  invert?: boolean;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const src = maskCanvas(mask, aspect, invert);
+  useLayoutEffect(() => {
+    const cv = ref.current;
+    if (!cv) return;
+    if (cv.width !== src.width) cv.width = src.width;
+    if (cv.height !== src.height) cv.height = src.height;
+    const ctx = cv.getContext("2d")!;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(src, 0, 0);
+    ctx.globalCompositeOperation = "source-in";
+    ctx.fillStyle = fill;
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.globalCompositeOperation = "source-over";
+  }, [src, fill]);
+  return <canvas ref={ref} className="pointer-events-none absolute inset-0 h-full w-full" style={{ opacity }} />;
 }
 
 /** Select Object's box / brush for the active run: the tool's own choice, else Masking's switch (Object Removal: box). */
@@ -1046,14 +1083,33 @@ export function useMaskBrush(docked = false): ToolbarBrush {
   const target = ui.tool ? ui.tool.target : (ui.selMask ?? "new");
   // Size: the photo-width fraction shown on the proto's 1–200 scale.
   const size = Math.max(1, Math.round(b.size / 0.002));
-  const putDown = () => (ui.tool ? cancelTool() : maskActions.select(ui.selMask, null));
+  // Switched off, the bar keeps showing the tool that was last in use.
+  useEffect(() => {
+    if (current !== picked && (armed || objArmed)) setPicked(current);
+  }, [current, armed, objArmed, picked]);
+  // Off: drop the tool in hand; the Brush / Object part it painted stays
+  // selected (switched off), so turning it back on carries on in that part.
+  const putDown = () => {
+    if (ui.tool) cancelTool();
+    maskActions.partOff(true);
+  };
+  // The part switched off here, if it's this kind: turning on goes back to it.
+  const offPart = (kind: "brush" | "object") => {
+    const c = partIsOff() ? selected().comp : null;
+    return !!c && (kind === "brush" ? c.shape.t === "brush" : c.kind === "object");
+  };
 
   const startObject = (tool: BarTool, mode: "add" | "subtract") => {
     maskActions.objectMode(tool === "objBrush" ? "brush" : "box");
+    if (offPart("object")) return maskActions.partOff(false);
     void startTool("object", mode, target);
   };
   const startBrush = (erase: boolean) => {
     if (objTool) cancelTool();
+    if (offPart("brush")) {
+      maskActions.partOff(false);
+      return maskActions.brush({ erase });
+    }
     void startTool("brush", "add", target).then(() => maskActions.brush({ erase }));
   };
   const pick = (t: BarTool) => {

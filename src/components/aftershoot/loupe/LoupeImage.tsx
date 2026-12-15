@@ -75,7 +75,7 @@ export function LoupeImage({
   onPullToSurvey?: () => void;
   /** Plain wheel / two-finger scroll while at fit: -1 = previous photo, 1 = next. */
   onScrollStep?: (dir: -1 | 1) => void;
-  /** While a brush is active the wheel resizes it instead of zooming / stepping. */
+  /** While a brush is active, two-finger swipe / the wheel resizes it (pinch still zooms). */
   onBrushWheel?: (deltaY: number) => void;
   /** Photo point (fractions) to centre while zoomed — e.g. a clicked key face. */
   focus?: { x: number; y: number } | null;
@@ -260,8 +260,11 @@ export function LoupeImage({
         if (!pullWheel({ deltaY: d, deltaMode: 0 } as WheelEvent)) apply(Math.exp(-d * 0.01));
         return;
       }
+      // Brush in hand: two-finger swipe / the wheel sizes it. A trackpad pinch
+      // arrives as a wheel event with ctrlKey set (Ctrl + wheel on a mouse):
+      // that's zoom, never brush size, so it falls through to the zoom below.
       const bw = live.current.onBrushWheel;
-      if (bw) {
+      if (bw && !e.ctrlKey) {
         e.preventDefault();
         bw(e.deltaY * (e.deltaMode === 1 ? 16 : 1));
         return;
