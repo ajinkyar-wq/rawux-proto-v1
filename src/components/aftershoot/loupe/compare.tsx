@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { ZoomRow } from "../BottomBar";
 
 // Before / After compare on the unified Edit & Retouch canvas.
 //   Before = the photo as imported (crop + straighten stay on so both line up).
@@ -13,10 +12,12 @@ export type CompareMode = "full" | "edits" | "retouch";
 export type CompareState = { after: boolean; mode: CompareMode };
 export const COMPARE_DEFAULT: CompareState = { after: true, mode: "full" };
 
-export const COMPARE_OPTIONS: { id: CompareMode; label: string; keys: string[] }[] = [
-  { id: "full", label: "Full changes", keys: ["\\"] },
-  { id: "edits", label: "Only edits", keys: ["⇧", "\\"] },
-  { id: "retouch", label: "Only retouch", keys: ["⌥", "\\"] },
+// The shortcut as the DS dropdown item shows one: plain text in its right
+// slot (`rightLabel`, e.g. "⌘⇧S"), in the row's own text colour.
+export const COMPARE_OPTIONS: { id: CompareMode; label: string; shortcut: string }[] = [
+  { id: "full", label: "Full changes", shortcut: "\\" },
+  { id: "edits", label: "Only edits", shortcut: "⇧\\" },
+  { id: "retouch", label: "Only retouch", shortcut: "⌥\\" },
 ];
 
 /** A compare shortcut: shows After(`mode`), or Before if that's already showing. */
@@ -32,7 +33,25 @@ export function compareLabel(c: CompareState): string | null {
   return null;
 }
 
-/** What After shows — the zoom menu's own look and rows. */
+// The DS dropdown, size sm (design-system-v2/src/dropdown-menu/styles.ts), on
+// the proto's copy of the DS tokens.
+//   Panel: surface-2 fill, 1px edge-4 border, rounded-lg, 4px padding, no shadow.
+//   Item:  8px padding, rounded-sm, 12/16 regular, label left and `rightLabel` right.
+//          Text type-2; selected type-1; hover overlay3 fill with type-1 text;
+//          disabled type-4 (the DS accent-disable, grey-700) on surface-2.
+const DS_PANEL =
+  "z-50 w-[160px] rounded-[var(--ui-rounded-lg)] border border-[var(--ui-edge-4)] bg-[var(--ui-surface-2)] p-[var(--ui-spacing-4)]";
+const DS_ITEM =
+  "flex w-full items-center justify-between rounded-[var(--ui-rounded-sm)] p-[var(--ui-spacing-8)] text-left text-[12px] font-normal leading-4";
+const dsItemState = (selected: boolean, disabled: boolean) =>
+  disabled
+    ? "pointer-events-none cursor-default bg-[var(--ui-surface-2)] text-[var(--ui-type-4)]"
+    : `cursor-pointer hover:bg-[var(--ui-surface-transparent--overlay3)] hover:text-[var(--ui-type-1)] ${
+        selected ? "text-[var(--ui-type-1)]" : "text-[var(--ui-type-2)]"
+      }`;
+
+/** What After shows: a DS dropdown (sm), each item with its shortcut as the
+ *  item's `rightLabel` text. */
 export function CompareMenu({
   value,
   onPick,
@@ -46,22 +65,25 @@ export function CompareMenu({
   className?: string;
 }) {
   return (
-    <div
-      role="listbox"
-      className={`z-50 min-w-[132px] overflow-hidden rounded-lg border border-white/10 bg-[#212121] shadow-xl ${className}`}
-    >
-      <div className="py-1">
-        {COMPARE_OPTIONS.map((o) => (
-          <ZoomRow
+    <div role="listbox" className={`${DS_PANEL} ${className}`}>
+      {COMPARE_OPTIONS.map((o) => {
+        const selected = value.after && value.mode === o.id;
+        const disabled = limited && o.id !== "full";
+        return (
+          <button
             key={o.id}
-            selected={value.after && value.mode === o.id}
-            disabled={limited && o.id !== "full"}
+            type="button"
+            role="option"
+            aria-selected={selected}
+            disabled={disabled}
             onClick={() => onPick(o.id)}
+            className={`${DS_ITEM} ${dsItemState(selected, disabled)}`}
           >
-            {o.label}
-          </ZoomRow>
-        ))}
-      </div>
+            <span>{o.label}</span>
+            <span className="flex items-center">{o.shortcut}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }

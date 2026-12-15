@@ -278,7 +278,7 @@ export const SHORTCUT_MAP: MapGroup[] = [
             ],
           },
           {
-            title: "Edits",
+            title: "Preview",
             rows: [
               {
                 ...e("Toggle Before-After", "beforeAfter", "\\", "Before / After"),
@@ -287,6 +287,11 @@ export const SHORTCUT_MAP: MapGroup[] = [
               // Photos with both edits and retouching: compare against one kind.
               { ...f("Before vs Only edits", "⇧", "\\"), scope: "global" },
               { ...f("Before vs Only retouch", "⌥", "\\"), scope: "global" },
+            ],
+          },
+          {
+            title: "Edits",
+            rows: [
               { ...e("Show History", "history", "H", "History"), scope: "global" },
               { ...e("Reset all sliders", "resetAll", "⇧⌘R", "Reset all"), scope: "global" },
               worksIn(f("Copy edit settings", "⌘", "C"), ["retouch"]),
