@@ -149,6 +149,26 @@ export const SHORTCUT_MAP: MapGroup[] = [
             ],
           },
           {
+            // Tab switches: listed here, but each only works in its screen.
+            title: "Tabs",
+            rows: [
+              { ...e("Go to Crop (Edit)", "crop", "R", "Crop"), scope: "edit" },
+              { ...e("Go to Masking (Edit)", "masking", "M", "Masking"), scope: "edit" },
+              {
+                ...e("Go to subject tab (Retouch)", "subjectTab", "⇧F", "Subject tab"),
+                scope: "retouch",
+              },
+              {
+                ...e("Go to background tab (Retouch)", "backgroundTab", "⇧B", "Background tab"),
+                scope: "retouch",
+              },
+              {
+                ...e("Go to patch tab (Retouch)", "patchTab", "⇧J", "Patch tab"),
+                scope: "retouch",
+              },
+            ],
+          },
+          {
             title: "Select",
             rows: [
               worksIn(
@@ -308,18 +328,6 @@ export const SHORTCUT_MAP: MapGroup[] = [
             title: "Retouch",
             rows: [
               {
-                ...e("Go to subject tab (Retouch)", "subjectTab", "⇧F", "Subject tab"),
-                scope: "retouch",
-              },
-              {
-                ...e("Go to background tab (Retouch)", "backgroundTab", "⇧B", "Background tab"),
-                scope: "retouch",
-              },
-              {
-                ...e("Go to patch tab (Retouch)", "patchTab", "⇧J", "Patch tab"),
-                scope: "retouch",
-              },
-              {
                 ...e("Create preset (Retouch)", "createPreset", "⇧⌘N", "Create preset"),
                 scope: "retouch",
               },
@@ -341,7 +349,6 @@ export const SHORTCUT_MAP: MapGroup[] = [
           {
             title: "Crop",
             rows: [
-              e("Navigate to crop tab", "crop", "R", "Crop"),
               e("Reverse aspect ratio", "reverseAspect", "⇧X", "Reverse aspect"),
               f("Apply crop", "Enter"),
             ],
@@ -349,7 +356,6 @@ export const SHORTCUT_MAP: MapGroup[] = [
           {
             title: "Masking",
             rows: [
-              e("Navigate to masking tab", "masking", "M", "Masking"),
               e("Show/Hide Overlay", "overlay", "O", "Overlay"),
               e("Enable/Disable Brush", "brush", "K", "Brush"),
               e("Add Brush Mask", "brushMask", "B", "Brush mask"),
