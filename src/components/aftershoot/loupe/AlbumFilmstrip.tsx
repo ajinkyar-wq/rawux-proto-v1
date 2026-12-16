@@ -62,12 +62,14 @@ export function AlbumFilmstrip({
   /** AI Retouching has run: every photo counts as retouched. */
   allRetouched?: boolean;
   selectedIndex: number;
-  onSelect: (i: number, e?: React.MouseEvent) => void;
+  /** `id`: the clicked tile's photo (a duplicate's own id when unstacked). */
+  onSelect: (i: number, e?: React.MouseEvent, id?: number) => void;
   // Ratings (pill colors) only appear after AI cull; before that they're grey.
   cullComplete?: boolean;
   // Survey: images currently in the comparison set get a soft outline.
   highlight?: number[];
-  // Loupe: multi-selected images (⌘/⇧-click) get the same white outline.
+  // Loupe: multi-selected images (⌘/⇧-click) get the same white outline;
+  // unstacked, it holds photo ids (one per duplicate tile).
   selection?: Set<number>;
   /** Culling only: the duplicates marker on stacked photos. */
   showDuplicates?: boolean;
@@ -114,7 +116,7 @@ export function AlbumFilmstrip({
   // One stable click handler for every tile, so tiles can skip re-rendering.
   const clickRef = useRef<(id: number, i: number, e: React.MouseEvent) => void>(() => undefined);
   clickRef.current = (id, i, e) =>
-    flat && onSelectPhoto && !(e.metaKey || e.ctrlKey || e.shiftKey) ? onSelectPhoto(id) : onSelect(i, e);
+    flat && onSelectPhoto && !(e.metaKey || e.ctrlKey || e.shiftKey) ? onSelectPhoto(id) : onSelect(i, e, id);
   const onTileClick = useCallback((id: number, i: number, e: React.MouseEvent) => clickRef.current(id, i, e), []);
 
   // Keep the current image centred in the strip: smoothly when it changes,
@@ -211,8 +213,10 @@ export function AlbumFilmstrip({
             const photoWidth = Math.round(tileHeight * cropAspect(crop, i));
             const width = showEditStatus ? Math.max(photoWidth, MIN_STATUS_TILE_W) : photoWidth;
             const current = flat ? id === active : i === selectedIndex;
-            // Multi-selection holds album images: marks each image's first tile.
-            const picked = !!selection?.has(i) && dupOf(id) === 0 && i !== imageOf(active);
+            // Stacked, the multi-selection holds album images; unstacked, photo ids.
+            const picked = flat
+              ? !!selection?.has(id) && id !== active
+              : !!selection?.has(i) && dupOf(id) === 0 && i !== imageOf(active);
             const look = editLookOf(history, id);
             const status = statusMap ? statusIn(statusMap, id) : null;
             const dups = showDuplicates && cullComplete && duplicateCount(i) > 1 && width >= 44 ? duplicateCount(i) : 0;

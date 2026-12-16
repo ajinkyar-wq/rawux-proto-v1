@@ -95,7 +95,7 @@ export function LoupeView({
   selectedIndex: number;
   onSelectIndex: (i: number) => void;
   /** Filmstrip click (⌘ toggles, ⇧ ranges) and the resulting multi-selection. */
-  onSelectFilm: (i: number, e?: React.MouseEvent) => void;
+  onSelectFilm: (i: number, e?: React.MouseEvent, id?: number) => void;
   selection: Set<number>;
   // Which photo of the image's duplicate set is showing (0 = the image itself).
   // Duplicates are the same sample picture, so this only changes the badge,

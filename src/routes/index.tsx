@@ -510,17 +510,31 @@ function Workspace({
 
   // Filmstrip click in Loupe: ⌘/Ctrl toggles, ⇧ selects a range from the
   // current image, plain click switches image (and resets the selection).
-  const selectInFilmstrip = (i: number, e?: React.MouseEvent) => {
+  // Unstacked, every duplicate has its own tile, so the selection holds photo
+  // ids (an image's first photo id is the image itself).
+  const selectInFilmstrip = (i: number, e?: React.MouseEvent, id: number = i) => {
+    const flat = photoFilter.flat;
+    const target = flat ? id : i;
+    const current = flat ? activePhoto : selectedGridTile;
     if (e?.metaKey || e?.ctrlKey) {
-      // Toggle without moving the canvas: the current image stays put and
+      // Toggle without moving the canvas: the current photo stays put and
       // always remains part of the selection.
       setGridSelection((prev) => {
         const next = new Set(prev);
-        if (next.has(i)) next.delete(i);
-        else next.add(i);
-        next.add(selectedGridTile);
+        if (next.has(target)) next.delete(target);
+        else next.add(target);
+        next.add(current);
         return next;
       });
+    } else if (e?.shiftKey && flat) {
+      // Range over the tiles the strip shows, from the current photo.
+      const tiles = gridImageIds()
+        .flatMap((img) => tilesOf(img, true))
+        .filter((t) => photoFilter.showPhoto(t));
+      const a = tiles.indexOf(current);
+      const b = tiles.indexOf(target);
+      if (a < 0 || b < 0) return;
+      setGridSelection(new Set([current, ...tiles.slice(Math.min(a, b), Math.max(a, b) + 1)]));
     } else if (e?.shiftKey) selectInGrid(i, "range");
     else changeImage(i);
   };
@@ -811,6 +825,8 @@ function Workspace({
   const selectPhoto = (id: number) => {
     changeImage(imageOf(id));
     setDupState({ image: imageOf(id), dup: dupOf(id) });
+    // Unstacked filmstrip: the selection starts at this very photo.
+    if (photoFilter.flat) setGridSelection(new Set([id]));
   };
   // Unstacked: a duplicate's own tile (grid, or ← / → anywhere).
   const selectGridPhoto = (id: number, mode: "single" | "toggle" | "range") => {
@@ -1121,8 +1137,8 @@ function Workspace({
 
   // Drawer ( / ), Select none (⌘D) and Select all (⌘A), in Grid and Loupe.
   const [loupeDrawerToggle, setLoupeDrawerToggle] = useState(0);
-  const navKeysRef = useRef({ viewMode, selectedGridTile, photoFilter });
-  navKeysRef.current = { viewMode, selectedGridTile, photoFilter };
+  const navKeysRef = useRef({ viewMode, selectedGridTile, activePhoto, photoFilter });
+  navKeysRef.current = { viewMode, selectedGridTile, activePhoto, photoFilter };
   useShortcuts(() => {
     const guard = (fn: () => void) => () => {
       if (cullKeysRef.current.blocked) return;
@@ -1145,21 +1161,27 @@ function Workspace({
         combo: comboFromMapKey(mapKeys.keys.selectNone ?? ""),
         label: "Select none",
         // The current photo stays the primary; everything else is dropped.
-        run: guard(() => setGridSelection(new Set([navKeysRef.current.selectedGridTile]))),
+        // Unstacked Loupe: the filmstrip selection holds photo ids.
+        run: guard(() => {
+          const { viewMode: v, photoFilter: pf, selectedGridTile: tile, activePhoto: photo } = navKeysRef.current;
+          setGridSelection(new Set([pf.flat && v === "loupe" ? photo : tile]));
+        }),
       },
       {
         id: "nav.selectAll",
         combo: { key: "a", mod: true },
         label: "Select all",
         run: guard(() => {
-          const { viewMode: v, photoFilter: pf } = navKeysRef.current;
+          const { viewMode: v, photoFilter: pf, selectedGridTile: tile, activePhoto: photo } = navKeysRef.current;
           if (v === "survey") return;
+          // Unstacked Loupe: the filmstrip selection holds photo ids.
+          const byPhoto = pf.flat && v === "loupe";
           // Every image the filter bar shows.
           const ids = gridImageIds()
             .flatMap((id) => tilesOf(id, pf.flat))
             .filter((id) => (pf.flat ? pf.showPhoto(id) : pf.showImage(id)))
-            .map(imageOf);
-          setGridSelection(new Set([navKeysRef.current.selectedGridTile, ...ids]));
+            .map((id) => (byPhoto ? id : imageOf(id)));
+          setGridSelection(new Set([byPhoto ? photo : tile, ...ids]));
         }),
       },
     ];
