@@ -37,6 +37,7 @@ import {
   removalPending,
   removalsOf,
   removeArea,
+  useRemovalsOf,
   selectedLayer,
   removeDraft,
   useMaskStore,
@@ -45,7 +46,7 @@ import {
   type Removal,
 } from "./mask-store";
 import { maskImageStyle } from "./MaskLayer";
-import { useFill } from "./inpaint";
+import { fillAspectOf, useFill, type Fill } from "./inpaint";
 
 // Object Removal's own pieces on the photo: what's been removed, the Clear /
 // Remove bar under a drawn area and the scan's preview (drawn by MaskLayer, the
@@ -98,6 +99,48 @@ function RemovedFill({
 }) {
   // Keyed on the store's aspect, the same one Remove / Save Changes made it with.
   const fill = useFill(src, done, useMaskStore().ui.aspect);
+  return <FillView fill={fill} done={done} src={src} aspect={aspect} blur={Math.max(8, (width || 1000) * 0.025)} baseFilter={baseFilter} />;
+}
+
+/**
+ * A thumbnail's removed objects (filmstrip): the fills the loupe made for this
+ * photo, reused at any size. Subscribes to this photo's removals only.
+ */
+export function ThumbRemovedFills({ photo, src, aspect }: { photo: string; src: string; aspect: number }) {
+  const removals = useRemovalsOf(photo);
+  return (
+    <>
+      {removals.map((r) =>
+        r.hidden || !r.done?.length ? null : (
+          <ThumbRemovedFill key={`rm-${r.id}`} done={r.done} src={src} aspect={aspect} />
+        ),
+      )}
+    </>
+  );
+}
+
+function ThumbRemovedFill({ done, src, aspect }: { done: Component[]; src: string; aspect: number }) {
+  // The shape the loupe made this photo's fills at, so the cached one is found.
+  const fill = useFill(src, done, fillAspectOf(src) ?? aspect);
+  return <FillView fill={fill} done={done} src={src} aspect={aspect} blur={4} />;
+}
+
+function FillView({
+  fill,
+  done,
+  src,
+  aspect,
+  blur,
+  baseFilter,
+}: {
+  fill: Fill | null | undefined;
+  done: Component[];
+  src: string;
+  aspect: number;
+  /** The stand-in blur (px) until the fill is ready. */
+  blur: number;
+  baseFilter?: string;
+}) {
   const pct = (v: number) => `${v * 100}%`;
   return (
     <div
@@ -126,7 +169,7 @@ function RemovedFill({
           draggable={false}
           className="absolute inset-0 h-full w-full max-w-none object-cover"
           style={{
-            filter: `${baseFilter ?? ""} blur(${Math.max(8, (width || 1000) * 0.025)}px)`.trim(),
+            filter: `${baseFilter ?? ""} blur(${blur}px)`.trim(),
             transform: "scale(1.04)",
           }}
         />

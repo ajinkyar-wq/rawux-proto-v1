@@ -2,7 +2,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } f
 import { CULL_IMAGES, photoUrl } from "../cull-data";
 import { ratingColorHex } from "../rating";
 import { useAlbumHistoryContext } from "../history/album-history";
-import { cropAspect, cropOf, type CropRect } from "./crop-config";
+import { cropAspect, effectiveCropOf, straightenOf, type CropRect } from "./crop-config";
 import { editLookOf, type EditLook } from "./edit-preview";
 import { CroppedPhoto } from "./CroppedPhoto";
 import { PhotoContextMenu, PhotoMenuContext } from "../PhotoContextMenu";
@@ -205,7 +205,9 @@ export function AlbumFilmstrip({
           tilesOf(image, flat).map((id) => {
             if (flat ? !filter.showPhoto(id) : !filter.showImage(image)) return null;
             const i = image;
-            const crop = cropOf(history, id);
+            // The applied crop: constrained to the straightened photo, as in the loupe.
+            const crop = effectiveCropOf(history, id);
+            const rotation = straightenOf(history, id);
             const photoWidth = Math.round(tileHeight * cropAspect(crop, i));
             const width = showEditStatus ? Math.max(photoWidth, MIN_STATUS_TILE_W) : photoWidth;
             const current = flat ? id === active : i === selectedIndex;
@@ -223,6 +225,7 @@ export function AlbumFilmstrip({
                 photoWidth={photoWidth}
                 height={tileHeight}
                 crop={crop}
+                rotation={rotation}
                 cropKey={`${crop.x},${crop.y},${crop.w},${crop.h},${crop.o ? `${crop.o.q}${+crop.o.fh}${+crop.o.fv}` : ""}`}
                 look={look}
                 lookKey={look ? look.filter + JSON.stringify(look.washes) : ""}
@@ -250,6 +253,8 @@ type FilmTileProps = {
   photoWidth: number;
   height: number;
   crop: CropRect;
+  /** Straightening (degrees). */
+  rotation: number;
   cropKey: string;
   look: EditLook | null;
   lookKey: string;
@@ -265,7 +270,7 @@ type FilmTileProps = {
 // One filmstrip thumbnail. Memoized on plain values: a slider drag re-renders
 // only the tile whose look changed, not all ~600 tiles.
 const FilmTile = memo(
-  function FilmTile({ id, image, width, photoWidth, height, crop, look, outline, dups, edited, retouched, pill, tileRef, onTileClick }: FilmTileProps) {
+  function FilmTile({ id, image, width, photoWidth, height, crop, rotation, look, outline, dups, edited, retouched, pill, tileRef, onTileClick }: FilmTileProps) {
     return (
       <PhotoContextMenu id={id} surface="film">
         <button
@@ -288,6 +293,8 @@ const FilmTile = memo(
             <CroppedPhoto
               src={photoUrl(image, 240)}
               crop={crop}
+              rotation={rotation}
+              removals
               look={look}
               image={image}
               photoId={id}
@@ -308,7 +315,7 @@ const FilmTile = memo(
                 {edited && (
                   <span
                     title="Edited"
-                    className="flex h-5 w-5 items-center justify-center rounded border-[0.5px] border-[#474747] bg-[#111111d9] text-[#e2e2e2] backdrop-blur-[2px]"
+                    className="flex h-5 w-5 items-center justify-center rounded border-[0.5px] border-[#474747] bg-[var(--ui-surface-transparent--overlay0)] text-[#e2e2e2] backdrop-blur-[2px]"
                   >
                     <Palette size={14} />
                   </span>
@@ -316,7 +323,7 @@ const FilmTile = memo(
                 {retouched && (
                   <span
                     title="Retouched"
-                    className="flex h-5 w-5 items-center justify-center rounded border-[0.5px] border-[#474747] bg-[#111111d9] text-[#e2e2e2] backdrop-blur-[2px]"
+                    className="flex h-5 w-5 items-center justify-center rounded border-[0.5px] border-[#474747] bg-[var(--ui-surface-transparent--overlay0)] text-[#e2e2e2] backdrop-blur-[2px]"
                   >
                     <BandaidIcon className="h-3.5 w-3.5" />
                   </span>
@@ -347,6 +354,7 @@ const FilmTile = memo(
     a.photoWidth === b.photoWidth &&
     a.height === b.height &&
     a.cropKey === b.cropKey &&
+    a.rotation === b.rotation &&
     a.lookKey === b.lookKey &&
     a.outline === b.outline &&
     a.dups === b.dups &&

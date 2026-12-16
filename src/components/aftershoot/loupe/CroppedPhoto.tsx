@@ -1,7 +1,10 @@
 import { useLayoutEffect, useRef } from "react";
-import { cropAspect, hasOrient, orientInnerStyle, photoAspect, type CropRect } from "./crop-config";
+import { cropAspect, orientInnerStyle, photoAspect, type CropRect } from "./crop-config";
 import { imageOf } from "../duplicates";
 import { useEditedThumb } from "./edited-thumbs";
+import { maskKeyFor } from "./mask-store";
+import { ThumbRemovedFills } from "./RemovalCanvas";
+import { photoUrl } from "../cull-data";
 import { EditWashes, type EditLook } from "./edit-preview";
 
 // Shows only the cropped part of a 3:2 photo, filling its box. The box must
@@ -16,6 +19,8 @@ export function CroppedPhoto({
   image,
   photoId,
   before = false,
+  rotation = 0,
+  removals = false,
 }: {
   src: string;
   crop: CropRect;
@@ -28,6 +33,14 @@ export function CroppedPhoto({
   /** Album image (+ photo id, for its masks): renders the edits for real (WebGL). */
   image?: number;
   photoId?: number | string;
+  /**
+   * Straightening (degrees): the photo turns about its own centre, as in the
+   * loupe. Pass the crop constrained to it (effectiveCropOf) so no empty
+   * corners show.
+   */
+  rotation?: number;
+  /** Object Removal: show the photo's removed objects filled in (After only). */
+  removals?: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const editedThumb = useEditedThumb(image, photoId, src, boxRef);
@@ -40,49 +53,43 @@ export function CroppedPhoto({
     if (cv.width !== edited.width) cv.width = edited.width;
     if (cv.height !== edited.height) cv.height = edited.height;
     cv.getContext("2d")?.drawImage(edited, 0, 0);
-    // Re-paint when the canvas is remounted (turning on / off Rotate / Flip).
-  }, [edited, hasOrient(crop.o)]);
+    // The canvas stays mounted through Rotate / Flip and Straightening (one
+    // layout for all), so only a new render needs a repaint.
+  }, [edited]);
+  // The whole photo, placed so the box shows the crop and turned by
+  // Straightening about its own centre (like the loupe).
   const place: React.CSSProperties = {
     width: `${(100 / crop.w) * 100}%`,
     height: `${(100 / crop.h) * 100}%`,
     left: `${(-crop.x / crop.w) * 100}%`,
     top: `${(-crop.y / crop.h) * 100}%`,
+    transform: rotation ? `rotate(${rotation}deg)` : undefined,
   };
   const filter = edited || before ? undefined : look?.filter;
-  if (hasOrient(crop.o)) {
-    // Rotate 90° / Flip: the oriented photo is placed by the crop, and the
-    // photo as shot is turned / flipped inside it.
-    return (
-      <div ref={boxRef} className={`relative overflow-hidden ${className}`} style={style}>
-        <div className="absolute" style={place}>
-          <div style={orientInnerStyle(crop.o, photoAspect(imageOf(image ?? 0)))}>
-            <img
-              src={src}
-              alt=""
-              draggable={false}
-              loading="lazy"
-              className="absolute inset-0 h-full w-full max-w-none"
-              style={{ filter }}
-            />
-            {edited && <canvas ref={canvasRef} aria-hidden className="absolute inset-0 h-full w-full max-w-none" />}
-          </div>
-        </div>
-        {!edited && !before && <EditWashes look={look} />}
-      </div>
-    );
-  }
+  const pa = photoAspect(imageOf(image ?? 0));
+  // Removed objects are drawn by the loupe's 1600px render: reuse its fills.
+  const fullSrc = image === undefined ? "" : photoUrl(image, 1600);
+  const showRemovals = removals && !before && image !== undefined;
   return (
     <div ref={boxRef} className={`relative overflow-hidden ${className}`} style={style}>
-      <img
-        src={src}
-        alt=""
-        draggable={false}
-        loading="lazy"
-        className="absolute max-w-none"
-        style={{ ...place, filter }}
-      />
+      <div className="absolute" style={place}>
+        {/* Rotate 90° / Flip: the photo as shot is turned / flipped inside the oriented box. */}
+        <div className="absolute inset-0" style={orientInnerStyle(crop.o, pa)}>
+          <img
+            src={src}
+            alt=""
+            draggable={false}
+            loading="lazy"
+            className="absolute inset-0 h-full w-full max-w-none"
+            style={{ filter }}
+          />
+          {edited && <canvas ref={canvasRef} aria-hidden className="absolute inset-0 h-full w-full max-w-none" />}
+          {showRemovals && (
+            <ThumbRemovedFills photo={maskKeyFor(fullSrc, photoId ?? image!)} src={fullSrc} aspect={pa} />
+          )}
+        </div>
+      </div>
       {!edited && !before && <EditWashes look={look} />}
-      {edited && <canvas ref={canvasRef} aria-hidden className="absolute max-w-none" style={place} />}
     </div>
   );
 }

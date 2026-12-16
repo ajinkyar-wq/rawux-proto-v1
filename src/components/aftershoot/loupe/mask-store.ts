@@ -382,11 +382,23 @@ export function maskKeyFor(src: string, photoKey: string | number) {
   return /^\d+$/.test(file) ? String(photoKey) : `${file}#${photoKey}`;
 }
 
+// One shared empty list: a fresh [] each call made every photo with no masks
+// look "changed" to anything comparing lists by reference (the mask history
+// then recorded an edit on every photo you scrolled past).
+const NO_MASKS: Mask[] = [];
+const NO_REMOVALS: Removal[] = [];
 export function masksOf(photo: string): Mask[] {
-  return db[photo]?.masks ?? [];
+  return db[photo]?.masks ?? NO_MASKS;
 }
 export function removalsOf(photo: string): Removal[] {
-  return db[photo]?.removals ?? [];
+  return db[photo]?.removals ?? NO_REMOVALS;
+}
+/**
+ * A photo's removals, re-rendering only when that photo's list changes (the
+ * filmstrip's thumbnails: hundreds of tiles, so no whole-store subscription).
+ */
+export function useRemovalsOf(photo: string): Removal[] {
+  return useSyncExternalStore(subscribe, () => removalsOf(photo), () => NO_REMOVALS);
 }
 /** The masks or the removals of a photo, as the scope says. */
 export function layersOf(photo: string, scope: Scope = ui.scope): Layer[] {

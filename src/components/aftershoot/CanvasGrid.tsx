@@ -73,7 +73,7 @@ function StatusTag({ label, children }: { label: string; children: React.ReactNo
     <span
       title={label}
       aria-label={label}
-      className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded border-[0.5px] border-[#474747] bg-[#111111d9] p-1 text-[#e2e2e2] backdrop-blur-[2px]"
+      className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded border-[0.5px] border-[#474747] bg-[var(--ui-surface-transparent--overlay0)] p-1 text-[#e2e2e2] backdrop-blur-[2px]"
     >
       {children}
     </span>
