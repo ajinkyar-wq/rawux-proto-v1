@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { setLivePreview, useLivePreview } from "./live-preview";
 import { duplicateCount, photoName } from "../duplicates";
 import { PRESET_NAMES } from "../loupe/BrowsePanels";
 import type { ViewMode } from "../Toolbar";
@@ -593,16 +594,26 @@ export function useHistorySlider(label: string, initial: number, readout: (pos: 
 
   const live = !!history && !!where;
   const key = where ? sliderKey(where.tool, scope, label) : "";
+  // A drag (or a held speed edit key) moves this slider live through the
+  // preview store: only the photo and the slider rows redraw, not the album
+  // (~150 ms a render). History gets the value once, on release.
+  const preview = useLivePreview();
+  const previewed = live && preview?.image === where.image && preview.key === key;
   const stored = live ? history.getValue(where.image, key) : undefined;
-  const value = live ? (stored ?? initial) : local;
+  const shown = previewed ? preview!.value : stored;
+  const value = live ? (shown ?? initial) : local;
   const latest = useRef(value);
   latest.current = value;
+  // The loupe photo (edits and masks) reads the preview; Crop's overlay draws
+  // straight from history, so Crop keeps updating it live.
+  const usePreview = !!where && where.tool !== "crop";
 
   const onChange = (v: number) => {
     latest.current = v;
     if (!live) return setLocal(v);
     if (!dragStart.current) dragStart.current = { stored, pos: value };
-    history.setLive(where.image, key, v);
+    if (usePreview) setLivePreview({ image: where.image, key, value: v });
+    else history.setLive(where.image, key, v);
   };
 
   // Called on mouse-up / after a keyboard nudge: one history step per drag.
@@ -611,7 +622,10 @@ export function useHistorySlider(label: string, initial: number, readout: (pos: 
     dragStart.current = null;
     if (!live || !start) return;
     const end = latest.current;
-    if (Math.round(start.pos) === Math.round(end)) return;
+    if (Math.round(start.pos) === Math.round(end)) {
+      if (usePreview) setLivePreview(null);
+      return;
+    }
     history.record({
       kind: "change",
       op: sliderOp(scope, label),
@@ -621,6 +635,8 @@ export function useHistorySlider(label: string, initial: number, readout: (pos: 
       images: [where.image],
       effects: [{ image: where.image, key, prev: start.stored, next: end }],
     });
+    // Same tick as the record: one render swaps the preview for history.
+    if (usePreview) setLivePreview(null);
   };
 
   return { value, onChange, onCommit };

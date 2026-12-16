@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { Combo } from "./shortcutRegistry";
 
 // The single shortcut map behind the Keyboard Shortcuts modal.
 //
@@ -149,23 +150,15 @@ export const SHORTCUT_MAP: MapGroup[] = [
             ],
           },
           {
-            // Tab switches: listed here, but each only works in its screen.
+            // Tool tabs work from any tab or view: they open Edit & Retouch in
+            // Loupe on that tool.
             title: "Tabs",
             rows: [
-              { ...e("Go to Crop (Edit)", "crop", "R", "Crop"), scope: "edit" },
-              { ...e("Go to Masking (Edit)", "masking", "M", "Masking"), scope: "edit" },
-              {
-                ...e("Go to subject tab (Retouch)", "subjectTab", "⇧F", "Subject tab"),
-                scope: "retouch",
-              },
-              {
-                ...e("Go to background tab (Retouch)", "backgroundTab", "⇧B", "Background tab"),
-                scope: "retouch",
-              },
-              {
-                ...e("Go to patch tab (Retouch)", "patchTab", "⇧J", "Patch tab"),
-                scope: "retouch",
-              },
+              e("Go to Crop", "crop", "R", "Crop"),
+              e("Go to Masking", "masking", "M", "Masking"),
+              e("Go to subject tab (Retouch)", "subjectTab", "⇧F", "Subject tab"),
+              e("Go to background tab (Retouch)", "backgroundTab", "⇧B", "Background tab"),
+              e("Go to patch tab (Retouch)", "patchTab", "⇧J", "Patch tab"),
             ],
           },
           {
@@ -680,4 +673,34 @@ export function useShortcutMapKeys() {
   const changed = JSON.stringify(keys) !== JSON.stringify(openedWith.current);
 
   return { keys, setKey, resetIds, replaceAll, discardChanges, changed };
+}
+
+// ---- Key string -> registry combo ------------------------------------------
+
+const MOD_GLYPHS: Record<string, "mod" | "shift" | "alt"> = {
+  "⌘": "mod",
+  "⌃": "mod",
+  "⇧": "shift",
+  "⌥": "alt",
+};
+const NAMED_KEYS: Record<string, string> = {
+  Space: " ",
+  "⌫": "backspace",
+  "→": "arrowright",
+  "←": "arrowleft",
+  "↑": "arrowup",
+  "↓": "arrowdown",
+};
+
+/** A saved key as the modal writes it ("R", "⇧F", "⌘[") -> a registry combo. */
+export function comboFromMapKey(k: string): Combo | null {
+  if (!k) return null;
+  const combo: Combo = { key: "" };
+  let rest = k;
+  while (rest.length > 1 && MOD_GLYPHS[rest[0]]) {
+    combo[MOD_GLYPHS[rest[0]]] = true;
+    rest = rest.slice(1);
+  }
+  combo.key = (NAMED_KEYS[rest] ?? rest).toLowerCase();
+  return combo;
 }

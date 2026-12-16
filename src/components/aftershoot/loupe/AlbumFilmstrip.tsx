@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { CULL_IMAGES, photoUrl } from "../cull-data";
 import { ratingColorHex } from "../rating";
 import { useAlbumHistoryContext } from "../history/album-history";
@@ -10,6 +10,8 @@ import { GalleryVerticalEnd } from "lucide-react";
 import { dupOf, duplicateCount, imageOf } from "../duplicates";
 import { tilesOf, usePhotoFilter } from "../photo-filters";
 import { useTetherShots } from "../tether-shots";
+import { Palette } from "@phosphor-icons/react";
+import { BandaidIcon, editStatusMap, statusIn } from "../edit-status";
 
 // Horizontal filmstrip of all images in the album, Lightroom style: every
 // thumbnail is the same height and as wide as its photo's (cropped) shape, so
@@ -30,6 +32,11 @@ const MAX_HEIGHT = 260;
 // shared by the Loupe and Survey strips, so it stays where the user left it.
 let savedHeight = DEFAULT_HEIGHT;
 
+// Edit & Retouch: narrowest a tile gets, so the Edited and Retouched chips
+// (20px each + gap + 4px insets) both fit with room to spare. A narrower photo
+// (tall portrait crop) sits centred in the tile.
+const MIN_STATUS_TILE_W = 56;
+
 const ALBUM_TILE_COUNT = 232; // matches the "1 / 232" in the bottom bar
 
 // Each tile's rating comes from the shared cull dataset (wrapped to fill the
@@ -47,7 +54,13 @@ export function AlbumFilmstrip({
   showDuplicates = false,
   activeId,
   onSelectPhoto,
+  showEditStatus = false,
+  allRetouched = false,
 }: {
+  /** Edit & Retouch: Edited / Retouched icons on each thumbnail. */
+  showEditStatus?: boolean;
+  /** AI Retouching has run: every photo counts as retouched. */
+  allRetouched?: boolean;
   selectedIndex: number;
   onSelect: (i: number, e?: React.MouseEvent) => void;
   // Ratings (pill colors) only appear after AI cull; before that they're grey.
@@ -93,6 +106,11 @@ export function AlbumFilmstrip({
   const tileHeight = stripHeight - TOP_PAD - BOTTOM_PAD - PILL_H - PILL_GAP;
   // Crops live in the album history (per image, revert on Undo).
   const history = useAlbumHistoryContext();
+  // Edited / Retouched chips: every photo's status in one pass, only when edits change.
+  const statusMap = useMemo(
+    () => (showEditStatus ? editStatusMap(history?.values) : null),
+    [showEditStatus, history?.values],
+  );
   // One stable click handler for every tile, so tiles can skip re-rendering.
   const clickRef = useRef<(id: number, i: number, e: React.MouseEvent) => void>(() => undefined);
   clickRef.current = (id, i, e) =>
@@ -188,11 +206,13 @@ export function AlbumFilmstrip({
             if (flat ? !filter.showPhoto(id) : !filter.showImage(image)) return null;
             const i = image;
             const crop = cropOf(history, id);
-            const width = Math.round(tileHeight * cropAspect(crop, i));
+            const photoWidth = Math.round(tileHeight * cropAspect(crop, i));
+            const width = showEditStatus ? Math.max(photoWidth, MIN_STATUS_TILE_W) : photoWidth;
             const current = flat ? id === active : i === selectedIndex;
             // Multi-selection holds album images: marks each image's first tile.
             const picked = !!selection?.has(i) && dupOf(id) === 0 && i !== imageOf(active);
             const look = editLookOf(history, id);
+            const status = statusMap ? statusIn(statusMap, id) : null;
             const dups = showDuplicates && cullComplete && duplicateCount(i) > 1 && width >= 44 ? duplicateCount(i) : 0;
             return (
               <FilmTile
@@ -200,6 +220,7 @@ export function AlbumFilmstrip({
                 id={id}
                 image={i}
                 width={width}
+                photoWidth={photoWidth}
                 height={tileHeight}
                 crop={crop}
                 cropKey={`${crop.x},${crop.y},${crop.w},${crop.h},${crop.o ? `${crop.o.q}${+crop.o.fh}${+crop.o.fv}` : ""}`}
@@ -207,6 +228,8 @@ export function AlbumFilmstrip({
                 lookKey={look ? look.filter + JSON.stringify(look.washes) : ""}
                 outline={current || picked ? "on" : inSet?.has(i) ? "set" : "off"}
                 dups={dups}
+                edited={!!status?.edited}
+                retouched={!!status && (status.retouched || allRetouched)}
                 pill={cullComplete ? ratingColorHex(ratingOf(id)) : null}
                 tileRef={current ? selectedRef : undefined}
                 onTileClick={onTileClick}
@@ -223,6 +246,8 @@ type FilmTileProps = {
   id: number;
   image: number;
   width: number;
+  /** The photo's own width; less than `width` when the tile is held at its minimum. */
+  photoWidth: number;
   height: number;
   crop: CropRect;
   cropKey: string;
@@ -230,6 +255,8 @@ type FilmTileProps = {
   lookKey: string;
   outline: "on" | "set" | "off";
   dups: number;
+  edited: boolean;
+  retouched: boolean;
   pill: string | null;
   tileRef?: React.Ref<HTMLButtonElement>;
   onTileClick: (id: number, i: number, e: React.MouseEvent) => void;
@@ -238,7 +265,7 @@ type FilmTileProps = {
 // One filmstrip thumbnail. Memoized on plain values: a slider drag re-renders
 // only the tile whose look changed, not all ~600 tiles.
 const FilmTile = memo(
-  function FilmTile({ id, image, width, height, crop, look, outline, dups, pill, tileRef, onTileClick }: FilmTileProps) {
+  function FilmTile({ id, image, width, photoWidth, height, crop, look, outline, dups, edited, retouched, pill, tileRef, onTileClick }: FilmTileProps) {
     return (
       <PhotoContextMenu id={id} surface="film">
         <button
@@ -264,13 +291,36 @@ const FilmTile = memo(
               look={look}
               image={image}
               photoId={id}
-              className="h-full w-full"
+              className="mx-auto h-full"
+              style={{ width: photoWidth }}
             />
             {/* Duplicates marker (culling only): the set's size, once cull has grouped them. */}
             {dups > 0 && (
               <span className="pointer-events-none absolute right-1 top-1 flex items-center gap-0.5 rounded bg-[#1c1c1c]/85 px-1 py-px text-[10px] font-medium leading-[14px] text-white">
                 <GalleryVerticalEnd className="h-2.5 w-2.5" strokeWidth={2} />
                 {dups}
+              </span>
+            )}
+            {/* Edit & Retouch: the grid's Edited (palette) / Retouched (bandaid)
+                chips, top-left, sized for the filmstrip. */}
+            {(edited || retouched) && (
+              <span className="pointer-events-none absolute left-1 top-1 flex items-center gap-0.5">
+                {edited && (
+                  <span
+                    title="Edited"
+                    className="flex h-5 w-5 items-center justify-center rounded border-[0.5px] border-[#474747] bg-[#111111d9] text-[#e2e2e2] backdrop-blur-[2px]"
+                  >
+                    <Palette size={14} />
+                  </span>
+                )}
+                {retouched && (
+                  <span
+                    title="Retouched"
+                    className="flex h-5 w-5 items-center justify-center rounded border-[0.5px] border-[#474747] bg-[#111111d9] text-[#e2e2e2] backdrop-blur-[2px]"
+                  >
+                    <BandaidIcon className="h-3.5 w-3.5" />
+                  </span>
+                )}
               </span>
             )}
           </div>
@@ -294,11 +344,14 @@ const FilmTile = memo(
     a.id === b.id &&
     a.image === b.image &&
     a.width === b.width &&
+    a.photoWidth === b.photoWidth &&
     a.height === b.height &&
     a.cropKey === b.cropKey &&
     a.lookKey === b.lookKey &&
     a.outline === b.outline &&
     a.dups === b.dups &&
+    a.edited === b.edited &&
+    a.retouched === b.retouched &&
     a.pill === b.pill &&
     a.tileRef === b.tileRef &&
     a.onTileClick === b.onTileClick,

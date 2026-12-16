@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useHistoryWithPreview } from "../history/live-preview";
 import { useAlbumHistoryContext } from "../history/album-history";
 import { editParamsOf, maskParamsOf, MASK_PARAM_COUNT, type EditParams } from "./edit-params";
 import { binPixels, publishHistogram, type Hist } from "./histogram-store";
@@ -632,7 +633,8 @@ export function EditedPhotoGL({
   showAfter: boolean;
   onStatus?: (ok: boolean) => void;
 }) {
-  const history = useAlbumHistoryContext();
+  // A held speed edit key previews here only (see live-preview.ts).
+  const history = useHistoryWithPreview(useAlbumHistoryContext(), image);
   useMaskStore();
   const [aspect, setAspect] = useState(1.5);
   const params = showAfter ? editParamsOf(history, image) : null;
