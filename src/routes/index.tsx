@@ -1,3 +1,4 @@
+import { openExportFolder } from "@/components/aftershoot/ExportMenu";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditedThumbsSync } from "@/components/aftershoot/loupe/edited-thumbs";
@@ -490,7 +491,7 @@ function Workspace({
       from: { view: viewMode, image: selectedGridTile },
       to: { view: mode, image: selectedGridTile },
     });
-    if (mode === "grid") setGridSelection(new Set([selectedGridTile]));
+    if (mode === "grid") setGridSelection(new Set([photoFilter.flat ? activePhoto : selectedGridTile]));
     setRailRequest(null);
     setViewMode(mode);
   };
@@ -527,8 +528,9 @@ function Workspace({
         return next;
       });
     } else if (e?.shiftKey && flat) {
-      // Range over the tiles the strip shows, from the current photo.
-      const tiles = gridImageIds()
+      // Range over the tiles the strip shows (the whole album, not the
+      // grid's sample set), from the current photo.
+      const tiles = Array.from({ length: albumImageCount() }, (_, img) => img)
         .flatMap((img) => tilesOf(img, true))
         .filter((t) => photoFilter.showPhoto(t));
       const a = tiles.indexOf(current);
@@ -708,7 +710,7 @@ function Workspace({
       const extending =
         gridRangeEndRef.current !== currentTile &&
         visible.includes(gridRangeEndRef.current) &&
-        gridSelection.has(imageOf(gridRangeEndRef.current));
+        gridSelection.has(photoFilter.flat ? gridRangeEndRef.current : imageOf(gridRangeEndRef.current));
       const from = extending ? gridRangeEndRef.current : currentTile;
       const pos = visible.indexOf(from);
       const end = pos < 0 ? undefined : visible[pos + step];
@@ -717,7 +719,11 @@ function Workspace({
       const a = visible.indexOf(currentTile);
       const b = pos + step;
       const range = a < 0 ? [end] : visible.slice(Math.min(a, b), Math.max(a, b) + 1);
-      setGridSelection(new Set([selectedGridTile, ...range.map(imageOf)]));
+      setGridSelection(
+        photoFilter.flat
+          ? new Set([activePhoto, ...range])
+          : new Set([selectedGridTile, ...range.map(imageOf)]),
+      );
       setGridScrollTarget({ id: end, n: Date.now(), block: "nearest" });
       return;
     }
@@ -829,10 +835,31 @@ function Workspace({
     if (photoFilter.flat) setGridSelection(new Set([id]));
   };
   // Unstacked: a duplicate's own tile (grid, or ← / → anywhere).
+  // The selection holds photo ids here, so each duplicate tile selects on its own.
   const selectGridPhoto = (id: number, mode: "single" | "toggle" | "range") => {
     if (viewMode !== "grid") return selectPhoto(id);
-    selectInGrid(imageOf(id), mode);
-    if (mode === "single") setDupState({ image: imageOf(id), dup: dupOf(id) });
+    gridRangeEndRef.current = id;
+    if (mode === "range") {
+      // Range over the tiles the grid shows, from the primary photo (the anchor).
+      const tiles = gridImageIds()
+        .flatMap((img) => tilesOf(img, true))
+        .filter((t) => photoFilter.showPhoto(t));
+      const a = tiles.indexOf(activePhoto);
+      const b = tiles.indexOf(id);
+      if (a < 0 || b < 0) return;
+      setGridSelection(new Set([activePhoto, ...tiles.slice(Math.min(a, b), Math.max(a, b) + 1)]));
+      return; // keep the range anchor as the primary photo
+    }
+    if (mode === "single") setGridSelection(new Set([id]));
+    else
+      setGridSelection((prev) => {
+        const next = new Set(prev);
+        if (next.has(id) && next.size > 1) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    setSelectedGridTile(imageOf(id));
+    setDupState({ image: imageOf(id), dup: dupOf(id) });
   };
 
   const openInLoupe = (i: number) => {
@@ -920,7 +947,9 @@ function Workspace({
     surveyAvailable: actionStatuses.cull === "complete",
     canPaste: copiedEdits !== null,
     prepare: (id) => {
-      if (!gridSelection.has(id)) selectInGrid(id, "single");
+      if (gridSelection.has(id)) return;
+      if (photoFilter.flat) selectGridPhoto(id, "single");
+      else selectInGrid(id, "single");
     },
     rate: rateImages,
     ratingOf,
@@ -952,7 +981,10 @@ function Workspace({
     rotate: (ids, dir) => showToast(`Rotated ${photos(ids)} ${dir}`),
     copyEdits: (id) => copyEditsFrom(id),
     pasteEdits: pasteEditsTo,
-    exportTo: (ids, target) => showToast(`Exporting ${photos(ids)} to ${target}`),
+    exportTo: (ids, target) =>
+      target === "Folder"
+        ? openExportFolder(ids.length)
+        : showToast(`Exporting ${photos(ids)} to ${target}`),
     reveal: () => showToast("Revealed in Finder"),
     setAlbumCover: () => showToast("Album cover updated"),
     editCaptureTime: () => showToast("Edit Capture Time"),
@@ -1161,10 +1193,10 @@ function Workspace({
         combo: comboFromMapKey(mapKeys.keys.selectNone ?? ""),
         label: "Select none",
         // The current photo stays the primary; everything else is dropped.
-        // Unstacked Loupe: the filmstrip selection holds photo ids.
+        // Unstacked: the selection holds photo ids.
         run: guard(() => {
-          const { viewMode: v, photoFilter: pf, selectedGridTile: tile, activePhoto: photo } = navKeysRef.current;
-          setGridSelection(new Set([pf.flat && v === "loupe" ? photo : tile]));
+          const { photoFilter: pf, selectedGridTile: tile, activePhoto: photo } = navKeysRef.current;
+          setGridSelection(new Set([pf.flat ? photo : tile]));
         }),
       },
       {
@@ -1174,10 +1206,11 @@ function Workspace({
         run: guard(() => {
           const { viewMode: v, photoFilter: pf, selectedGridTile: tile, activePhoto: photo } = navKeysRef.current;
           if (v === "survey") return;
-          // Unstacked Loupe: the filmstrip selection holds photo ids.
-          const byPhoto = pf.flat && v === "loupe";
-          // Every image the filter bar shows.
-          const ids = gridImageIds()
+          // Unstacked: the selection holds photo ids.
+          const byPhoto = pf.flat;
+          // Every image the filter bar shows: Loupe's filmstrip has the whole
+          // album, the grid its sample set.
+          const ids = (v === "loupe" ? Array.from({ length: albumImageCount() }, (_, i) => i) : gridImageIds())
             .flatMap((id) => tilesOf(id, pf.flat))
             .filter((id) => (pf.flat ? pf.showPhoto(id) : pf.showImage(id)))
             .map((id) => (byPhoto ? id : imageOf(id)));
@@ -1268,6 +1301,19 @@ function Workspace({
                 albumName={albumName}
                 onAdd={onAdd}
                 onOpenSettings={() => setSettingsOpen(true)}
+                exportProps={{
+                  count: gridSelection.size,
+                  // Banner: not edited yet (Cull only), until AI Editing has run.
+                  nudge: appTab === "cull" && actionStatuses.edit !== "complete" ? "edit" : null,
+                  // Edit & Retouch, on the AI Editing / AI Retouching panel.
+                  onNudge: (n) => {
+                    if (appTab !== "enhance") changeTab("enhance");
+                    setActiveRail(railForAction(layout, n));
+                    setGridPanelOpen(true);
+                  },
+                  onExport: (target, n) =>
+                    showToast(`Exporting ${n === 1 ? "1 photo" : `${n} photos`} to ${target}`),
+                }}
               />
 
               <div className="relative flex min-h-0 flex-1 overflow-hidden">

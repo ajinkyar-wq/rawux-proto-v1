@@ -170,11 +170,13 @@ export function CanvasGrid({
             tilesOf(image0, flat).map((id) => {
               const image = imageOf(id);
               const isPrimary = flat ? id === active : selected === id;
-              // The multi-selection holds album images: in the flat grid it marks
-              // each image's first tile.
+              // Stacked, the multi-selection holds album images; unstacked
+              // (every duplicate its own tile), photo ids.
               const isSelected = selection
                 ? isPrimary ||
-                  (selection.has(image) && dupOf(id) === 0 && image !== imageOf(active))
+                  (flat
+                    ? selection.has(id)
+                    : selection.has(image) && dupOf(id) === 0 && image !== imageOf(active))
                 : isPrimary;
               const rating = ratingOf(id);
               if (flat ? !filter.showPhoto(id) : !filter.showImage(image)) return null;
