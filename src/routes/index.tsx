@@ -1362,6 +1362,8 @@ function GridView({
               cols={zoomToCols(zoom)}
               ratings={ratings}
               showDuplicates={tab === "cull" && actionStatuses.cull === "complete"}
+              showEditStatus={tab === "enhance"}
+              allRetouched={actionStatuses.retouch === "complete"}
               activeId={activePhoto}
               onSelectPhoto={onSelectPhoto}
             />
