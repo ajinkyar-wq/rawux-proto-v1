@@ -172,7 +172,10 @@ export function ViewBar({
   cullComplete?: boolean;
 }) {
   const scope = tab === "cull" ? "cull" : "edit";
-  const applied = filterCount(useFilters(scope));
+  // The funnel's dot is for the normal filters only: Cull Filters are their own
+  // set (side panel), so a cull filter alone doesn't light it.
+  const filters = useFilters(scope);
+  const applied = filterCount(filters) - filters.cull.size;
   const showGrid = (layout: GridLayout) => {
     onChangeGridLayout?.(layout);
     if (viewMode !== "grid") onChangeViewMode("grid");
