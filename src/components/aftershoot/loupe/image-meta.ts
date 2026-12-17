@@ -9,6 +9,17 @@ const CAMERAS = [
 const SHUTTERS = ["1/3200", "1/1000", "1/500", "1/250", "1/125", "1/60"];
 const APERTURES = ["f/1.2", "f/2", "f/2.8", "f/4", "f/5.6", "f/8"];
 const ISOS = [100, 200, 400, 640, 800, 1600];
+const LOCATIONS = ["Candolim", "Calangute", "Panaji", "Anjuna"];
+const KEYWORDS = [
+  "wedding",
+  "bride",
+  "groom",
+  "family",
+  "outdoor",
+  "indoor",
+  "golden hour",
+  "candid",
+];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export function metaFor(image: number) {
@@ -26,5 +37,10 @@ export function metaFor(image: number) {
     date: `${MONTHS[r(12, 9)]} ${1 + r(28, 10)}, 2024`,
     size: "2560x1707",
     bytes: `${(400 + r(600, 11) + r(100, 12) / 100).toFixed(2)} KB`,
+    flash: r(4, 13) === 0 ? "Fired" : "Did not fire",
+    location: LOCATIONS[r(LOCATIONS.length, 14)],
+    keywords: [KEYWORDS[r(KEYWORDS.length, 15)], KEYWORDS[r(KEYWORDS.length, 16)]].filter(
+      (k, i, all) => all.indexOf(k) === i,
+    ),
   };
 }

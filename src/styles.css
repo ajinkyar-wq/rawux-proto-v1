@@ -689,3 +689,11 @@ body.as-mask-adjusting [data-mask-indicator] {
   opacity: 0 !important;
   pointer-events: none !important;
 }
+
+/* Horizontal chip / pill rows that scroll without a visible bar (search, sets). */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}

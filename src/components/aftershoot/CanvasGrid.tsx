@@ -1,4 +1,5 @@
-import { useContext, useEffect, useRef } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { useTetherShots } from "./tether-shots";
 import { Flag, GalleryVerticalEnd } from "lucide-react";
 import { Palette, StarFour } from "@phosphor-icons/react";
@@ -82,6 +83,22 @@ function StatusTag({ label, children }: { label: string; children: React.ReactNo
 
 export type GridScrollTarget = { id: number; n: number; block?: "start" | "nearest" };
 
+/** One card in the grouped (list) layout: an AI section or a user segment. */
+export type GridGroup = {
+  id: string;
+  title: React.ReactNode;
+  /** Album image index → in this group. */
+  has: (image: number) => boolean;
+  /** Right of the count: the group's ⋯ menu. */
+  actions?: React.ReactNode;
+  /** Replaces the count while the group is still being worked out. */
+  status?: React.ReactNode;
+  /** Show the card even when no photo in it passes the filters (user segments). */
+  keepWhenEmpty?: boolean;
+  /** Shown inside an empty card. */
+  emptyHint?: string;
+};
+
 export function CanvasGrid({
   selected,
   selection,
@@ -96,7 +113,13 @@ export function CanvasGrid({
   before = false,
   showEditStatus = false,
   allRetouched = false,
+  groups,
+  groupsFooter,
 }: {
+  /** List view: tiles in collapsible cards, the Ingest flow's grouped layout. */
+  groups?: GridGroup[];
+  /** Under the last card (Add Segment). */
+  groupsFooter?: React.ReactNode;
   /** Edit & Retouch: the Edited / Retouched tags in each tile's header. */
   showEditStatus?: boolean;
   /** AI Retouching has run: every photo counts as retouched. */
@@ -157,109 +180,171 @@ export function CanvasGrid({
   // A tethered album shows its captures instead of the sample album.
   const tetherShots = useTetherShots();
 
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  // Every tile that passes the filters, in album order.
+  const visibleIds = (
+    tetherShots ? tetherShots.map((_, i) => i) : CULL_IMAGES.map((img) => img.id)
+  ).flatMap((image0) =>
+    tilesOf(image0, flat).filter((id) =>
+      flat ? filter.showPhoto(id) : filter.showImage(imageOf(id)),
+    ),
+  );
+
+  const renderTile = (id: number) => {
+    const image = imageOf(id);
+    const isPrimary = flat ? id === active : selected === id;
+    // The multi-selection holds album images: in the flat grid it marks
+    // each image's first tile.
+    const isSelected = selection
+      ? isPrimary || (selection.has(image) && dupOf(id) === 0 && image !== imageOf(active))
+      : isPrimary;
+    const rating = ratingOf(id);
+    const status = showEditStatus ? editStatusOf(history, id) : null;
+    const mode = (e: React.MouseEvent) =>
+      e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : "single";
+    return (
+      <PhotoContextMenu key={id} id={id} surface="grid">
+        <div
+          data-tile-id={id}
+          onClick={(e) =>
+            flat && onSelectPhoto ? onSelectPhoto(id, mode(e)) : onSelect(image, mode(e))
+          }
+          onDoubleClick={() => {
+            if (performance.now() - shownAt.current < 600) return;
+            if (flat) onSelectPhoto?.(id, "single");
+            onOpenInLoupe?.(image);
+          }}
+          className={`flex cursor-pointer flex-col gap-1.5 border-b border-r border-white/[0.06] bg-[#1a1a1a] p-2 text-left transition-colors hover:bg-white/[0.02] ${
+            isSelected
+              ? isPrimary
+                ? "bg-white/[0.05] ring-1 ring-inset ring-white/60"
+                : "bg-white/[0.04] ring-1 ring-inset ring-white/30"
+              : ""
+          }`}
+        >
+          {/* Filename, and on the right (Edit & Retouch) the Edited /
+                        Retouched tags or (culling) the duplicates marker. */}
+          <div className="flex min-h-6 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-[11px] text-neutral-400">
+              {photoName(id)}
+            </span>
+            {showDuplicates && duplicateCount(image) > 1 && (
+              <span className="flex shrink-0 items-center gap-1 rounded-md bg-[#141414] px-1.5 py-0.5 text-[12px] leading-4 text-white">
+                <GalleryVerticalEnd className="h-3.5 w-3.5" strokeWidth={1.75} />
+                {duplicateCount(image)}
+              </span>
+            )}
+            {status && (status.edited || status.retouched || allRetouched) && (
+              <div className="flex shrink-0 items-center gap-0.5">
+                {status.edited && (
+                  <StatusTag label="Edited">
+                    <Palette size={16} />
+                  </StatusTag>
+                )}
+                {(status.retouched || allRetouched) && (
+                  <StatusTag label="Retouched">
+                    <BandaidIcon className="h-4 w-4" />
+                  </StatusTag>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Photo: the tile keeps its 3:2 size; the cropped photo is
+                  fitted inside it (portrait crops narrow, wide crops short). */}
+          <FittedCroppedPhoto
+            src={photoUrl(id, 480)}
+            crop={cropOf(history, id)}
+            look={before ? null : editLookOf(history, id)}
+            frameClassName="bg-[#2a2a2a]"
+            image={image}
+            photoId={id}
+            before={before}
+          />
+
+          {/* Status footer: highlight + rating chip (clickable stars) + flag */}
+          <div className="flex items-center justify-center gap-2 pt-0.5">
+            <StarFour
+              aria-label={highlighted?.has(id) ? "In Highlights" : undefined}
+              className={`h-3.5 w-3.5 shrink-0 ${highlighted?.has(id) ? "text-white" : "text-neutral-500"}`}
+              weight={highlighted?.has(id) ? "fill" : "regular"}
+            />
+            <RatingChip rating={rating} onRate={(v) => setRating(id, v)} />
+            <Flag
+              className={`h-3.5 w-3.5 shrink-0 ${flagged?.has(id) ? "text-white" : "text-neutral-500"}`}
+              fill={flagged?.has(id) ? "currentColor" : "none"}
+              strokeWidth={1.75}
+            />
+          </div>
+        </div>
+      </PhotoContextMenu>
+    );
+  };
+
+  const cols_ = { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` };
+
+  if (groups) {
+    return (
+      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-auto bg-[#111]">
+        <div className="flex flex-col gap-2 p-2">
+          {groups.map((g) => {
+            const ids = visibleIds.filter((id) => g.has(imageOf(id)));
+            if (!ids.length && !g.keepWhenEmpty && !g.status) return null;
+            const isCollapsed = !!collapsed[g.id];
+            return (
+              <section
+                key={g.id}
+                className="overflow-hidden rounded-[var(--ui-rounded-lg)] border border-[var(--ui-edge-6)] bg-[var(--ui-surface-1)]"
+              >
+                <header className="group/seg flex h-[34px] items-center gap-2 bg-[var(--ui-surface-2)] pl-3 pr-2">
+                  <button
+                    type="button"
+                    aria-label={isCollapsed ? "Expand" : "Collapse"}
+                    aria-expanded={!isCollapsed}
+                    onClick={() => setCollapsed((c) => ({ ...c, [g.id]: !isCollapsed }))}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    <CaretDownIcon
+                      size={12}
+                      weight="fill"
+                      className="shrink-0 text-[var(--ui-type-2)] transition-transform duration-150"
+                      style={{ transform: isCollapsed ? "rotate(-90deg)" : "none" }}
+                    />
+                    <span className="min-w-0 truncate text-[13px] leading-4 text-[var(--ui-type-1)]">
+                      {g.title}
+                    </span>
+                  </button>
+                  <span className="shrink-0 text-[12px] tabular-nums leading-4 text-[var(--ui-type-3)]">
+                    {g.status ?? `${ids.length} Photo${ids.length === 1 ? "" : "s"}`}
+                  </span>
+                  {g.actions}
+                </header>
+                {!isCollapsed &&
+                  (ids.length ? (
+                    <div className="grid content-start" style={cols_}>
+                      {ids.map(renderTile)}
+                    </div>
+                  ) : g.emptyHint ? (
+                    <p className="px-4 py-3 text-[12px] leading-4 text-[var(--ui-type-3)]">
+                      {g.emptyHint}
+                    </p>
+                  ) : null)}
+              </section>
+            );
+          })}
+          {groupsFooter}
+        </div>
+      </div>
+    );
+  }
+
   return (
     // Scroller fills the canvas; the grid inside only takes the height its
     // rows need (a filtered, short list must not stretch rows to fill).
     <div ref={scrollerRef} className="min-h-0 flex-1 overflow-auto bg-[#1a1a1a]">
-      <div
-        className="grid content-start"
-        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
-      >
-        {(tetherShots ? tetherShots.map((_, i) => i) : CULL_IMAGES.map((img) => img.id)).flatMap(
-          (image0) =>
-            tilesOf(image0, flat).map((id) => {
-              const image = imageOf(id);
-              const isPrimary = flat ? id === active : selected === id;
-              // The multi-selection holds album images: in the flat grid it marks
-              // each image's first tile.
-              const isSelected = selection
-                ? isPrimary ||
-                  (selection.has(image) && dupOf(id) === 0 && image !== imageOf(active))
-                : isPrimary;
-              const rating = ratingOf(id);
-              if (flat ? !filter.showPhoto(id) : !filter.showImage(image)) return null;
-              const status = showEditStatus ? editStatusOf(history, id) : null;
-              const mode = (e: React.MouseEvent) =>
-                e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : "single";
-              return (
-                <PhotoContextMenu key={id} id={id} surface="grid">
-                  <div
-                    data-tile-id={id}
-                    onClick={(e) =>
-                      flat && onSelectPhoto ? onSelectPhoto(id, mode(e)) : onSelect(image, mode(e))
-                    }
-                    onDoubleClick={() => {
-                      if (performance.now() - shownAt.current < 600) return;
-                      if (flat) onSelectPhoto?.(id, "single");
-                      onOpenInLoupe?.(image);
-                    }}
-                    className={`flex cursor-pointer flex-col gap-1.5 border-b border-r border-white/[0.06] bg-[#1a1a1a] p-2 text-left transition-colors hover:bg-white/[0.02] ${
-                      isSelected
-                        ? isPrimary
-                          ? "bg-white/[0.05] ring-1 ring-inset ring-white/60"
-                          : "bg-white/[0.04] ring-1 ring-inset ring-white/30"
-                        : ""
-                    }`}
-                  >
-                    {/* Filename, and on the right (Edit & Retouch) the Edited /
-                        Retouched tags or (culling) the duplicates marker. */}
-                    <div className="flex min-h-6 items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-[11px] text-neutral-400">
-                        {photoName(id)}
-                      </span>
-                      {showDuplicates && duplicateCount(image) > 1 && (
-                        <span className="flex shrink-0 items-center gap-1 rounded-md bg-[#141414] px-1.5 py-0.5 text-[12px] leading-4 text-white">
-                          <GalleryVerticalEnd className="h-3.5 w-3.5" strokeWidth={1.75} />
-                          {duplicateCount(image)}
-                        </span>
-                      )}
-                      {status && (status.edited || status.retouched || allRetouched) && (
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          {status.edited && (
-                            <StatusTag label="Edited">
-                              <Palette size={16} />
-                            </StatusTag>
-                          )}
-                          {(status.retouched || allRetouched) && (
-                            <StatusTag label="Retouched">
-                              <BandaidIcon className="h-4 w-4" />
-                            </StatusTag>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Photo: the tile keeps its 3:2 size; the cropped photo is
-                  fitted inside it (portrait crops narrow, wide crops short). */}
-                    <FittedCroppedPhoto
-                      src={photoUrl(id, 480)}
-                      crop={cropOf(history, id)}
-                      look={before ? null : editLookOf(history, id)}
-                      frameClassName="bg-[#2a2a2a]"
-                      image={image}
-                      photoId={id}
-                      before={before}
-                    />
-
-                    {/* Status footer: highlight + rating chip (clickable stars) + flag */}
-                    <div className="flex items-center justify-center gap-2 pt-0.5">
-                      <StarFour
-                        aria-label={highlighted?.has(id) ? "In Highlights" : undefined}
-                        className={`h-3.5 w-3.5 shrink-0 ${highlighted?.has(id) ? "text-white" : "text-neutral-500"}`}
-                        weight={highlighted?.has(id) ? "fill" : "regular"}
-                      />
-                      <RatingChip rating={rating} onRate={(v) => setRating(id, v)} />
-                      <Flag
-                        className={`h-3.5 w-3.5 shrink-0 ${flagged?.has(id) ? "text-white" : "text-neutral-500"}`}
-                        fill={flagged?.has(id) ? "currentColor" : "none"}
-                        strokeWidth={1.75}
-                      />
-                    </div>
-                  </div>
-                </PhotoContextMenu>
-              );
-            }),
-        )}
+      <div className="grid content-start" style={cols_}>
+        {visibleIds.map(renderTile)}
       </div>
     </div>
   );

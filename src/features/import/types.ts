@@ -43,6 +43,8 @@ export interface Album {
 	isUnfinished?: boolean
 	/** Which bundled sample photo set the album shows (0 = Sample Album). */
 	sampleSet?: number
+	/** What the album is of (see data/genres.ts). AI sections are Weddings-only for now. */
+	genre?: string
 }
 
 // ---- Import flow ----

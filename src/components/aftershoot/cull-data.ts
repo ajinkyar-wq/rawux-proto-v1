@@ -130,6 +130,15 @@ export function registerSampleSet(urls: string[], portrait: number[] = []): numb
   return SAMPLE_SETS.length - 1;
 }
 
+/** Which sample photo a photo (or duplicate) shows: what search indexes. */
+export const photoSample = (id: number) => sampleIndex(sampleOfImage(imageOf(id)));
+
+/** A sample photo's thumbnail (≤ 512px) — plenty for CLIP's 224px input. */
+export const sampleThumbUrl = (n: number) => {
+  const url = sampleUrl(n);
+  return thumbOf(activeSet, url) ?? url;
+};
+
 /** First photo of a sample set (album covers). */
 export const sampleSetCover = (i: number) => (SAMPLE_SETS[i] ?? SAMPLE_SETS[0]).urls[0];
 

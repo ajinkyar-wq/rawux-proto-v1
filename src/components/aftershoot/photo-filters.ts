@@ -134,6 +134,8 @@ export type FilterContext = {
   flagged: Set<number>;
   history: AlbumHistory | null;
   subjects: ModelSubject[];
+  /** The search bar (and Sections / Quick sets scope): photos it lets through. */
+  search?: (id: number) => boolean;
 };
 
 const sampleIndex = (id: number) => imageOf(id) % SAMPLE_COUNT;
@@ -174,7 +176,7 @@ function hasFaces(id: number, ctx: FilterContext) {
 }
 
 /** Whether a photo has a given person in it (mock until detection finishes). */
-function hasPerson(id: number, personId: string, ctx: FilterContext) {
+export function hasPerson(id: number, personId: string, ctx: FilterContext) {
   const s = sampleIndex(id);
   const subject = ctx.subjects.find((p) => `p${p.id}` === personId);
   if (subject) return subject.appearances.some((a) => a.imageIndex === s);
@@ -207,6 +209,11 @@ function moreValues(id: number, ctx: FilterContext): Record<string, string> {
     "Lens Serial": pick("Lens Serial", 23),
     Photographer: pick("Photographer", 29),
   };
+}
+
+/** A photo's AI cull label, edit status and More values — what search matches against. */
+export function photoProperties(id: number, ctx: FilterContext) {
+  return { cull: cullLabel(id), ...editState(id, ctx), more: moreValues(id, ctx) };
 }
 
 /** Ticked "Section/Option" ids grouped by section. */
@@ -262,6 +269,7 @@ export function photoPasses(id: number, f: PhotoFilters, ctx: FilterContext): bo
     const m = moreValues(id, ctx);
     for (const [sec, opts] of bySection(f.more)) if (!opts.has(m[sec])) return false;
   }
+  if (ctx.search && !ctx.search(id)) return false;
   return true;
 }
 
@@ -316,7 +324,7 @@ export function makeFilterApi(
   total: number,
   flat = false,
 ): PhotoFilterApi {
-  const active = filterCount(f) > 0;
+  const active = filterCount(f) > 0 || !!ctx.search;
   const showPhoto = (id: number) => !active || photoPasses(id, f, ctx);
   const showImage = (image: number) =>
     !active ||

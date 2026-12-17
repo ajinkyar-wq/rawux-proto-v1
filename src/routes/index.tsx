@@ -4,14 +4,19 @@ import { EditedThumbsSync } from "@/components/aftershoot/loupe/edited-thumbs";
 
 import { BottomBar } from "@/components/aftershoot/BottomBar";
 import { useShortcuts } from "@/components/aftershoot/shortcuts/shortcutRegistry";
-import { CanvasGrid, zoomToCols, type GridScrollTarget } from "@/components/aftershoot/CanvasGrid";
+import {
+  CanvasGrid,
+  zoomToCols,
+  type GridGroup,
+  type GridScrollTarget,
+} from "@/components/aftershoot/CanvasGrid";
 import { Rail } from "@/components/aftershoot/Rail";
 import {
   PhotoMenuContext,
   type MenuTab,
   type PhotoMenuApi,
 } from "@/components/aftershoot/PhotoContextMenu";
-import { AppBar, ViewBar, type ViewMode } from "@/components/aftershoot/Toolbar";
+import { AppBar, ViewBar, type GridLayout, type ViewMode } from "@/components/aftershoot/Toolbar";
 import {
   ACTION_RUN_DURATION_MS,
   INITIAL_ACTION_STATUSES,
@@ -96,6 +101,27 @@ import {
   useFilters,
 } from "@/components/aftershoot/photo-filters";
 import { FaceDetectionRunner } from "@/components/aftershoot/FaceDetectionRunner";
+import { SemanticIndexRunner } from "@/components/aftershoot/search/SemanticIndexRunner";
+import SearchBar from "@/components/aftershoot/search/SearchBar";
+import {
+  // AddSegment, // parked: Add Segment is commented out below for now
+  SegmentMenu,
+  SegmentNameInput,
+  SegmentPicker,
+  type SegmentAction,
+} from "@/components/aftershoot/search/Segments";
+import { WEDDING_SECTIONS } from "@/lib/semanticSearch/sections";
+import { Spinner } from "@/components/aftershoot/search/search-ui";
+import { useAlbumSearch } from "@/components/aftershoot/search/use-album-search";
+import {
+  addQuickSet,
+  deleteQuickSet,
+  moveToSection,
+  updateQuickSet,
+  setSegmentPicks,
+  updateTabSearch,
+} from "@/components/aftershoot/search/search-store";
+import { photoSample } from "@/components/aftershoot/cull-data";
 import {
   comboFromMapKey,
   requestShortcutSection,
@@ -253,6 +279,11 @@ function Workspace({
   const [viewMode, setViewMode] = useState<ViewMode>(
     tethered ? "loupe" : isNew ? "grid" : SEED_END.view,
   );
+  // Grid as tiles, or the list view: tiles grouped into segments.
+  const [gridLayout, setGridLayout] = useState<GridLayout>("tiles");
+  // The filter row under the view bar (the funnel).
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [renamingSegment, setRenamingSegment] = useState<string | null>(null);
   // CULL / ENHANCE app tab (toolbar).
   const [appTab, setAppTab] = useState<AppTab>(tethered ? "tether" : sectionTab(section));
   const [activeRail, setActiveRail] = useState<RailKey>(sectionRail(layout, section));
@@ -861,16 +892,6 @@ function Workspace({
     return () => setOpenFaceHandler(null);
   }, []);
 
-  // Filter row, rendered inside each view above the image area.
-  const viewBar = (
-    <ViewBar
-      tab={appTab}
-      viewMode={viewMode}
-      onChangeViewMode={changeView}
-      cullComplete={actionStatuses.cull === "complete"}
-    />
-  );
-
   // ---- Right-click photo menu (same menu in every tab and view) ----
   const showToast = useCullStore((st) => st.showToast);
   const [flagged, setFlagged] = useState<Set<number>>(() => new Set());
@@ -975,15 +996,204 @@ function Workspace({
   // What the grid, filmstrip and duplicates strip show. Duplicates only
   // stack in Culling while Cull Filters are on (a stack shows if any of its
   // photos passes); otherwise every photo is checked on its own.
+  // Search bar + AI sections / quick sets: one more filter on top of the bar's.
+  const albumGenre = useCullStore((s) => s.albums.find((a) => a.name === albumName)?.genre);
+  const albumSearch = useAlbumSearch({
+    album: albumName,
+    scope: filterScope,
+    ctx: { ratingOf, flagged, history, subjects },
+    total: albumImageCount(),
+    sectionsEnabled: albumGenre === "Weddings",
+  });
+  const setSearch = (patch: Parameters<typeof updateTabSearch>[2]) =>
+    updateTabSearch(albumName, filterScope, patch);
+  const SET_ACTION_LABEL: Record<SegmentAction, string> = {
+    cull: "Culling a set with its own settings",
+    edit: "Per-set AI edit profiles",
+    retouch: "Retouching a set",
+    export: "Exporting a set",
+  };
+  const selectedImages = viewMode === "grid" ? [...gridSelection] : [];
+
   const photoFilter = makeFilterApi(
     filters,
-    { ratingOf, flagged, history, subjects },
+    { ratingOf, flagged, history, subjects, search: albumSearch.predicate },
     appTab === "cull" && actionStatuses.cull === "complete" && filters.cull.size > 0,
     albumImageCount(),
     // Duplicates aren't stacked (each is its own tile) in Edit & Retouch, and
     // in Culling while Cull Filters are off — so both tabs show every photo.
     actionStatuses.cull === "complete" && (appTab !== "cull" || filters.cull.size === 0),
   );
+  // Filter row, rendered inside each view above the image area: view toggles,
+  // search, filters; AI sections and quick sets underneath.
+  const viewBar = (
+    <ViewBar
+      tab={appTab}
+      viewMode={viewMode}
+      onChangeViewMode={changeView}
+      gridLayout={gridLayout}
+      onChangeGridLayout={setGridLayout}
+      filtersOpen={filtersOpen}
+      onToggleFilters={() => setFiltersOpen((v) => !v)}
+      cullComplete={actionStatuses.cull === "complete"}
+      search={
+        <SearchBar
+          chips={albumSearch.chips}
+          onChipsChange={(chips) => setSearch({ chips })}
+          parseContext={albumSearch.parseContext}
+          catalog={albumSearch.catalog}
+          status={albumSearch.status}
+          pendingTexts={albumSearch.pending}
+          weakTexts={albumSearch.weak}
+          resultCount={albumSearch.resultCount}
+          suggestions={albumSearch.suggestions}
+          placeholder={`Search in ${albumName}`}
+          onSaveSegment={(name) => {
+            const images = albumSearch.resultImages();
+            addQuickSet(albumName, {
+              id: `qs-${Date.now()}`,
+              name,
+              images,
+              query: albumSearch.chips.map((c) => c.raw),
+              createdAt: Date.now(),
+            });
+            // Show it where segments live: the list view, unfiltered.
+            setSearch({ chips: [], scope: { type: "all" } });
+            setGridLayout("grouped");
+            if (viewMode !== "grid") changeView("grid");
+            showToast(`Saved “${name}” · ${photos(images)}`);
+          }}
+        />
+      }
+    />
+  );
+
+  // List view: AI sections (weddings) and the user's own segments as cards,
+  // then Add Segment.
+  const segmentAction = (action: SegmentAction, name: string) =>
+    showToast(`${SET_ACTION_LABEL[action]} (“${name}”) is coming soon`);
+  const sectionGroups: GridGroup[] = !albumSearch.sectionsEnabled
+    ? []
+    : albumSearch.sections == null
+      ? [
+          {
+            id: "organising",
+            title: "All photos",
+            has: () => true,
+            status: (
+              <span className="flex items-center gap-1.5">
+                <Spinner size={10} />
+                {albumSearch.sectionsStatus}
+              </span>
+            ),
+          },
+        ]
+      : albumSearch.sections.map((sec) => ({
+          id: `sec-${sec.id}`,
+          title: sec.name,
+          has: (image: number) => albumSearch.sectionOfSample(photoSample(image)) === sec.id,
+          actions: (
+            <SegmentMenu
+              name={sec.name}
+              selectedCount={selectedImages.length}
+              onAction={(a) => segmentAction(a, sec.name)}
+              onMoveHere={() => {
+                moveToSection(albumName, selectedImages.map(photoSample), sec.id);
+                showToast(`Moved ${photos(selectedImages)} to ${sec.name}`);
+              }}
+            />
+          ),
+        }));
+  const userGroups: GridGroup[] = albumSearch.rawQuickSets.map((q) => {
+    const members = new Set(q.images);
+    return {
+      id: q.id,
+      title:
+        renamingSegment === q.id ? (
+          <SegmentNameInput
+            initial={q.name}
+            className="h-6! w-56"
+            onDone={(name) => {
+              if (name) updateQuickSet(albumName, q.id, (x) => ({ ...x, name }));
+              setRenamingSegment(null);
+            }}
+          />
+        ) : (
+          q.name
+        ),
+      has: (image: number) => members.has(image),
+      keepWhenEmpty: true,
+      emptyHint:
+        q.images.length === 0
+          ? "No photos yet. Select photos, then use this segment’s ⋯ menu to move them in."
+          : "No photos in this segment match the current search or filters.",
+      actions: (
+        <SegmentMenu
+          name={q.name}
+          selectedCount={selectedImages.length}
+          onAction={(a) => segmentAction(a, q.name)}
+          onMoveHere={() => {
+            updateQuickSet(albumName, q.id, (x) => ({
+              ...x,
+              images: [...new Set([...x.images, ...selectedImages])],
+            }));
+            showToast(`Added ${photos(selectedImages)} to “${q.name}”`);
+          }}
+          onRename={() => setRenamingSegment(q.id)}
+          onDelete={() => {
+            deleteQuickSet(albumName, q.id);
+            showToast(`Deleted “${q.name}”`);
+          }}
+        />
+      ),
+    };
+  });
+  // Without AI sections, photos in no segment still need a home.
+  const inUserSegment = new Set(albumSearch.rawQuickSets.flatMap((q) => q.images));
+  const restGroup: GridGroup[] = albumSearch.sectionsEnabled
+    ? []
+    : [
+        {
+          id: "rest",
+          title: userGroups.length ? "Other photos" : "All photos",
+          has: (image: number) => !inUserSegment.has(image),
+        },
+      ];
+  const segmentGroups =
+    gridLayout === "grouped" ? [...sectionGroups, ...userGroups, ...restGroup] : undefined;
+  // Add Segment is parked for now (its name field was too wide to type into
+  // comfortably). Segments can still be made with Save segment in search.
+  /*
+  const addSegment = (
+    <AddSegment
+      selectedCount={selectedImages.length}
+      onCreate={(name) => {
+        addQuickSet(albumName, {
+          id: `qs-${Date.now()}`,
+          name,
+          images: selectedImages,
+          query: [],
+          createdAt: Date.now(),
+        });
+        showToast(
+          selectedImages.length
+            ? `Created “${name}” with ${photos(selectedImages)}`
+            : `Created “${name}”`,
+        );
+      }}
+    />
+  );
+  */
+  // The user's segment preference: which AI segments to organise into.
+  const segmentsFooter = albumSearch.sectionsEnabled ? (
+    <SegmentPicker
+      genre="Wedding"
+      segments={WEDDING_SECTIONS.map(({ id, name }) => ({ id, name }))}
+      picked={albumSearch.segmentPicks}
+      onChange={setSegmentPicks}
+    />
+  ) : null;
+
   // A filter change that hides the current photo moves the selection to the
   // first photo still shown, so it never sits on a hidden one.
   const reselectRef = useRef(() => {});
@@ -1251,6 +1461,7 @@ function Workspace({
           <>
             <div className="flex h-screen flex-col bg-[#1a1a1a] text-neutral-300 font-sans select-none text-[13px]">
               {actionStatuses.cull === "complete" && <FaceDetectionRunner />}
+              <SemanticIndexRunner />
               <TetherSetupModal />
               <AppBar
                 tab={appTab}
@@ -1268,6 +1479,7 @@ function Workspace({
                 albumName={albumName}
                 onAdd={onAdd}
                 onOpenSettings={() => setSettingsOpen(true)}
+                onCreateGallery={() => showToast("Create Gallery is coming soon")}
               />
 
               <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -1301,6 +1513,8 @@ function Workspace({
                     onToggleRating={toggleRatingFilter}
                     ratings={ratings}
                     cullMode={cullMode}
+                    groups={segmentGroups}
+                    groupsFooter={segmentsFooter}
                   />
                 )}
                 {viewMode === "loupe" && (
@@ -1455,7 +1669,12 @@ function GridView({
   cullMode,
   activePhoto,
   onSelectPhoto,
+  groups,
+  groupsFooter,
 }: {
+  /** List view's segment cards (undefined = plain grid). */
+  groups?: GridGroup[];
+  groupsFooter?: React.ReactNode;
   activePhoto: number;
   onSelectPhoto: (id: number, mode: "single" | "toggle" | "range") => void;
   viewBar: React.ReactNode;
@@ -1534,6 +1753,8 @@ function GridView({
               allRetouched={actionStatuses.retouch === "complete"}
               activeId={activePhoto}
               onSelectPhoto={onSelectPhoto}
+              groups={groups}
+              groupsFooter={groupsFooter}
             />
           )}
           {tetherShots && <CaptureButton />}

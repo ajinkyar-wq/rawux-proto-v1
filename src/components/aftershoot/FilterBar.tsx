@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, Flag, Minus, Star } from "lucide-react";
 import { Divider } from "./primitives";
 import { toPeople, useSubjects } from "./faces";
 import {
   EDIT_STATUS_SECTIONS,
+  filterCount,
   MORE_CAMERA,
   MORE_TOP,
   toggleIn,
@@ -617,5 +619,344 @@ export function FilterControls({
         )}
       </Dropdown>
     </div>
+  );
+}
+
+/* ---------------- The funnel's panel ---------------- */
+
+/** Small uppercase section title, as in the search dropdown. */
+function PanelTitle({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between pb-2">
+      <span className="text-[11px] font-semibold uppercase leading-3 tracking-[0.5px] text-[var(--ui-type-3)]">
+        {children}
+      </span>
+      {aside}
+    </div>
+  );
+}
+
+/**
+ * Every filter in one panel that hangs off the view bar's funnel, instead of a
+ * second bar of dropdowns. Sections stack in the order photographers reach
+ * for them (flags, rating, labels, people), the long tail folded under More.
+ * Changes apply as you click; the panel stays open so filters can be stacked.
+ */
+export function FilterPanel({
+  scope,
+  cullComplete = false,
+  showCullFilters = true,
+  anchorRef,
+  onClose,
+}: {
+  scope: FilterScope;
+  cullComplete?: boolean;
+  /** Off where the side panel already shows Cull Filters (Culling grid). */
+  showCullFilters?: boolean;
+  /** The funnel; the panel lines up with its right edge. */
+  anchorRef: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+}) {
+  const f = useFilters(scope);
+  const set = (patch: Partial<PhotoFilters>) => updateFilters(scope, patch);
+  const PEOPLE = toPeople(useSubjects());
+  const { count } = usePhotoFilter();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
+  const [moreOpen, setMoreOpen] = useState(f.more.size > 0);
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const r = anchorRef.current?.getBoundingClientRect();
+      if (r) setPos({ top: r.bottom + 4, right: window.innerWidth - r.right });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [anchorRef]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!panelRef.current?.contains(t) && !anchorRef.current?.contains(t)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [anchorRef, onClose]);
+
+  const applied = filterCount(f);
+  const sectionList = (
+    kind: "edit" | "more",
+    sections: Section[],
+    picked: Set<string>,
+    onChange: (s: Set<string>) => void,
+  ) =>
+    sections.map((sec) => (
+      <div key={sec.heading} className="mb-2 last:mb-0">
+        <div className="pb-0.5 text-[11px] text-[var(--ui-type-3)]">{sec.heading}</div>
+        {sec.options.map((opt) => {
+          const id = `${sec.heading}/${opt}`;
+          return (
+            <CheckRow
+              key={id}
+              state={picked.has(id) ? "on" : "off"}
+              count={count(`${kind}:${id}`)}
+              onClick={() => onChange(toggleIn(picked, id))}
+            >
+              {opt}
+            </CheckRow>
+          );
+        })}
+      </div>
+    ));
+  const divider = <div className="-mx-3 my-3 h-px shrink-0 bg-[var(--ui-edge-6)]" />;
+
+  return createPortal(
+    <div
+      ref={panelRef}
+      role="dialog"
+      aria-label="Filters"
+      className="fixed z-[110] flex max-h-[min(720px,calc(100vh-120px))] w-[340px] flex-col overflow-hidden rounded-[var(--ui-rounded-lg)] border border-[var(--ui-edge-5)] bg-[var(--ui-surface-2)] shadow-[var(--ui-shadow-elevated)]"
+      style={{ top: pos?.top ?? 0, right: pos?.right ?? 0, visibility: pos ? "visible" : "hidden" }}
+    >
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--ui-edge-6)] px-3">
+        <span className="text-[13px] font-medium text-[var(--ui-type-1)]">
+          Filters
+          {applied > 0 && (
+            <span className="ml-1.5 tabular-nums text-[var(--ui-type-3)]">{applied}</span>
+          )}
+        </span>
+        <button
+          type="button"
+          disabled={applied === 0}
+          onClick={() =>
+            set({
+              flag: "none",
+              ratings: new Set(),
+              colors: new Set(),
+              people: new Set(),
+              cull: new Set(),
+              edit: new Set(),
+              more: new Set(),
+            })
+          }
+          className="text-[12px] text-[var(--ui-type-2)] hover:text-[var(--ui-type-0)] disabled:pointer-events-none disabled:opacity-40"
+        >
+          Clear all
+        </button>
+      </div>
+
+      <div className="flex flex-col overflow-y-auto p-3">
+        <PanelTitle>Flags</PanelTitle>
+        <div className="flex gap-1">
+          {(
+            [
+              ["flagged", "Picked", true],
+              ["rejected", "Rejected", false],
+            ] as const
+          ).map(([value, label, filled]) => {
+            const on = f.flag === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={on}
+                onClick={() => set({ flag: on ? "none" : value })}
+                className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md text-[12px] ${
+                  on
+                    ? "bg-white/10 text-white"
+                    : "text-neutral-400 hover:bg-white/5 hover:text-neutral-200"
+                }`}
+              >
+                <Flag className={`h-3.5 w-3.5 ${filled ? "fill-current" : ""}`} strokeWidth={1.5} />
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        {divider}
+        <PanelTitle>Rating</PanelTitle>
+        <div className="flex gap-1">
+          {[0, 1, 2, 3, 4, 5].map((n) => (
+            <Tile
+              key={n}
+              on={f.ratings.has(n)}
+              label={n === 0 ? "Unrated" : `${n} star${n === 1 ? "" : "s"}`}
+              count={count(`ratings:${n}`)}
+              onClick={() => set({ ratings: toggleIn(f.ratings, n) })}
+            >
+              <RatingStar value={n} active={f.ratings.has(n)} />
+            </Tile>
+          ))}
+        </div>
+
+        {divider}
+        <PanelTitle>Colour labels</PanelTitle>
+        <div className="flex gap-1">
+          {COLOR_DOTS.map((c) => {
+            const on = f.colors.has(c.rating);
+            return (
+              <Tile
+                key={c.label}
+                on={on}
+                label={c.label}
+                count={count(`colors:${c.rating}`)}
+                onClick={() => set({ colors: toggleIn(f.colors, c.rating) })}
+              >
+                <span
+                  className={`block h-3 w-3 rounded-full ${
+                    on ? "ring-2 ring-white ring-offset-2 ring-offset-[#303030]" : ""
+                  }`}
+                  style={{ backgroundColor: c.value }}
+                />
+              </Tile>
+            );
+          })}
+        </div>
+
+        {PEOPLE.length > 0 && (
+          <>
+            {divider}
+            <PanelTitle
+              aside={
+                <div className="flex rounded-md bg-black/40 p-0.5 text-[11px]">
+                  {(
+                    [
+                      ["any", "At least one"],
+                      ["all", "Everyone"],
+                    ] as const
+                  ).map(([k, l]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => set({ peopleMatch: k })}
+                      className={`rounded px-2 py-0.5 ${
+                        f.peopleMatch === k
+                          ? "bg-[#303030] text-white"
+                          : "text-neutral-400 hover:text-neutral-200"
+                      }`}
+                    >
+                      {l}
+                    </button>
+                  ))}
+                </div>
+              }
+            >
+              People
+            </PanelTitle>
+            <div className="grid grid-cols-6 gap-x-2 gap-y-2">
+              {PEOPLE.map((p, i) => {
+                const on = f.people.has(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    aria-pressed={on}
+                    aria-label={p.name}
+                    title={p.name}
+                    onClick={() => set({ people: toggleIn(f.people, p.id) })}
+                    className="flex flex-col items-center gap-1"
+                  >
+                    <span
+                      className={`rounded-full ${
+                        on ? "ring-2 ring-[#3b5bff] ring-offset-2 ring-offset-[#242424]" : ""
+                      }`}
+                    >
+                      <Avatar tint={PERSON_TINTS[i % 4]} face={p.face} size={40} />
+                    </span>
+                    <span
+                      className={`text-[11px] tabular-nums ${on ? "text-white" : "text-neutral-500"}`}
+                    >
+                      {p.face ? count(`people:${p.id}`) : p.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {cullComplete && showCullFilters && (
+          <>
+            {divider}
+            <PanelTitle>Cull filters</PanelTitle>
+            {CULL_MENU.map((g) => {
+              const ids = g.children.map((c) => c.label);
+              const on = ids.filter((id) => f.cull.has(id)).length;
+              const state: Tri = on === 0 ? "off" : on === ids.length ? "on" : "mixed";
+              return (
+                <div key={g.label}>
+                  <CheckRow
+                    state={state}
+                    count={g.children.reduce((n, c) => n + count(`cull:${c.label}`), 0)}
+                    onClick={() => {
+                      const next = new Set(f.cull);
+                      ids.forEach((id) => (state === "on" ? next.delete(id) : next.add(id)));
+                      set({ cull: next });
+                    }}
+                  >
+                    {g.label}
+                  </CheckRow>
+                  {g.children.map((c) => (
+                    <CheckRow
+                      key={c.label}
+                      indent
+                      state={f.cull.has(c.label) ? "on" : "off"}
+                      count={count(`cull:${c.label}`)}
+                      onClick={() => set({ cull: toggleIn(f.cull, c.label) })}
+                    >
+                      {c.label}
+                    </CheckRow>
+                  ))}
+                </div>
+              );
+            })}
+          </>
+        )}
+
+        {divider}
+        <PanelTitle>Edit status</PanelTitle>
+        <div className="grid grid-cols-2 gap-x-4">
+          {sectionList("edit", EDIT_STATUS_SECTIONS, f.edit, (edit) => set({ edit }))}
+        </div>
+
+        {divider}
+        <button
+          type="button"
+          aria-expanded={moreOpen}
+          onClick={() => setMoreOpen((v) => !v)}
+          className="flex items-center justify-between text-left"
+        >
+          <span className="text-[11px] font-semibold uppercase leading-3 tracking-[0.5px] text-[var(--ui-type-3)]">
+            More
+            {f.more.size > 0 && (
+              <span className="ml-1.5 normal-case tracking-normal text-[var(--ui-type-2)]">
+                {f.more.size}
+              </span>
+            )}
+          </span>
+          <ChevronDown
+            className={`h-3.5 w-3.5 text-[var(--ui-type-3)] transition-transform ${moreOpen ? "rotate-180" : ""}`}
+            strokeWidth={1.75}
+          />
+        </button>
+        {moreOpen && (
+          <div className="grid grid-cols-2 gap-x-4 pt-3">
+            {[...MORE_TOP, ...MORE_CAMERA].map((col, i) => (
+              <div key={i}>{sectionList("more", col, f.more, (more) => set({ more }))}</div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body,
   );
 }
