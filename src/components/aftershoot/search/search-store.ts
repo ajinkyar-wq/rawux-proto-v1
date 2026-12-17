@@ -40,6 +40,8 @@ export type AlbumSets = {
    * label shown on its card ("Automated cull", "AI profile: Moody"…).
    */
   applied: Record<string, Partial<Record<SegmentRunKind, string>>>;
+  /** The user's order for the list view's segment cards (group ids); unlisted ones follow. */
+  segmentOrder: string[];
 };
 
 export type SegmentRunKind = "cull" | "edit" | "retouch" | "export";
@@ -51,6 +53,7 @@ const EMPTY_SETS: AlbumSets = {
   segmentsSetUp: false,
   removedSections: [],
   applied: {},
+  segmentOrder: [],
 };
 
 const tabs = new Map<string, TabSearch>();
@@ -114,9 +117,29 @@ export function useAlbumSets(album: string): AlbumSets {
   );
 }
 
+// One segment per photo. Putting photos in a segment (saving a search, Move
+// here) takes them out of every other user segment; a user segment also
+// outranks the AI's section (use-album-search segmentOfImage), so moving into
+// a section takes them out of the user segments.
+const withoutImages = (quickSets: QuickSet[], images: number[], keep?: string) => {
+  const drop = new Set(images);
+  return quickSets.map((q) =>
+    q.id === keep ? q : { ...q, images: q.images.filter((i) => !drop.has(i)) },
+  );
+};
+
 export function addQuickSet(album: string, set: QuickSet) {
   const cur = loadSets(album);
-  saveSets(album, { ...cur, quickSets: [...cur.quickSets, set] });
+  saveSets(album, { ...cur, quickSets: [...withoutImages(cur.quickSets, set.images), set] });
+}
+
+/** Move album images into a user segment (out of whatever segment they were in). */
+export function moveToQuickSet(album: string, id: string, images: number[]) {
+  const cur = loadSets(album);
+  const quickSets = withoutImages(cur.quickSets, images, id).map((q) =>
+    q.id === id ? { ...q, images: [...new Set([...q.images, ...images])] } : q,
+  );
+  saveSets(album, { ...cur, quickSets });
 }
 
 export function updateQuickSet(album: string, id: string, update: (q: QuickSet) => QuickSet) {
@@ -146,6 +169,11 @@ export function removeSection(album: string, sectionId: string) {
   });
 }
 
+export function setSegmentOrder(album: string, order: string[]) {
+  const cur = loadSets(album);
+  saveSets(album, { ...cur, segmentOrder: order });
+}
+
 export function markSegmentApplied(
   album: string,
   key: string,
@@ -166,11 +194,21 @@ export function markSegmentsSetUp(album: string, picked: string[] = []) {
   saveSets(album, { ...cur, segmentsSetUp: true, removedSections });
 }
 
-export function moveToSection(album: string, samples: number[], sectionId: string) {
+/** Move album images (and their sample photos) into an AI section, out of any user segment. */
+export function moveToSection(
+  album: string,
+  images: number[],
+  samples: number[],
+  sectionId: string,
+) {
   const cur = loadSets(album);
   const sectionOverrides = { ...cur.sectionOverrides };
   samples.forEach((n) => (sectionOverrides[n] = sectionId));
-  saveSets(album, { ...cur, sectionOverrides });
+  saveSets(album, {
+    ...cur,
+    sectionOverrides,
+    quickSets: withoutImages(cur.quickSets, images),
+  });
 }
 
 /* ---------------- User preference: which AI segments to organise into ---------------- */

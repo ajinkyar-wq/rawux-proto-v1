@@ -3,12 +3,11 @@ import {
   ArrowsDownUpIcon,
   ColumnsIcon,
   FunnelIcon,
-  ListIcon,
+  // ListIcon, // parked with the list (segments) view switcher
   MonitorIcon,
   SquaresFourIcon,
 } from "@phosphor-icons/react";
-import { useRef } from "react";
-import { FilterControls, FilterPanel } from "./FilterBar";
+import { FilterControls } from "./FilterBar";
 import { filterCount, useFilters } from "./photo-filters";
 import { FlagsMenu } from "./FlagsMenu";
 import { IconTooltip } from "./IconTooltip";
@@ -137,9 +136,9 @@ const viewBtn = (active: boolean) =>
       : "border-transparent text-[var(--ui-type-2)] hover:bg-white/5 hover:text-[var(--ui-type-0)]"
   }`;
 
-// The bar over the image area (Figma frame 1984078949): view toggles + sort on
-// the left, the album search centred, and the filter funnel on the right. The
-// funnel opens the Filters panel (./FilterBar FilterPanel).
+// The bar over the image area: view toggles, the album search (left), and on
+// the right the filters (while the funnel is on), the funnel and sort. With the "Search on top bar" flag the filters
+// are always shown (no funnel) and the search lives in the AppBar instead.
 export function ViewBar({
   tab,
   viewMode,
@@ -163,9 +162,9 @@ export function ViewBar({
   /** Grid as plain tiles, or as the list of segments (grouped). */
   gridLayout?: GridLayout;
   onChangeGridLayout?: (layout: GridLayout) => void;
-  /** The album search bar, centred in the bar. */
+  /** The album search bar, on the right of the bar. */
   search?: React.ReactNode;
-  /** The funnel's Filters panel is open. */
+  /** The funnel is on: the filters show inline after it. */
   filtersOpen?: boolean;
   onToggleFilters?: () => void;
   // Survey mode is a culling activity, so it only appears once AI culling has
@@ -174,55 +173,91 @@ export function ViewBar({
 }) {
   const scope = tab === "cull" ? "cull" : "edit";
   const applied = filterCount(useFilters(scope));
-  const funnelRef = useRef<HTMLButtonElement>(null);
   const showGrid = (layout: GridLayout) => {
     onChangeGridLayout?.(layout);
     if (viewMode !== "grid") onChangeViewMode("grid");
   };
+  const filtersShown = filtersInline || filtersOpen;
   return (
-    <>
-      <div className="grid h-10 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-white/5 bg-[#1a1a1a] px-3">
-        <div className="flex min-w-0 items-center gap-1">
-          {/* Tether is Loupe-only: no Grid / List / Loupe toggles. */}
-          {tab !== "tether" && (
-            <>
-              <IconTooltip label="Grid view" side="bottom">
+    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-white/5 bg-[#1a1a1a] px-3">
+      <div className="flex min-w-0 shrink-0 items-center gap-1">
+        {/* Tether is Loupe-only: no Grid / List / Loupe toggles. */}
+        {tab !== "tether" && (
+          <>
+            <IconTooltip label="Grid view" side="bottom">
+              <button
+                className={viewBtn(viewMode === "grid" && gridLayout === "tiles")}
+                onClick={() => showGrid("tiles")}
+              >
+                <SquaresFourIcon size={16} weight="fill" />
+              </button>
+            </IconTooltip>
+            {/* PARKED: list (segments) view switcher. Restore with the ListIcon import.
+            <IconTooltip label="List view (segments)" side="bottom">
+              <button
+                className={viewBtn(viewMode === "grid" && gridLayout === "grouped")}
+                onClick={() => (onListClick ? onListClick() : showGrid("grouped"))}
+              >
+                <ListIcon size={16} weight="bold" />
+              </button>
+            </IconTooltip>
+            */}
+            <IconTooltip label="Loupe view" side="bottom">
+              <button
+                className={viewBtn(viewMode === "loupe")}
+                onClick={() => onChangeViewMode("loupe")}
+              >
+                <MonitorIcon size={16} weight="fill" />
+              </button>
+            </IconTooltip>
+            {/* Survey is a culling activity → CULL tab only. */}
+            {cullComplete && tab === "cull" && (
+              <IconTooltip label="Survey mode" side="bottom">
                 <button
-                  className={viewBtn(viewMode === "grid" && gridLayout === "tiles")}
-                  onClick={() => showGrid("tiles")}
+                  className={viewBtn(viewMode === "survey")}
+                  onClick={() => onChangeViewMode("survey")}
                 >
-                  <SquaresFourIcon size={16} weight="fill" />
+                  <ColumnsIcon size={16} weight="fill" />
                 </button>
               </IconTooltip>
-              <IconTooltip label="List view (segments)" side="bottom">
-                <button
-                  className={viewBtn(viewMode === "grid" && gridLayout === "grouped")}
-                  onClick={() => (onListClick ? onListClick() : showGrid("grouped"))}
-                >
-                  <ListIcon size={16} weight="bold" />
-                </button>
-              </IconTooltip>
-              <IconTooltip label="Loupe view" side="bottom">
-                <button
-                  className={viewBtn(viewMode === "loupe")}
-                  onClick={() => onChangeViewMode("loupe")}
-                >
-                  <MonitorIcon size={16} weight="fill" />
-                </button>
-              </IconTooltip>
-              {/* Survey is a culling activity → CULL tab only. */}
-              {cullComplete && tab === "cull" && (
-                <IconTooltip label="Survey mode" side="bottom">
-                  <button
-                    className={viewBtn(viewMode === "survey")}
-                    onClick={() => onChangeViewMode("survey")}
-                  >
-                    <ColumnsIcon size={16} weight="fill" />
-                  </button>
-                </IconTooltip>
-              )}
-              <div className="w-2" />
-            </>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Search, left, right after the view toggles. */}
+      {search && (
+        <>
+          {tab !== "tether" && <span className="h-4 w-px shrink-0 bg-white/10" aria-hidden />}
+          <div className="flex min-w-[200px] shrink basis-[520px] justify-start">{search}</div>
+        </>
+      )}
+
+      {/* Filters (while the funnel is on, or always with the flag), then the
+          funnel and sort on the far right. */}
+      <div className="ml-auto flex min-w-0 items-center gap-2">
+        {filtersShown && (
+          <FilterControls
+            scope={scope}
+            cullComplete={cullComplete}
+            // Culling grid: Cull Filters live in the side panel already.
+            showCullFilters={!(tab === "cull" && viewMode === "grid")}
+          />
+        )}
+        <div className="flex shrink-0 items-center gap-1">
+          {!filtersInline && (
+            <IconTooltip label={filtersOpen ? "Hide filters" : "Filters"} side="bottom">
+              <button
+                className={`relative ${viewBtn(filtersOpen)}`}
+                onClick={onToggleFilters}
+                aria-pressed={filtersOpen}
+              >
+                <FunnelIcon size={16} weight="fill" />
+                {applied > 0 && !filtersOpen && (
+                  <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-[var(--ui-type-accent)]" />
+                )}
+              </button>
+            </IconTooltip>
           )}
           <IconTooltip label="Sort" side="bottom">
             <button className={viewBtn(false)}>
@@ -230,44 +265,7 @@ export function ViewBar({
             </button>
           </IconTooltip>
         </div>
-
-        <div className="flex min-w-0 justify-center">{search}</div>
-
-        <div className="flex items-center justify-end">
-          {filtersInline ? (
-            <FilterControls
-              scope={scope}
-              cullComplete={cullComplete}
-              // Culling grid: Cull Filters live in the side panel already.
-              showCullFilters={!(tab === "cull" && viewMode === "grid")}
-            />
-          ) : (
-            <IconTooltip label="Filters" side="bottom">
-              <button
-                ref={funnelRef}
-                className={`relative ${viewBtn(filtersOpen)}`}
-                onClick={onToggleFilters}
-                aria-pressed={filtersOpen}
-              >
-                <FunnelIcon size={16} weight="fill" />
-                {applied > 0 && (
-                  <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-[var(--ui-type-accent)]" />
-                )}
-              </button>
-            </IconTooltip>
-          )}
-        </div>
       </div>
-      {filtersOpen && !filtersInline && (
-        <FilterPanel
-          scope={scope}
-          cullComplete={cullComplete}
-          // Culling grid: Cull Filters live in the side panel already.
-          showCullFilters={!(tab === "cull" && viewMode === "grid")}
-          anchorRef={funnelRef}
-          onClose={() => onToggleFilters?.()}
-        />
-      )}
-    </>
+    </div>
   );
 }

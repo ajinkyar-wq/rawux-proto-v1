@@ -82,6 +82,8 @@ const shutterSeconds = (s: string) => {
 };
 
 export type SectionCount = { id: string; name: string; count: number };
+/** A segment: an AI section or the user's own (a quick set). */
+export type SegmentId = { type: "section" | "quickset"; id: string };
 export type QuickSetCount = { id: string; name: string; count: number };
 
 export type AlbumSearch = {
@@ -106,6 +108,8 @@ export type AlbumSearch = {
   rawQuickSets: QuickSet[];
   /** Sample photo index → section id. */
   sectionOfSample: (n: number) => string | undefined;
+  /** The one segment an album image is in; undefined = Unassigned. */
+  segmentOfImage: (image: number) => SegmentId | undefined;
   status: { isModelReady: boolean; message: string; progress: number; error: string | null };
   sectionsStatus: string;
   /** Everything the search dropdown can offer for this album. */
@@ -116,6 +120,8 @@ export type AlbumSearch = {
   segmentsSetUp: boolean;
   /** What's been run on each segment with its own settings. */
   applied: AlbumSets["applied"];
+  /** The user's order for the segment cards. */
+  segmentOrder: string[];
 };
 
 export function useAlbumSearch({
@@ -207,6 +213,25 @@ export function useAlbumSearch({
     return id && !removed.has(id) ? id : undefined;
   };
 
+  // One segment per photo. The user's own segment wins over the AI's section
+  // (an explicit pick beats a guess); if older data has a photo in two user
+  // segments, the newer one wins.
+  const quickSetOfImage = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const q of sets.quickSets) for (const i of q.images) m.set(i, q.id);
+    return m;
+  }, [sets.quickSets]);
+  const segmentOfImage = (image: number): SegmentId | undefined => {
+    const q = quickSetOfImage.get(image);
+    if (q) return { type: "quickset", id: q };
+    const s = sectionOfSample(photoSample(image));
+    return s ? { type: "section", id: s } : undefined;
+  };
+  const sectionOfImage = (image: number) => {
+    const seg = segmentOfImage(image);
+    return seg?.type === "section" ? seg.id : undefined;
+  };
+
   // ── Per-photo facts the query matches against ──────────────────────────────
   const facts = (id: number): PhotoFacts => {
     const rating = ctx.ratingOf(id);
@@ -229,7 +254,7 @@ export function useAlbumSearch({
       lens: m.lens,
       minutes: minutesOf(m.time),
       sample,
-      section: sectionOfSample(sample),
+      section: sectionOfImage(imageOf(id)),
       fields: {
         flash: m.flash,
         location: m.location,
@@ -241,13 +266,10 @@ export function useAlbumSearch({
     };
   };
 
-  const quickSet =
-    setScope.type === "quickset" ? sets.quickSets.find((q) => q.id === setScope.id) : undefined;
-  const quickSetImages = useMemo(() => new Set(quickSet?.images ?? []), [quickSet]);
   const inScope = (id: number) => {
     if (setScope.type === "all") return true;
-    if (setScope.type === "quickset") return quickSetImages.has(imageOf(id));
-    return sectionOfSample(photoSample(id)) === setScope.id;
+    const seg = segmentOfImage(imageOf(id));
+    return seg?.type === setScope.type && seg.id === setScope.id;
   };
 
   const scopePredicate = setScope.type !== "all" ? inScope : undefined;
@@ -299,7 +321,7 @@ export function useAlbumSearch({
       : (() => {
           const counts = new Map<string, number>();
           for (let image = 0; image < total; image++) {
-            const s = sectionOfSample(photoSample(image));
+            const s = sectionOfImage(image);
             if (s) counts.set(s, (counts.get(s) ?? 0) + 1);
           }
           return pickedSections
@@ -318,7 +340,13 @@ export function useAlbumSearch({
     [album, total, ctx.subjects],
   );
 
-  const quickSets = sets.quickSets.map((q) => ({ id: q.id, name: q.name, count: q.images.length }));
+  const quickSetCounts = new Map<string, number>();
+  quickSetOfImage.forEach((id) => quickSetCounts.set(id, (quickSetCounts.get(id) ?? 0) + 1));
+  const quickSets = sets.quickSets.map((q) => ({
+    id: q.id,
+    name: q.name,
+    count: quickSetCounts.get(q.id) ?? 0,
+  }));
 
   return {
     chips,
@@ -336,7 +364,9 @@ export function useAlbumSearch({
     rawQuickSets: sets.quickSets,
     segmentsSetUp: sets.segmentsSetUp,
     applied: sets.applied,
+    segmentOrder: sets.segmentOrder,
     sectionOfSample,
+    segmentOfImage,
     catalog,
     segmentPicks: picks,
     status: {

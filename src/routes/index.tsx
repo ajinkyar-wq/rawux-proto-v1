@@ -8,6 +8,7 @@ import {
   CanvasGrid,
   zoomToCols,
   type GridGroup,
+  type GroupDropPlace,
   type GridScrollTarget,
 } from "@/components/aftershoot/CanvasGrid";
 import { Rail } from "@/components/aftershoot/Rail";
@@ -135,11 +136,13 @@ import { useAlbumSearch } from "@/components/aftershoot/search/use-album-search"
 import {
   addQuickSet,
   deleteQuickSet,
+  moveToQuickSet,
   moveToSection,
   updateQuickSet,
   setSegmentPicks,
   markSegmentsSetUp,
   markSegmentApplied,
+  setSegmentOrder,
   removeSection,
   type SetScope,
   updateTabSearch,
@@ -1164,7 +1167,10 @@ function Workspace({
       resultCount={shownChips.length ? shownImages().length : null}
       suggestions={albumSearch.suggestions}
       placeholder={`Search in ${albumName}`}
-      onSaveSegment={(name) => {
+      // On the top bar it's centred; in the view bar it sits left, full width.
+      align={combinedRail ? "center" : "start"}
+      // PARKED: Save segment (saving search/filters) is off for now.
+      /* onSaveSegment={(name) => {
         const images = shownImages();
         addQuickSet(albumName, {
           id: `qs-${Date.now()}`,
@@ -1179,7 +1185,7 @@ function Workspace({
         setGridLayout("grouped");
         if (viewMode !== "grid") changeView("grid");
         showToast(`Saved “${name}” · ${photos(images)}`);
-      }}
+      }} */
     />
   );
   // Filter row, rendered inside each view above the image area: view toggles,
@@ -1197,7 +1203,7 @@ function Workspace({
       onToggleFilters={() => setFiltersOpen((v) => !v)}
       cullComplete={actionStatuses.cull === "complete"}
       filtersInline={combinedRail}
-      onListClick={openList}
+      // onListClick={openList} // parked with the list (segments) view switcher
       search={combinedRail ? undefined : searchBar}
     />
   );
@@ -1208,10 +1214,13 @@ function Workspace({
   // segment in the action's mode, and that mode's usual settings modal opens,
   // labelled as this segment's own. Start runs it on those photos only.
   // Export opens its own modal.
-  const sectionImages = (id: string) =>
-    Array.from({ length: albumImageCount() }, (_, i) => i).filter(
-      (i) => albumSearch.sectionOfSample(photoSample(i)) === id,
-    );
+  // One segment per photo (albumSearch.segmentOfImage): a segment's photos.
+  const inSegment = (type: "section" | "quickset", id: string) => (image: number) => {
+    const seg = albumSearch.segmentOfImage(image);
+    return seg?.type === type && seg.id === id;
+  };
+  const segmentImages = (type: "section" | "quickset", id: string) =>
+    Array.from({ length: albumImageCount() }, (_, i) => i).filter(inSegment(type, id));
   const runOnSegment = (action: SegmentAction, seg: SegmentRef) => {
     setSegmentRun({ action, seg });
     if (action === "export") return;
@@ -1245,7 +1254,8 @@ function Workspace({
       : albumSearch.sections.map((sec) => ({
           id: `sec-${sec.id}`,
           title: sec.name,
-          has: (image: number) => albumSearch.sectionOfSample(photoSample(image)) === sec.id,
+          draggable: true,
+          has: inSegment("section", sec.id),
           tags: <SegmentTags applied={albumSearch.applied[`sec-${sec.id}`]} />,
           actions: (
             <SegmentMenu
@@ -1257,11 +1267,11 @@ function Workspace({
                   key: `sec-${sec.id}`,
                   name: sec.name,
                   scope: { type: "section", id: sec.id },
-                  images: sectionImages(sec.id),
+                  images: segmentImages("section", sec.id),
                 })
               }
               onMoveHere={() => {
-                moveToSection(albumName, selectedImages.map(photoSample), sec.id);
+                moveToSection(albumName, selectedImages, selectedImages.map(photoSample), sec.id);
                 showToast(`Moved ${photos(selectedImages)} to ${sec.name}`);
               }}
               onDelete={() => {
@@ -1277,9 +1287,9 @@ function Workspace({
           ),
         }));
   const userGroups: GridGroup[] = albumSearch.rawQuickSets.map((q) => {
-    const members = new Set(q.images);
     return {
       id: q.id,
+      draggable: true,
       title:
         renamingSegment === q.id ? (
           <SegmentNameInput
@@ -1293,7 +1303,7 @@ function Workspace({
         ) : (
           q.name
         ),
-      has: (image: number) => members.has(image),
+      has: inSegment("quickset", q.id),
       tags: <SegmentTags applied={albumSearch.applied[q.id]} />,
       keepWhenEmpty: true,
       emptyHint:
@@ -1310,15 +1320,12 @@ function Workspace({
               key: q.id,
               name: q.name,
               scope: { type: "quickset", id: q.id },
-              images: q.images,
+              images: segmentImages("quickset", q.id),
             })
           }
           onMoveHere={() => {
-            updateQuickSet(albumName, q.id, (x) => ({
-              ...x,
-              images: [...new Set([...x.images, ...selectedImages])],
-            }));
-            showToast(`Added ${photos(selectedImages)} to “${q.name}”`);
+            moveToQuickSet(albumName, q.id, selectedImages);
+            showToast(`Moved ${photos(selectedImages)} to “${q.name}”`);
           }}
           onRename={() => setRenamingSegment(q.id)}
           onDelete={() => {
@@ -1332,7 +1339,6 @@ function Workspace({
   // Photos that fall under nothing still need a home: with AI sections, the
   // ones no section fits (or whose section was deleted); without, the ones in
   // none of the user's segments. Hidden when empty.
-  const inUserSegment = new Set(albumSearch.rawQuickSets.flatMap((q) => q.images));
   const restGroup: GridGroup[] = albumSearch.sectionsEnabled
     ? albumSearch.sections == null
       ? []
@@ -1340,18 +1346,38 @@ function Workspace({
           {
             id: "unassigned",
             title: "Unassigned",
-            has: (image: number) => !albumSearch.sectionOfSample(photoSample(image)),
+            has: (image: number) => !albumSearch.segmentOfImage(image),
           },
         ]
     : [
         {
           id: "rest",
           title: userGroups.length ? "Unassigned" : "All photos",
-          has: (image: number) => !inUserSegment.has(image),
+          has: (image: number) => !albumSearch.segmentOfImage(image),
         },
       ];
-  const segmentGroups =
-    gridLayout === "grouped" ? [...sectionGroups, ...userGroups, ...restGroup] : undefined;
+  // The user's order (drag a card's handle); cards it doesn't list yet (a new
+  // segment) keep their place after the ordered ones. Unassigned stays last.
+  const orderedGroups = (() => {
+    const order = albumSearch.segmentOrder;
+    const rank = (id: string, k: number) => {
+      const at = order.indexOf(id);
+      return at >= 0 ? at : order.length + k;
+    };
+    return [...sectionGroups, ...userGroups]
+      .map((g, k) => ({ g, r: rank(g.id, k) }))
+      .sort((a, b) => a.r - b.r)
+      .map(({ g }) => g);
+  })();
+  const reorderGroups = (dragId: string, targetId: string, place: GroupDropPlace) => {
+    const ids = orderedGroups.filter((g) => g.draggable).map((g) => g.id);
+    const without = ids.filter((id) => id !== dragId);
+    const at = without.indexOf(targetId);
+    if (at < 0) return;
+    without.splice(place === "before" ? at : at + 1, 0, dragId);
+    setSegmentOrder(albumName, without);
+  };
+  const segmentGroups = gridLayout === "grouped" ? [...orderedGroups, ...restGroup] : undefined;
   // Add Segment is parked for now (its name field was too wide to type into
   // comfortably). Segments can still be made with Save segment in search.
   /*
@@ -1698,6 +1724,7 @@ function Workspace({
                     ratings={ratings}
                     cullMode={cullMode}
                     groups={segmentGroups}
+                    onReorderGroups={reorderGroups}
                   />
                 )}
                 {viewMode === "loupe" && (
@@ -1769,6 +1796,8 @@ function Workspace({
                 )}
               </div>
 
+              {/* PARKED: segments setup modal (asked on first list view). The list
+                  view switcher is parked too, so nothing opens it for now.
               {segmentSetupOpen && (
                 <SegmentSetupModal
                   genre="Wedding"
@@ -1783,6 +1812,7 @@ function Workspace({
                   }}
                 />
               )}
+              */}
               {activeModal === "cull" && (
                 <CullSettingsModal
                   onClose={closeActionModal}
@@ -1893,6 +1923,7 @@ function GridView({
   onSelectPhoto,
   groups,
   groupsFooter,
+  onReorderGroups,
   combinedRail = false,
 }: {
   /** One rail for Cull and Edit ("Search on top bar" flag). */
@@ -1900,6 +1931,7 @@ function GridView({
   /** List view's segment cards (undefined = plain grid). */
   groups?: GridGroup[];
   groupsFooter?: React.ReactNode;
+  onReorderGroups?: (dragId: string, targetId: string, place: GroupDropPlace) => void;
   activePhoto: number;
   onSelectPhoto: (id: number, mode: "single" | "toggle" | "range") => void;
   viewBar: React.ReactNode;
@@ -1980,6 +2012,7 @@ function GridView({
               onSelectPhoto={onSelectPhoto}
               groups={groups}
               groupsFooter={groupsFooter}
+              onReorderGroups={onReorderGroups}
             />
           )}
           {tetherShots && <CaptureButton />}

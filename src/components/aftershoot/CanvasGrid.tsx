@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from "react";
-import { CaretDownIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, DotsSixIcon } from "@phosphor-icons/react";
 import { useTetherShots } from "./tether-shots";
 import { Flag, GalleryVerticalEnd } from "lucide-react";
 import { Palette, StarFour } from "@phosphor-icons/react";
@@ -99,7 +99,11 @@ export type GridGroup = {
   keepWhenEmpty?: boolean;
   /** Shown inside an empty card. */
   emptyHint?: string;
+  /** Can be dragged to a new place (segments; not Unassigned). */
+  draggable?: boolean;
 };
+
+export type GroupDropPlace = "before" | "after";
 
 export function CanvasGrid({
   selected,
@@ -117,7 +121,10 @@ export function CanvasGrid({
   allRetouched = false,
   groups,
   groupsFooter,
+  onReorderGroups,
 }: {
+  /** List view: a draggable card was dropped before / after another. */
+  onReorderGroups?: (dragId: string, targetId: string, place: GroupDropPlace) => void;
   /** List view: tiles in collapsible cards, the Ingest flow's grouped layout. */
   groups?: GridGroup[];
   /** Under the last card (Add Segment). */
@@ -183,6 +190,21 @@ export function CanvasGrid({
   const tetherShots = useTetherShots();
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // List view reordering: the card being dragged, and where it would land.
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dropAt, setDropAt] = useState<{ id: string; place: GroupDropPlace } | null>(null);
+  // A keyboard move re-orders the cards; keep focus on the moved card's handle.
+  const refocusHandle = useRef<string | null>(null);
+  useEffect(() => {
+    const id = refocusHandle.current;
+    if (!id) return;
+    refocusHandle.current = null;
+    const el = scrollerRef.current?.querySelector<HTMLElement>(
+      `[data-group-handle="${CSS.escape(id)}"]`,
+    );
+    el?.focus();
+    el?.scrollIntoView({ block: "nearest" });
+  });
 
   // Every tile that passes the filters, in album order.
   const visibleIds = (
@@ -287,6 +309,15 @@ export function CanvasGrid({
   const cols_ = { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` };
 
   if (groups) {
+    // Draggable cards actually on screen, in order (arrow keys move between these).
+    const shownDraggable = groups
+      .filter((g) => g.draggable)
+      .filter((g) => g.keepWhenEmpty || g.status || visibleIds.some((id) => g.has(imageOf(id))))
+      .map((g) => g.id);
+    const endDrag = () => {
+      setDragId(null);
+      setDropAt(null);
+    };
     return (
       <div ref={scrollerRef} className="min-h-0 flex-1 overflow-auto bg-[#111]">
         <div className="flex flex-col gap-2 p-2">
@@ -294,46 +325,118 @@ export function CanvasGrid({
             const ids = visibleIds.filter((id) => g.has(imageOf(id)));
             if (!ids.length && !g.keepWhenEmpty && !g.status) return null;
             const isCollapsed = !!collapsed[g.id];
+            const canDrop = !!dragId && !!g.draggable && dragId !== g.id;
+            const dropHere = dropAt?.id === g.id ? dropAt.place : null;
+            const pos = shownDraggable.indexOf(g.id);
             return (
-              <section
+              <div
                 key={g.id}
-                className="overflow-hidden rounded-[var(--ui-rounded-lg)] border border-[var(--ui-edge-6)] bg-[var(--ui-surface-1)]"
+                className="relative"
+                onDragOver={(e) => {
+                  if (!canDrop) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  const r = e.currentTarget.getBoundingClientRect();
+                  // Tall cards: decide on the header band, not the card's middle.
+                  const mid = r.top + Math.min(r.height / 2, 60);
+                  const place: GroupDropPlace = e.clientY < mid ? "before" : "after";
+                  if (dropAt?.id !== g.id || dropAt.place !== place) setDropAt({ id: g.id, place });
+                }}
+                onDrop={(e) => {
+                  if (!canDrop || !dropHere) return;
+                  e.preventDefault();
+                  onReorderGroups?.(dragId!, g.id, dropHere);
+                  endDrag();
+                }}
               >
-                <header className="group/seg flex h-[34px] items-center gap-2 bg-[var(--ui-surface-2)] pl-3 pr-2">
-                  <button
-                    type="button"
-                    aria-label={isCollapsed ? "Expand" : "Collapse"}
-                    aria-expanded={!isCollapsed}
-                    onClick={() => setCollapsed((c) => ({ ...c, [g.id]: !isCollapsed }))}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                  >
-                    <CaretDownIcon
-                      size={12}
-                      weight="fill"
-                      className="shrink-0 text-[var(--ui-type-2)] transition-transform duration-150"
-                      style={{ transform: isCollapsed ? "rotate(-90deg)" : "none" }}
-                    />
-                    <span className="min-w-0 truncate text-[13px] leading-4 text-[var(--ui-type-1)]">
-                      {g.title}
+                {dropHere && (
+                  <span
+                    aria-hidden
+                    className={`pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-[var(--ui-type-accent)] ${
+                      dropHere === "before" ? "-top-[5px]" : "-bottom-[5px]"
+                    }`}
+                  />
+                )}
+                <section
+                  className={`overflow-hidden rounded-[var(--ui-rounded-lg)] border border-[var(--ui-edge-6)] bg-[var(--ui-surface-1)] transition-opacity duration-150 ${
+                    dragId === g.id ? "opacity-40" : ""
+                  }`}
+                >
+                  <header className="group/seg relative flex h-[34px] items-center gap-2 bg-[var(--ui-surface-2)] pl-3 pr-2">
+                    {g.draggable && onReorderGroups && (
+                      // Drag handle: shows on hover (or keyboard focus), centred in the header.
+                      // Arrow up / down move the card with the keyboard.
+                      <button
+                        type="button"
+                        draggable
+                        aria-label={`Reorder ${typeof g.title === "string" ? g.title : "segment"}. Drag, or use the up and down arrow keys.`}
+                        title="Drag to reorder"
+                        onDragStart={(e) => {
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", g.id);
+                          const header = e.currentTarget.parentElement;
+                          if (header)
+                            e.dataTransfer.setDragImage(header, header.offsetWidth / 2, 17);
+                          // After the drag image is taken, so it isn't drawn dimmed.
+                          requestAnimationFrame(() => setDragId(g.id));
+                        }}
+                        onDragEnd={endDrag}
+                        onKeyDown={(e) => {
+                          const to =
+                            e.key === "ArrowUp"
+                              ? shownDraggable[pos - 1]
+                              : e.key === "ArrowDown"
+                                ? shownDraggable[pos + 1]
+                                : undefined;
+                          if (!to) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onReorderGroups(g.id, to, e.key === "ArrowUp" ? "before" : "after");
+                          refocusHandle.current = g.id;
+                        }}
+                        data-group-handle={g.id}
+                        className={`absolute left-1/2 top-1/2 z-[1] flex h-5 w-8 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-[var(--ui-rounded-sm)] text-[var(--ui-type-3)] opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-[var(--ui-surface-clear--default--hover)] hover:text-[var(--ui-type-1)] focus-visible:opacity-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--ui-edge-accent--default--focus)] active:cursor-grabbing group-hover/seg:opacity-100 ${
+                          dragId === g.id ? "opacity-100" : ""
+                        }`}
+                      >
+                        <DotsSixIcon size={16} weight="bold" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={isCollapsed ? "Expand" : "Collapse"}
+                      aria-expanded={!isCollapsed}
+                      onClick={() => setCollapsed((c) => ({ ...c, [g.id]: !isCollapsed }))}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <CaretDownIcon
+                        size={12}
+                        weight="fill"
+                        className="shrink-0 text-[var(--ui-type-2)] transition-transform duration-150"
+                        style={{ transform: isCollapsed ? "rotate(-90deg)" : "none" }}
+                      />
+                      <span className="min-w-0 truncate text-[13px] leading-4 text-[var(--ui-type-1)]">
+                        {g.title}
+                      </span>
+                      {g.tags}
+                    </button>
+                    <span className="shrink-0 text-[12px] tabular-nums leading-4 text-[var(--ui-type-3)]">
+                      {g.status ?? `${ids.length} Photo${ids.length === 1 ? "" : "s"}`}
                     </span>
-                    {g.tags}
-                  </button>
-                  <span className="shrink-0 text-[12px] tabular-nums leading-4 text-[var(--ui-type-3)]">
-                    {g.status ?? `${ids.length} Photo${ids.length === 1 ? "" : "s"}`}
-                  </span>
-                  {g.actions}
-                </header>
-                {!isCollapsed &&
-                  (ids.length ? (
-                    <div className="grid content-start" style={cols_}>
-                      {ids.map(renderTile)}
-                    </div>
-                  ) : g.emptyHint ? (
-                    <p className="px-4 py-3 text-[12px] leading-4 text-[var(--ui-type-3)]">
-                      {g.emptyHint}
-                    </p>
-                  ) : null)}
-              </section>
+                    {g.actions}
+                  </header>
+                  {!isCollapsed &&
+                    (ids.length ? (
+                      <div className="grid content-start" style={cols_}>
+                        {ids.map(renderTile)}
+                      </div>
+                    ) : g.emptyHint ? (
+                      <p className="px-4 py-3 text-[12px] leading-4 text-[var(--ui-type-3)]">
+                        {g.emptyHint}
+                      </p>
+                    ) : null)}
+                </section>
+              </div>
             );
           })}
           {groupsFooter}

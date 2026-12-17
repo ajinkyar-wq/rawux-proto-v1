@@ -4,7 +4,6 @@ import {
   ArrowElbowDownLeftIcon,
   BookmarkSimpleIcon,
   FlagIcon,
-  GreaterThanOrEqualIcon,
   MagnifyingGlassIcon,
   SparkleIcon,
   WarningCircleIcon,
@@ -71,10 +70,13 @@ interface SearchBarProps {
   /** Semantic chip texts with no confident hits (showing closest instead). */
   weakTexts: Set<string>;
   resultCount: number | null;
-  onSaveSegment: (name: string) => void;
+  /** Parked: Save segment (saving the current search/filters) is off for now. */
+  onSaveSegment?: (name: string) => void;
   /** AI example queries for the home view. */
   suggestions: string[];
   placeholder?: string;
+  /** Where the field sits in its reserved slot, and which way it widens. */
+  align?: "center" | "end" | "start";
 }
 
 /** One selectable row in the dropdown (keyboard-navigable). */
@@ -109,7 +111,7 @@ const GROUPS: CatalogGroup[] = ["camera", "metadata", "file"];
 
 const chipLabel = (c: ShownChip) => c.label ?? termLabel(c.term);
 
-const FIELD_WIDTH = { idle: 320, active: 440 };
+const FIELD_WIDTH = { idle: 320, active: 440, start: 520 };
 
 const SearchBar = ({
   chips,
@@ -127,6 +129,7 @@ const SearchBar = ({
   onSaveSegment,
   suggestions,
   placeholder = "Search photos",
+  align = "center",
 }: SearchBarProps) => {
   const [text, setText] = useState("");
   const [category, setCategory] = useState<CatalogCategory | null>(null);
@@ -134,7 +137,6 @@ const SearchBar = ({
   // Hidden after a pick so the results show; typing or clicking the field reopens it.
   const [menuHidden, setMenuHidden] = useState(false);
   const [highlight, setHighlight] = useState(0);
-  const [starsGte, setStarsGte] = useState(true);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -327,14 +329,14 @@ const SearchBar = ({
   const submitSave = () => {
     const name = saveName.trim();
     if (!name) return;
-    onSaveSegment(name);
+    onSaveSegment?.(name);
     setSaveOpen(false);
   };
 
   const anyWeak = chips.some((c) => c.term.kind === "semantic" && weakTexts.has(c.term.text));
   const active = focused || chips.length > 0 || !!text || !!category;
 
-  // Trailing status inside the field: errors > model download > indexing > result count.
+  // Trailing status inside the field: errors > model download > indexing.
   let statusNode: React.ReactNode = null;
   if (status.error && chips.some((c) => c.term.kind === "semantic")) {
     statusNode = (
@@ -356,7 +358,9 @@ const SearchBar = ({
         {pct}
       </span>
     );
-  } else if (chips.length > 0 && resultCount != null && !text && !category) {
+  }
+  // Result count in the field: removed for now (the weak chips still flag "closest" matches).
+  /* else if (chips.length > 0 && resultCount != null && !text && !category) {
     statusNode = (
       <span
         className={`whitespace-nowrap text-[11px] tabular-nums ${
@@ -367,7 +371,7 @@ const SearchBar = ({
         {anyWeak ? `Closest ${resultCount}` : `${resultCount}`}
       </span>
     );
-  }
+  } */
 
   // ── Dropdown pieces ────────────────────────────────────────────────────────
   const Title = ({ children }: { children: React.ReactNode }) => (
@@ -429,20 +433,10 @@ const SearchBar = ({
   const quickFilters = (
     <div className="flex flex-wrap items-center justify-between gap-y-2.5 px-2 py-2">
       <div className="flex items-center gap-1">
-        <button
-          onClick={() => setStarsGte((v) => !v)}
-          className={iconBtn(starsGte)}
-          title={starsGte ? "Stars and above (click for exactly)" : "Exactly (click for and above)"}
-          aria-pressed={starsGte}
-        >
-          <GreaterThanOrEqualIcon size={16} />
-        </button>
+        {/* Exact ratings, ticked like the filter bar's stars (several = any of them). */}
         <div className="flex items-center">
           {([0, 1, 2, 3, 4, 5] as const).map((n) => {
-            const term: Term =
-              n === 0
-                ? { kind: "stars", cmp: "eq", value: 0 }
-                : { kind: "stars", cmp: starsGte ? "gte" : "eq", value: n };
+            const term: Term = { kind: "stars", cmp: "eq", value: n };
             return (
               <button
                 key={n}
@@ -579,11 +573,13 @@ const SearchBar = ({
     </>
   );
 
+  // "start": the view bar's search, left after the view toggles, always full width.
+  const fixed = align === "start";
   return (
     <div
       ref={slotRef}
-      style={{ width: FIELD_WIDTH.active }}
-      className="relative flex min-w-0 max-w-full items-center justify-center"
+      style={{ width: fixed ? FIELD_WIDTH.start : FIELD_WIDTH.active }}
+      className={`relative flex min-w-0 max-w-full items-center ${align === "end" ? "justify-end" : fixed ? "justify-start" : "justify-center"}`}
     >
       <div
         ref={boxRef}
@@ -594,7 +590,7 @@ const SearchBar = ({
             inputRef.current?.focus();
           }
         }}
-        style={{ width: active ? "100%" : FIELD_WIDTH.idle }}
+        style={{ width: active || fixed ? "100%" : `min(${FIELD_WIDTH.idle}px, 100%)` }}
         className={`flex h-7 min-w-0 max-w-full cursor-text items-center gap-1 rounded-[var(--ui-rounded-md)] border-[0.5px] bg-[var(--ui-surface-2)] px-2 transition-[width,border-color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-[border-color] ${
           focused
             ? "border-[var(--ui-edge-4)]"
@@ -680,6 +676,29 @@ const SearchBar = ({
 
         {statusNode && <div className="shrink-0 pl-1">{statusNode}</div>}
 
+        {/* PARKED: Save segment (saving search/filters) is off for now. Restore by
+            uncommenting this button and passing onSaveSegment.
+        (Save segment sat in the field's trailing edge, so it never moved the field.)
+        {chips.length > 0 && (
+          <IconTooltip label="Save segment" side="bottom">
+            <button
+              ref={saveBtnRef}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={openSave}
+              disabled={!resultCount}
+              aria-label="Save segment"
+              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--ui-rounded-sm)] transition-colors duration-150 disabled:pointer-events-none disabled:opacity-40 ${ui.focusRing} ${
+                saveOpen
+                  ? "bg-[var(--ui-surface-clear--default--active)] text-[var(--ui-type-0)]"
+                  : "text-[var(--ui-type-2)] hover:bg-[var(--ui-surface-clear--default--hover)] hover:text-[var(--ui-type-0)]"
+              }`}
+            >
+              <BookmarkSimpleIcon size={14} weight={saveOpen ? "fill" : "regular"} />
+            </button>
+          </IconTooltip>
+        )}
+
+        */}
         {(chips.length > 0 || text || category) && (
           <button
             onMouseDown={(e) => e.stopPropagation()}
@@ -691,23 +710,6 @@ const SearchBar = ({
           </button>
         )}
       </div>
-
-      {/* Beside the slot, out of the layout: appearing never re-centres the field. */}
-      {chips.length > 0 && (
-        <div className="absolute left-full top-1/2 ml-1 -translate-y-1/2">
-          <IconTooltip label="Save segment" side="bottom">
-            <button
-              ref={saveBtnRef}
-              onClick={openSave}
-              disabled={!resultCount}
-              aria-label="Save segment"
-              className={`${ui.action(saveOpen)} w-7 justify-center px-0`}
-            >
-              <BookmarkSimpleIcon size={16} weight={saveOpen ? "fill" : "regular"} />
-            </button>
-          </IconTooltip>
-        </div>
-      )}
 
       {menuOpen &&
         createPortal(
