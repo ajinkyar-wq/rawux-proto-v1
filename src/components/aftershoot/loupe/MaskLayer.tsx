@@ -7,6 +7,8 @@ import { RemovalActionBar, RemovalEditBar, RemovalPins, RemovedFills } from "./R
 import { scanPreviewOf } from "./removal-tools";
 import { useRetouchVersion } from "./retouch-version";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
+import { createPortal } from "react-dom";
+import { usePhotoChrome } from "./photo-chrome";
 import { BrushToolbar, BrushToolbarDocked, type ToolbarBrush } from "./BrushToolbar";
 import { useMaskHistory } from "./mask-history";
 import { BoundingBox, PaintBrush, ScribbleLoop } from "@phosphor-icons/react";
@@ -741,6 +743,21 @@ export function MaskLayer({
             />
           )}
 
+          {/* Drawn unclipped over the photo: a gradient's lines and handles stay
+              visible (and draggable) past the photo's edge, as in Lightroom. */}
+          <PhotoChrome k={k}>
+          {/* Gradient tool armed: the press can start off the photo too (the
+              drag already runs anywhere), so this surface reaches past its
+              edge to the whole canvas. */}
+          {(ui.tool?.kind === "linear" || ui.tool?.kind === "radial") && !space && (
+            <div
+              data-loupe-ui="brush"
+              className="pointer-events-auto absolute"
+              style={{ inset: -10000, cursor: "crosshair" }}
+              onPointerDown={onSurfaceDown}
+              onContextMenu={(e) => e.preventDefault()}
+            />
+          )}
           {/* Gradient handles for the selected component */}
           {sel.mask && sel.comp && !ui.tool && (sel.comp.shape.t === "linear" || sel.comp.shape.t === "radial") && (
             sel.comp.shape.t === "linear" ? (
@@ -766,6 +783,7 @@ export function MaskLayer({
               />
             )
           )}
+          </PhotoChrome>
 
           {/* Object Removal: a dot on each removed area (hover: name · click to
               edit), and the selected one's Add / Subtract / ✓ / delete bar. */}
@@ -782,6 +800,7 @@ export function MaskLayer({
             />
           )}
 
+          <PhotoChrome k={k}>
           {/* Pins — hidden while dragging (a gradient's handles, a stroke, …)
               so they don't sit on top of what you're working on. */}
           {ui.pins &&
@@ -818,7 +837,7 @@ export function MaskLayer({
                     data-mask-indicator
                     onPointerDown={stopDown}
                     onClick={() => maskActions.select(m.id, m.components[0]?.id ?? null, "mask")}
-                    className="absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
+                    className="pointer-events-auto absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
                     style={{ left: `${pin[0] * 100}%`, top: `${pin[1] * 100}%`, background: "#3b82f6", zIndex: 3, opacity: m.hidden ? 0.5 : 1, ...unscale() }}
                   />,
                 ];
@@ -844,7 +863,7 @@ export function MaskLayer({
                   data-mask-indicator
                   onPointerDown={stopDown}
                   onClick={() => maskActions.select(m.id, m.components[0]?.id ?? null, "mask")}
-                  className="absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
+                  className="pointer-events-auto absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"
                   style={{
                     left: `${pin[0] * 100}%`,
                     top: `${pin[1] * 100}%`,
@@ -856,6 +875,7 @@ export function MaskLayer({
                 />
               );
             })}
+          </PhotoChrome>
 
           {/* Brush cursor */}
           {brushOn && (
@@ -1020,6 +1040,22 @@ function OverlayCanvas({
 function objectVariant(): "box" | "brush" {
   const u = getUi();
   return u.tool?.variant ?? (u.scope === "mask" ? u.objectMode : "box");
+}
+
+/**
+ * Renders its children in LoupeImage's unclipped layer over the photo (same
+ * box, crop, straightening and orientation), so controls can run past the
+ * photo's edge. Falls back to rendering in place when there is no such layer.
+ */
+function PhotoChrome({ k, children }: { k: number; children: React.ReactNode }) {
+  const el = usePhotoChrome();
+  if (!el) return <>{children}</>;
+  return createPortal(
+    <div className="pointer-events-none absolute inset-0" style={{ "--k": k } as CSSProperties}>
+      {children}
+    </div>,
+    el,
+  );
 }
 
 /** The Rotate 90° / Flip the photo is drawn with (set by LoupeImage). */

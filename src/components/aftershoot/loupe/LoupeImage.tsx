@@ -4,6 +4,7 @@ import { photoUrl } from "../cull-data";
 import { FaceBoxOverlay } from "../FaceBoxOverlay";
 import { fromOriented, orientInnerStyle, toOriented, type CropRect } from "./crop-config";
 import { MAX_ZOOM } from "../zoom-prefs";
+import { PhotoChromeContext } from "./photo-chrome";
 
 // Loupe canvas. `zoom` (0-100) scales the image from fit (1x) up to 3x.
 //
@@ -89,6 +90,8 @@ export function LoupeImage({
 }) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
+  // Unclipped layer over the photo (see photo-chrome).
+  const [chrome, setChrome] = useState<HTMLDivElement | null>(null);
   // Photo aspect (width / height); 3:2 until the image reports its own.
   const [aspect, setAspect] = useState(1.5);
   const [naturalW, setNaturalW] = useState(1600);
@@ -469,6 +472,22 @@ export function LoupeImage({
     if (fitPercent > 0) onMetrics?.({ fitPercent, fillPercent });
   }, [fitPercent, fitW, fitH, box.w, box.h, onMetrics]);
 
+  // The photo's box inside the frame (crop offset + straightening) and its
+  // Rotate 90° / Flip — shared by the clipped photo and the unclipped chrome.
+  const photoBoxStyle: React.CSSProperties = {
+    ...(crop
+      ? {
+          width: `${(100 / crop.w) * 100}%`,
+          height: `${(100 / crop.h) * 100}%`,
+          left: `${(-crop.x / crop.w) * 100}%`,
+          top: `${(-crop.y / crop.h) * 100}%`,
+        }
+      : { inset: 0 }),
+    ...(rotation ? { transform: `rotate(${rotation}deg)`, transition: "transform 80ms linear" } : null),
+  };
+  const orientStyle = orientInnerStyle(orient, aspect);
+  const orientAttr = orient ? `${orient.q},${orient.fh ? 1 : 0},${orient.fv ? 1 : 0}` : undefined;
+
   return (
     <div
       ref={canvasRef}
@@ -522,7 +541,7 @@ export function LoupeImage({
               }
             : undefined
         }
-        className={`relative shrink-0 ${cropBox ? "" : "overflow-hidden"} ${
+        className={`relative shrink-0 ${
           modHeld
             ? "[cursor:inherit]"
             : scale > 1.01
@@ -540,55 +559,49 @@ export function LoupeImage({
           transition: dragging ? "none" : "transform 160ms ease-out",
         }}
       >
-        {/* The whole photo, placed so the frame shows the crop, rotated about
-            the photo's own centre at its normal size (never zoomed). The crop
-            is already constrained to the rotated photo, so no empty corners
-            show through the frame. */}
-        <div
-          className="absolute"
-          style={{
-            ...(crop
-              ? {
-                  width: `${(100 / crop.w) * 100}%`,
-                  height: `${(100 / crop.h) * 100}%`,
-                  left: `${(-crop.x / crop.w) * 100}%`,
-                  top: `${(-crop.y / crop.h) * 100}%`,
-                }
-              : { inset: 0 }),
-            ...(rotation
-              ? { transform: `rotate(${rotation}deg)`, transition: "transform 80ms linear" }
-              : null),
-          }}
-        >
-          {/* The photo as shot, turned / flipped to fill the oriented box.
-              data-orient lets layers inside map the pointer back. */}
-          <div
-            className="absolute inset-0"
-            style={orientInnerStyle(orient, aspect)}
-            data-orient={orient ? `${orient.q},${orient.fh ? 1 : 0},${orient.fv ? 1 : 0}` : undefined}
-          >
-          <img
-            src={photoUrl(image, 1600)}
-            alt=""
-            draggable={false}
-            onDragStart={(e) => e.preventDefault()}
-            onLoad={(e) => {
-              const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
-              if (w && h) {
-                setAspect(w / h);
-                setNaturalW(w);
-              }
-            }}
-            className="absolute inset-0 h-full w-full max-w-none object-cover"
-            style={{ filter: look?.filter }}
-          />
-          <EditWashes look={look} />
-          {photoGL}
-          <FaceBoxOverlay image={image} onPick={onPickFace} scale={scale * (crop ? 1 : 1)} />
-          {photoLayer}
+        {/* Clips the photo (and what's drawn on it) to the frame — except with
+            the Crop tool open, where the rotated photo shows round the box. */}
+        <div className={`absolute inset-0 ${cropBox ? "" : "overflow-hidden"}`}>
+          {/* The whole photo, placed so the frame shows the crop, rotated about
+              the photo's own centre at its normal size (never zoomed). The crop
+              is already constrained to the rotated photo, so no empty corners
+              show through the frame. */}
+          <div className="absolute" style={photoBoxStyle}>
+            {/* The photo as shot, turned / flipped to fill the oriented box.
+                data-orient lets layers inside map the pointer back. */}
+            <div className="absolute inset-0" style={orientStyle} data-orient={orientAttr}>
+              <img
+                src={photoUrl(image, 1600)}
+                alt=""
+                draggable={false}
+                onDragStart={(e) => e.preventDefault()}
+                onLoad={(e) => {
+                  const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+                  if (w && h) {
+                    setAspect(w / h);
+                    setNaturalW(w);
+                  }
+                }}
+                className="absolute inset-0 h-full w-full max-w-none object-cover"
+                style={{ filter: look?.filter }}
+              />
+              <EditWashes look={look} />
+              {photoGL}
+              <FaceBoxOverlay image={image} onPick={onPickFace} scale={scale * (crop ? 1 : 1)} />
+              <PhotoChromeContext.Provider value={chrome}>{photoLayer}</PhotoChromeContext.Provider>
+            </div>
+          </div>
+          {overlay}
+        </div>
+        {/* The same photo box again, unclipped: controls that may run past the
+            photo's edge (a gradient's lines and handles) are portalled here. */}
+        <div className="pointer-events-none absolute inset-0" style={{ zIndex: 5 }}>
+          <div className="absolute" style={photoBoxStyle}>
+            <div className="absolute inset-0" style={orientStyle} data-orient={orientAttr}>
+              <div ref={setChrome} className="absolute inset-0" />
+            </div>
           </div>
         </div>
-        {overlay}
       </div>
       {badge}
       {marquee && (
