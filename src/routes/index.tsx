@@ -1205,6 +1205,7 @@ function Workspace({
       filtersInline={combinedRail}
       // onListClick={openList} // parked with the list (segments) view switcher
       search={combinedRail ? undefined : searchBar}
+      searchApplied={shownChips.length > 0}
     />
   );
 

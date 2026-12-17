@@ -1,8 +1,10 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { Home, ImagePlus, MessageCircle, Pencil, Settings, Share } from "lucide-react";
 import {
   ArrowsDownUpIcon,
   ColumnsIcon,
   FunnelIcon,
+  MagnifyingGlassIcon,
   // ListIcon, // parked with the list (segments) view switcher
   MonitorIcon,
   SquaresFourIcon,
@@ -129,6 +131,12 @@ export function AppBar({
 
 export type GridLayout = "tiles" | "grouped";
 
+// View bar spacing (px-3, gap-2) and the search's min width, for working out
+// whether the search fits beside the filters.
+const BAR_PAD_X = 12;
+const GAP_2 = 8;
+const SEARCH_MIN = 200;
+
 const viewBtn = (active: boolean) =>
   `flex size-7 items-center justify-center rounded-[var(--ui-rounded-sm)] border-[0.5px] transition-colors duration-150 ${
     active
@@ -150,8 +158,11 @@ export function ViewBar({
   filtersOpen = false,
   onToggleFilters,
   filtersInline = false,
+  searchApplied = false,
   onListClick,
 }: {
+  /** The search has chips: lights a dot on its button while it's folded. */
+  searchApplied?: boolean;
   /** The list (segments) icon: the parent decides (it may ask for segments setup first). */
   onListClick?: () => void;
   tab: AppTab;
@@ -181,9 +192,64 @@ export function ViewBar({
     if (viewMode !== "grid") onChangeViewMode("grid");
   };
   const filtersShown = filtersInline || filtersOpen;
+  const showCullFilters = !(tab === "cull" && viewMode === "grid");
+
+  // Narrow windows: when the filters are open and they don't fit beside the
+  // search at its min width, the search folds into an icon button. Clicking it
+  // opens the search in place (the filters step aside while it's in use); it
+  // folds back once focus leaves it. A hidden copy of the filters gives their
+  // natural width.
+  const barRef = useRef<HTMLDivElement>(null);
+  const leftRef = useRef<HTMLDivElement>(null);
+  const buttonsRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
+  const [tight, setTight] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const hasSearch = Boolean(search);
+  const hasSeparator = hasSearch && tab !== "tether";
+  const canFold = hasSearch && filtersShown;
+
+  useLayoutEffect(() => {
+    if (!canFold) return;
+    const check = () => {
+      const bar = barRef.current;
+      const measure = measureRef.current;
+      if (!bar || !measure) return;
+      const needed =
+        BAR_PAD_X * 2 +
+        (leftRef.current?.offsetWidth ?? 0) +
+        (hasSeparator ? GAP_2 + 1 : 0) +
+        GAP_2 +
+        SEARCH_MIN +
+        GAP_2 +
+        measure.offsetWidth +
+        GAP_2 +
+        (buttonsRef.current?.offsetWidth ?? 0);
+      setTight(needed > bar.clientWidth);
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    for (const el of [barRef.current, measureRef.current, leftRef.current]) if (el) ro.observe(el);
+    return () => ro.disconnect();
+  }, [canFold, hasSeparator]);
+
+  const folded = canFold && tight;
+  // Room again (or filters closed): the search is back for good.
+  if (!folded && searchOpen) setSearchOpen(false);
+  const searchShown = hasSearch && (!folded || searchOpen);
+
+  // Opened from its button: focus the field.
+  useLayoutEffect(() => {
+    if (searchOpen) searchRef.current?.querySelector("input")?.focus();
+  }, [searchOpen]);
+
   return (
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-white/5 bg-[#1a1a1a] px-3">
-      <div className="flex min-w-0 shrink-0 items-center gap-1">
+    <div
+      ref={barRef}
+      className="relative flex h-10 shrink-0 items-center gap-2 border-b border-white/5 bg-[#1a1a1a] px-3"
+    >
+      <div ref={leftRef} className="flex min-w-0 shrink-0 items-center gap-1">
         {/* Tether is Loupe-only: no Grid / List / Loupe toggles. */}
         {tab !== "tether" && (
           <>
@@ -229,25 +295,57 @@ export function ViewBar({
       </div>
 
       {/* Search, left, right after the view toggles. */}
-      {search && (
+      {hasSearch && (
         <>
-          {tab !== "tether" && <span className="h-4 w-px shrink-0 bg-white/10" aria-hidden />}
-          <div className="flex min-w-[200px] shrink basis-[520px] justify-start">{search}</div>
+          {hasSeparator && <span className="h-4 w-px shrink-0 bg-white/10" aria-hidden />}
+          {searchShown ? (
+            <div
+              ref={searchRef}
+              // Opened from its button: folds back once focus leaves it (the
+              // search's dropdown keeps the field focused while it's used).
+              onBlur={
+                folded
+                  ? (e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+                        setSearchOpen(false);
+                    }
+                  : undefined
+              }
+              className={`flex shrink basis-[420px] justify-start ${folded ? "flex-1" : ""}`}
+              style={{ minWidth: SEARCH_MIN }}
+            >
+              {search}
+            </div>
+          ) : (
+            <IconTooltip label="Search" side="bottom">
+              <button
+                className={`relative shrink-0 ${viewBtn(false)}`}
+                onClick={() => setSearchOpen(true)}
+                aria-label="Search"
+              >
+                <MagnifyingGlassIcon size={16} />
+                {searchApplied && (
+                  <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-[var(--ui-type-accent)]" />
+                )}
+              </button>
+            </IconTooltip>
+          )}
         </>
       )}
 
       {/* Filters (while the funnel is on, or always with the flag), then the
           funnel and sort on the far right. */}
       <div className="ml-auto flex min-w-0 items-center gap-2">
-        {filtersShown && (
+        {/* While the folded search is open, it has the room instead. */}
+        {filtersShown && !(folded && searchOpen) && (
           <FilterControls
             scope={scope}
             cullComplete={cullComplete}
             // Culling grid: Cull Filters live in the side panel already.
-            showCullFilters={!(tab === "cull" && viewMode === "grid")}
+            showCullFilters={showCullFilters}
           />
         )}
-        <div className="flex shrink-0 items-center gap-1">
+        <div ref={buttonsRef} className="flex shrink-0 items-center gap-1">
           {!filtersInline && (
             <IconTooltip label={filtersOpen ? "Hide filters" : "Filters"} side="bottom">
               <button
@@ -269,6 +367,22 @@ export function ViewBar({
           </IconTooltip>
         </div>
       </div>
+
+      {/* The filters' natural width, measured even while they step aside. */}
+      {canFold && (
+        <div
+          ref={measureRef}
+          aria-hidden
+          inert
+          className="pointer-events-none invisible absolute left-0 top-0 flex w-max items-center"
+        >
+          <FilterControls
+            scope={scope}
+            cullComplete={cullComplete}
+            showCullFilters={showCullFilters}
+          />
+        </div>
+      )}
     </div>
   );
 }

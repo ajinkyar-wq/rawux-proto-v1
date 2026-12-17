@@ -111,7 +111,7 @@ const GROUPS: CatalogGroup[] = ["camera", "metadata", "file"];
 
 const chipLabel = (c: ShownChip) => c.label ?? termLabel(c.term);
 
-const FIELD_WIDTH = { idle: 320, active: 440, start: 520 };
+const FIELD_WIDTH = { idle: 320, active: 440, start: 420 };
 
 const SearchBar = ({
   chips,
