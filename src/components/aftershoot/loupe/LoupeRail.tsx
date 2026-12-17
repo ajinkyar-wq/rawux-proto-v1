@@ -5,6 +5,7 @@ import {
   loupeBottomRail,
   RAIL_ICON_ANIM_MS,
   SprayCanIcon,
+  COMBINED_LOUPE_RAIL,
   LOUPE_TAB_RAIL,
   type LoupeRailKey,
   type RailItem,
@@ -30,8 +31,11 @@ export function LoupeRail({
   activeRail,
   onSelect,
   spray,
+  combined = false,
 }: {
   tab: AppTab;
+  /** One rail with every tab's tools ("Search on top bar" flag). */
+  combined?: boolean;
   // null = panel collapsed, so no icon is shown active.
   activeRail: LoupeRailKey | null;
   onSelect: (key: LoupeRailKey) => void;
@@ -53,7 +57,11 @@ export function LoupeRail({
   // ingress before culling runs and the Key Faces toggle afterwards.
   return (
     <RailTooltipProvider>
-      <RailGroup items={LOUPE_TAB_RAIL[tab]} activeRail={activeRail} onSelect={onSelect} />
+      <RailGroup
+        items={combined ? COMBINED_LOUPE_RAIL : LOUPE_TAB_RAIL[tab]}
+        activeRail={activeRail}
+        onSelect={onSelect}
+      />
       <RailGroup
         items={bottom}
         activeRail={bottomActive}

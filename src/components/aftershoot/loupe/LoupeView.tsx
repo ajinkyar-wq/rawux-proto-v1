@@ -46,7 +46,7 @@ import { PhotoContextMenu } from "../PhotoContextMenu";
 import { useCullStore } from "@/features/import/store/useCullStore";
 import { LoupeRail } from "./LoupeRail";
 import { LoupeRailPanel, type LoupeAIState } from "./LoupeRailPanel";
-import { loupeRailInTab, type LoupeRailKey } from "./loupe-rail-config";
+import { loupeRailInTab, tabOfLoupeRail, type LoupeRailKey } from "./loupe-rail-config";
 import { useShortcuts } from "../shortcuts/shortcutRegistry";
 import { getZoomPrefs, persistZoomKey, type ZoomMode } from "../zoom-prefs";
 import type { Ratings } from "../use-ratings";
@@ -87,7 +87,13 @@ export function LoupeView({
   onOpenShortcuts,
   onOpenSurvey,
   onExit,
+  combinedRail = false,
+  onSwitchTab,
 }: {
+  /** One rail for Cull and Edit ("Search on top bar" flag). */
+  combinedRail?: boolean;
+  /** Combined rail: a tool from the other tab was picked. */
+  onSwitchTab?: (tab: AppTab, key: LoupeRailKey) => void;
   // Filter row (ViewBar) — sits above the image area only.
   viewBar?: React.ReactNode;
   // CULL / ENHANCE app tab — decides which tools the loupe rail offers.
@@ -479,6 +485,11 @@ export function LoupeView({
       onOpenShortcuts?.(activeRail);
       return;
     }
+    const keyTab = combinedRail ? tabOfLoupeRail(key) : null;
+    if (keyTab && keyTab !== tab) {
+      onSwitchTab?.(keyTab, key);
+      return;
+    }
     if (key === activeRail) {
       // Re-clicking the active icon toggles the panel open/closed.
       setPanelOpen((v) => !v);
@@ -808,7 +819,12 @@ export function LoupeView({
         </div>
       )}
 
-      <LoupeRail tab={tab} activeRail={panelOpen ? activeRail : null} onSelect={handleRailSelect} />
+      <LoupeRail
+        tab={tab}
+        combined={combinedRail}
+        activeRail={panelOpen ? activeRail : null}
+        onSelect={handleRailSelect}
+      />
     </div>
   );
 }

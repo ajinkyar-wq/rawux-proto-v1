@@ -5,6 +5,7 @@ import { RAIL_ICON_ANIM_MS } from "./loupe/loupe-rail-config";
 import {
   BOTTOM_RAIL,
   TAB_RAIL,
+  combinedRail,
   type AppTab,
   type Layout,
   type RailItem,
@@ -18,8 +19,11 @@ export function Rail({
   tab,
   activeRail,
   onSelect,
+  combined = false,
 }: {
   layout: Layout;
+  /** One rail for Cull and Edit ("Search on top bar" flag). */
+  combined?: boolean;
   tab: AppTab;
   // null = panel collapsed, so no panel icon shows as active.
   activeRail: RailKey | null;
@@ -36,7 +40,11 @@ export function Rail({
   const isActive = (key: RailKey) => (key === "spray" ? sprayOn : activeRail === key);
   return (
     <RailTooltipProvider>
-      <RailGroup items={TAB_RAIL[layout][tab]} isActive={isActive} onSelect={select} />
+      <RailGroup
+        items={combined ? combinedRail(layout) : TAB_RAIL[layout][tab]}
+        isActive={isActive}
+        onSelect={select}
+      />
       <RailGroup items={BOTTOM_RAIL} isActive={isActive} onSelect={select} />
     </RailTooltipProvider>
   );

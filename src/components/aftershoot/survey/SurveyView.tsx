@@ -27,7 +27,8 @@ import {
 import { GradientSlider } from "../loupe/slider-primitives";
 import { LoupeRail } from "../loupe/LoupeRail";
 import { LoupeRailPanel, type LoupeAIState } from "../loupe/LoupeRailPanel";
-import type { LoupeRailKey } from "../loupe/loupe-rail-config";
+import { tabOfLoupeRail, type LoupeRailKey } from "../loupe/loupe-rail-config";
+import type { AppTab } from "../rail-config";
 import { useCullStore } from "@/features/import/store/useCullStore";
 import { FaceBoxOverlay } from "../FaceBoxOverlay";
 import { FACE_SIZE_MIN, FACE_SIZE_MAX, type FaceControls } from "../panels/KeyFacesGrid";
@@ -98,7 +99,13 @@ export function SurveyView({
   ratings,
   ai,
   onOpenShortcuts,
+  combinedRail = false,
+  onSwitchTab,
 }: {
+  /** One rail for Cull and Edit ("Search on top bar" flag). */
+  combinedRail?: boolean;
+  /** Combined rail: an Edit tool was picked (Survey is Cull-only). */
+  onSwitchTab?: (tab: AppTab, key: LoupeRailKey) => void;
   // Filter row (ViewBar) — sits above the image area only.
   viewBar?: React.ReactNode;
   // Album image + which photo of its duplicate set is active. The comparison
@@ -125,6 +132,8 @@ export function SurveyView({
   const selectRail = (key: LoupeRailKey) => {
     if (key === "oneClick") return openOneClick();
     if (key === "keyboard") return onOpenShortcuts?.(rail);
+    const keyTab = combinedRail ? tabOfLoupeRail(key) : null;
+    if (keyTab && keyTab !== "cull") return onSwitchTab?.(keyTab, key);
     if (key === rail) setPanelOpen((v) => !v);
     else {
       setRail(key);
@@ -517,6 +526,7 @@ export function SurveyView({
       )}
       <LoupeRail
         tab="cull"
+        combined={combinedRail}
         activeRail={panelOpen ? rail : null}
         onSelect={selectRail}
         spray={{ on: sprayOn, onToggle: () => setSprayOn((v) => !v) }}

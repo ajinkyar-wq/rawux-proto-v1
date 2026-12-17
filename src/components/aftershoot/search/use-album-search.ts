@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from "react";
 import {
   matchSemantic,
-  matchesQuery,
+  matchTerm,
   type Chip,
   type ParseContext,
   type PhotoFacts,
@@ -21,6 +21,7 @@ import {
   MORE_CAMERA,
   hasPerson,
   photoProperties,
+  type ChipMatch,
   type FilterContext,
   type FilterScope,
 } from "../photo-filters";
@@ -37,6 +38,7 @@ import {
   useAlbumSets,
   useSegmentPicks,
   useTabSearch,
+  type AlbumSets,
   type QuickSet,
   type SetScope,
 } from "./search-store";
@@ -87,12 +89,12 @@ export type AlbumSearch = {
   scope: SetScope;
   parseContext: ParseContext;
   suggestions: string[];
-  /** The search + scope as a photo predicate; undefined when nothing is active. */
-  predicate: ((id: number) => boolean) | undefined;
-  /** Album images the query matches (null when there are no chips). */
-  resultCount: number | null;
-  /** Album images it matches, for Save set. */
-  resultImages: () => number[];
+  /** How the chips combine (AND / OR). The filter bar's chips follow it too. */
+  match: ChipMatch;
+  /** The set the grid is scoped to, as a photo predicate; undefined for All. */
+  scopePredicate: ((id: number) => boolean) | undefined;
+  /** The search chips, combined by `match`; undefined with no chips. */
+  chipsPredicate: ((id: number) => boolean) | undefined;
   /** Semantic chip texts still waiting on an embedding or the album index. */
   pending: Set<string>;
   /** Semantic chip texts with no confident hits (showing closest instead). */
@@ -110,6 +112,10 @@ export type AlbumSearch = {
   catalog: SearchCatalog;
   /** The user's segment preference (wedding section ids). */
   segmentPicks: string[];
+  /** The segments setup was confirmed for this album. */
+  segmentsSetUp: boolean;
+  /** What's been run on each segment with its own settings. */
+  applied: AlbumSets["applied"];
 };
 
 export function useAlbumSearch({
@@ -127,7 +133,7 @@ export function useAlbumSearch({
   /** AI sections are wedding-only for the POC. */
   sectionsEnabled: boolean;
 }): AlbumSearch {
-  const { chips, scope: setScope } = useTabSearch(album, scope);
+  const { chips, scope: setScope, match } = useTabSearch(album, scope);
   const sets = useAlbumSets(album);
   // The user's segment preference: AI sorts photos into these only.
   const picks = useSegmentPicks(DEFAULT_WEDDING_SECTIONS);
@@ -193,9 +199,12 @@ export function useAlbumSearch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sectionsEnabled, index.version, picked]);
   // A correction into a segment the user has since unpicked falls back to the AI's pick.
+  // A deleted section's photos (AI-placed or moved there) are Unassigned.
+  const removed = new Set(sets.removedSections);
   const sectionOfSample = (n: number) => {
     const override = sets.sectionOverrides[n];
-    return override && picked.has(override) ? override : aiSections?.[n];
+    const id = override && picked.has(override) ? override : aiSections?.[n];
+    return id && !removed.has(id) ? id : undefined;
   };
 
   // ── Per-photo facts the query matches against ──────────────────────────────
@@ -241,17 +250,14 @@ export function useAlbumSearch({
     return sectionOfSample(photoSample(id)) === setScope.id;
   };
 
-  const active = chips.length > 0 || setScope.type !== "all";
-  const predicate = active
-    ? (id: number) => inScope(id) && matchesQuery(chips, facts(id), semantic)
+  const scopePredicate = setScope.type !== "all" ? inScope : undefined;
+  const chipsPredicate = chips.length
+    ? (id: number) => {
+        const p = facts(id);
+        const hit = (c: Chip) => matchTerm(c.term, p, semantic);
+        return match === "any" ? chips.some(hit) : chips.every(hit);
+      }
     : undefined;
-  const resultImages = () => {
-    if (!predicate) return [];
-    const out: number[] = [];
-    for (let image = 0; image < total; image++) if (predicate(image)) out.push(image);
-    return out;
-  };
-  const resultCount = chips.length && predicate ? resultImages().length : null;
 
   // ── Bars ───────────────────────────────────────────────────────────────────
   const parseContext: ParseContext = useMemo(() => {
@@ -296,7 +302,9 @@ export function useAlbumSearch({
             const s = sectionOfSample(photoSample(image));
             if (s) counts.set(s, (counts.get(s) ?? 0) + 1);
           }
-          return pickedSections.map(({ id, name }) => ({ id, name, count: counts.get(id) ?? 0 }));
+          return pickedSections
+            .filter(({ id }) => !removed.has(id))
+            .map(({ id, name }) => ({ id, name, count: counts.get(id) ?? 0 }));
         })();
 
   const catalog = useMemo(
@@ -317,15 +325,17 @@ export function useAlbumSearch({
     scope: setScope,
     parseContext,
     suggestions,
-    predicate,
-    resultCount,
-    resultImages,
+    match,
+    scopePredicate,
+    chipsPredicate,
     pending,
     weak,
     sections,
     sectionsEnabled,
     quickSets,
     rawQuickSets: sets.quickSets,
+    segmentsSetUp: sets.segmentsSetUp,
+    applied: sets.applied,
     sectionOfSample,
     catalog,
     segmentPicks: picks,

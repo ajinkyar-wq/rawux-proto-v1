@@ -89,6 +89,8 @@ export type GridGroup = {
   title: React.ReactNode;
   /** Album image index → in this group. */
   has: (image: number) => boolean;
+  /** After the title: what's been run on it with its own settings. */
+  tags?: React.ReactNode;
   /** Right of the count: the group's ⋯ menu. */
   actions?: React.ReactNode;
   /** Replaces the count while the group is still being worked out. */
@@ -314,6 +316,7 @@ export function CanvasGrid({
                     <span className="min-w-0 truncate text-[13px] leading-4 text-[var(--ui-type-1)]">
                       {g.title}
                     </span>
+                    {g.tags}
                   </button>
                   <span className="shrink-0 text-[12px] tabular-nums leading-4 text-[var(--ui-type-3)]">
                     {g.status ?? `${ids.length} Photo${ids.length === 1 ? "" : "s"}`}

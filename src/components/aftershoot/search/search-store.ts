@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from "react";
 import type { Chip } from "@/lib/semanticSearch/query";
-import type { FilterScope } from "../photo-filters";
+import type { ChipMatch, FilterScope } from "../photo-filters";
 
 // Search state, kept outside React like the filter bar's (./photo-filters).
 //
 //   Per album + tab (Cull / Edit & Retouch, like the other filters):
-//     the search chips and which set the grid is scoped to.
+//     the search chips, how they combine (AND / OR), and which set the grid
+//     is scoped to.
 //   Per album: the quick sets saved there and the user's corrections to the
 //     AI sections. Kept for this browser session (sessionStorage).
 
@@ -24,15 +25,33 @@ export type QuickSet = {
   createdAt: number;
 };
 
-type TabSearch = { chips: Chip[]; scope: SetScope };
-type AlbumSets = {
+type TabSearch = { chips: Chip[]; scope: SetScope; match: ChipMatch };
+export type AlbumSets = {
   quickSets: QuickSet[];
   /** Sample photo index → section id, overriding the AI's pick. */
   sectionOverrides: Record<number, string>;
+  /** The segments setup was confirmed for this album (asked once, on first list view). */
+  segmentsSetUp: boolean;
+  /** AI sections deleted from this album; their photos become Unassigned. */
+  removedSections: string[];
+  /**
+   * What's been run on a segment with its own settings, by segment key
+   * (`sec-<id>` for an AI section, the quick set id otherwise): action →
+   * label shown on its card ("Automated cull", "AI profile: Moody"…).
+   */
+  applied: Record<string, Partial<Record<SegmentRunKind, string>>>;
 };
 
-const EMPTY_TAB: TabSearch = { chips: [], scope: { type: "all" } };
-const EMPTY_SETS: AlbumSets = { quickSets: [], sectionOverrides: {} };
+export type SegmentRunKind = "cull" | "edit" | "retouch" | "export";
+
+const EMPTY_TAB: TabSearch = { chips: [], scope: { type: "all" }, match: "all" };
+const EMPTY_SETS: AlbumSets = {
+  quickSets: [],
+  sectionOverrides: {},
+  segmentsSetUp: false,
+  removedSections: [],
+  applied: {},
+};
 
 const tabs = new Map<string, TabSearch>();
 const albums = new Map<string, AlbumSets>();
@@ -114,6 +133,37 @@ export function deleteQuickSet(album: string, id: string) {
     if (t?.scope.type === "quickset" && t.scope.id === id)
       updateTabSearch(album, scope, { scope: { type: "all" } });
   });
+}
+
+export function removeSection(album: string, sectionId: string) {
+  const cur = loadSets(album);
+  saveSets(album, { ...cur, removedSections: [...new Set([...cur.removedSections, sectionId])] });
+  // The grid can't stay scoped to a deleted section.
+  (["cull", "edit"] as FilterScope[]).forEach((scope) => {
+    const t = tabs.get(tabKey(album, scope));
+    if (t?.scope.type === "section" && t.scope.id === sectionId)
+      updateTabSearch(album, scope, { scope: { type: "all" } });
+  });
+}
+
+export function markSegmentApplied(
+  album: string,
+  key: string,
+  kind: SegmentRunKind,
+  label: string,
+) {
+  const cur = loadSets(album);
+  saveSets(album, {
+    ...cur,
+    applied: { ...cur.applied, [key]: { ...cur.applied[key], [kind]: label } },
+  });
+}
+
+/** Segments setup confirmed with `picked`: a deleted section picked again comes back. */
+export function markSegmentsSetUp(album: string, picked: string[] = []) {
+  const cur = loadSets(album);
+  const removedSections = cur.removedSections.filter((id) => !picked.includes(id));
+  saveSets(album, { ...cur, segmentsSetUp: true, removedSections });
 }
 
 export function moveToSection(album: string, samples: number[], sectionId: string) {

@@ -14,7 +14,6 @@ import {
   parseTerm,
   termCategory,
   termLabel,
-  type Chip,
   type ParseContext,
   type Term,
 } from "@/lib/semanticSearch/query";
@@ -30,6 +29,8 @@ import {
   type SearchCatalog,
 } from "./search-catalog";
 import { AI_ACCENT, Spinner, ui } from "./search-ui";
+import type { ShownChip } from "./filter-chips";
+import type { ChipMatch } from "../photo-filters";
 
 // Album search, built to the Figma "New Input Field" (397:39189), its searched
 // state (397:46880) and the search dropdown (397:42671).
@@ -52,8 +53,16 @@ export interface SearchStatus {
 }
 
 interface SearchBarProps {
-  chips: Chip[];
-  onChipsChange: (chips: Chip[]) => void;
+  /** The search chips, plus the filter bar's filters shown as chips (./filter-chips). */
+  chips: ShownChip[];
+  /** A term was picked or typed. The parent decides: filter bar or search chip. */
+  onAddTerm: (raw: string, term: Term) => void;
+  onRemoveChip: (id: string) => void;
+  /** Clear every chip (search and filter bar). */
+  onClear: () => void;
+  /** How the chips combine: all must match (AND) or any one (OR). */
+  match: ChipMatch;
+  onMatchChange: (match: ChipMatch) => void;
   parseContext: ParseContext;
   catalog: SearchCatalog;
   status: SearchStatus;
@@ -98,14 +107,17 @@ const COLOR_DOT = Object.fromEntries(COLOR_TAGS.map((c) => [c.value, c.color]));
 
 const GROUPS: CatalogGroup[] = ["camera", "metadata", "file"];
 
-let chipSeq = 0;
-const newChipId = () => `chip-${Date.now()}-${chipSeq++}`;
+const chipLabel = (c: ShownChip) => c.label ?? termLabel(c.term);
 
 const FIELD_WIDTH = { idle: 320, active: 440 };
 
 const SearchBar = ({
   chips,
-  onChipsChange,
+  onAddTerm,
+  onRemoveChip,
+  onClear,
+  match,
+  onMatchChange,
   parseContext,
   catalog,
   status,
@@ -127,6 +139,9 @@ const SearchBar = ({
   const [saveName, setSaveName] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  // The field's full (active) width, reserved in the layout so the bar around
+  // it never reflows while the field widens. The menu anchors here.
+  const slotRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const saveBtnRef = useRef<HTMLButtonElement>(null);
   const savePopRef = useRef<HTMLDivElement>(null);
@@ -212,16 +227,16 @@ const SearchBar = ({
   const menuOpen = focused && !menuHidden;
 
   useLayoutEffect(() => {
-    if (!menuOpen || !boxRef.current) return;
+    if (!menuOpen || !slotRef.current) return;
+    // Anchored to the slot (the field's final width), not the widening field:
+    // measured once, and again only if the window or bar resizes.
     const measure = () => {
-      const r = boxRef.current!.getBoundingClientRect();
+      const r = slotRef.current!.getBoundingClientRect();
       setMenuPos({ top: r.bottom + 4, left: r.left, width: r.width });
     };
     measure();
-    // The field widens on focus (a width transition): follow every frame of
-    // it, and any later change in size, so the menu always matches the field.
     const ro = new ResizeObserver(measure);
-    ro.observe(boxRef.current);
+    ro.observe(slotRef.current);
     window.addEventListener("resize", measure);
     return () => {
       ro.disconnect();
@@ -244,7 +259,7 @@ const SearchBar = ({
   const addTerm = (raw: string, term: Term) => {
     const value = raw.trim();
     if (!value) return;
-    onChipsChange([...chips, { id: newChipId(), raw: value, term, join: "and" }]);
+    onAddTerm(value, term);
     setText("");
     setCategory(null);
     setMenuHidden(true);
@@ -258,13 +273,9 @@ const SearchBar = ({
     inputRef.current?.focus();
   };
 
-  const removeChip = (id: string) => onChipsChange(chips.filter((c) => c.id !== id));
-  const toggleJoin = (id: string) =>
-    onChipsChange(
-      chips.map((c) => (c.id === id ? { ...c, join: c.join === "and" ? "or" : "and" } : c)),
-    );
+  const removeChip = (id: string) => onRemoveChip(id);
   const clearAll = () => {
-    onChipsChange([]);
+    onClear();
     setText("");
     setCategory(null);
   };
@@ -310,7 +321,7 @@ const SearchBar = ({
       const r = saveBtnRef.current.getBoundingClientRect();
       setSavePos({ top: r.bottom + 6, right: window.innerWidth - r.right });
     }
-    setSaveName(chips.map((c) => termLabel(c.term)).join(" + "));
+    setSaveName(chips.map(chipLabel).join(match === "any" ? " or " : " + "));
     setSaveOpen((o) => !o);
   };
   const submitSave = () => {
@@ -484,6 +495,44 @@ const SearchBar = ({
     </button>
   );
 
+  // AND / OR: how every chip in the field combines (the filter bar's too).
+  // A footer pinned to the menu's bottom edge in every view: a setting on the
+  // results, read after the options, not the first thing in the list.
+  const matchSwitch = (
+    <div className="sticky -bottom-1 -mx-1 -mb-1 mt-1 flex shrink-0 items-center justify-between gap-2 rounded-b-[var(--ui-rounded-lg)] border-t border-[var(--ui-edge-6)] bg-[var(--ui-surface-2)] py-2 pl-3 pr-2">
+      <span className="text-[11px] leading-4 text-[var(--ui-type-3)]">
+        {match === "all" ? "Photos match every filter" : "Photos match any filter"}
+      </span>
+      <div
+        role="tablist"
+        aria-label="How filters combine"
+        className="flex items-center rounded-[var(--ui-rounded-sm)] bg-[var(--ui-surface-1)] p-0.5"
+      >
+        {(
+          [
+            ["all", "AND", "Photos must match every filter"],
+            ["any", "OR", "Photos can match any filter"],
+          ] as const
+        ).map(([value, label, hint]) => (
+          <button
+            key={value}
+            role="tab"
+            aria-selected={match === value}
+            title={hint}
+            onClick={() => onMatchChange(value)}
+            className={`flex h-5 min-w-10 items-center justify-center rounded-[var(--ui-rounded-sm)] px-2 text-[10px] font-semibold leading-3 tracking-[0.5px] transition-colors duration-150 ${ui.focusRing} ${
+              match === value
+                ? "bg-[var(--ui-surface-3)] text-[var(--ui-type-0)]"
+                : "text-[var(--ui-type-3)] hover:text-[var(--ui-type-1)]"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   const people = catalog.people.slice(0, 8);
   const homeExtras = (
     <>
@@ -531,7 +580,11 @@ const SearchBar = ({
   );
 
   return (
-    <div className="flex min-w-0 items-center gap-1">
+    <div
+      ref={slotRef}
+      style={{ width: FIELD_WIDTH.active }}
+      className="relative flex min-w-0 max-w-full items-center justify-center"
+    >
       <div
         ref={boxRef}
         onMouseDown={(e) => {
@@ -541,8 +594,8 @@ const SearchBar = ({
             inputRef.current?.focus();
           }
         }}
-        style={{ width: active ? FIELD_WIDTH.active : FIELD_WIDTH.idle }}
-        className={`flex h-7 min-w-0 max-w-full cursor-text items-center gap-1 rounded-[var(--ui-rounded-md)] border-[0.5px] bg-[var(--ui-surface-2)] px-2 transition-[width,border-color] duration-200 ease-out ${
+        style={{ width: active ? "100%" : FIELD_WIDTH.idle }}
+        className={`flex h-7 min-w-0 max-w-full cursor-text items-center gap-1 rounded-[var(--ui-rounded-md)] border-[0.5px] bg-[var(--ui-surface-2)] px-2 transition-[width,border-color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-[border-color] ${
           focused
             ? "border-[var(--ui-edge-4)]"
             : "border-[var(--ui-edge-6)] hover:border-[var(--ui-edge-5)]"
@@ -551,35 +604,19 @@ const SearchBar = ({
         <MagnifyingGlassIcon size={16} className="shrink-0 text-[var(--ui-type-3)]" />
 
         <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-          {chips.map((c, k) => {
+          {chips.map((c) => {
             const isSem = c.term.kind === "semantic";
             const pending = isSem && pendingTexts.has((c.term as { text: string }).text);
             const weak = isSem && weakTexts.has((c.term as { text: string }).text);
+            const dots =
+              c.dots ?? (c.term.kind === "color" ? [COLOR_DOT[c.term.value]] : undefined);
             return (
               <div key={c.id} className="flex shrink-0 items-center gap-1">
-                {k > 0 && (
-                  <button
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onClick={() => toggleJoin(c.id)}
-                    title={
-                      c.join === "and"
-                        ? "Both must match (click to match either)"
-                        : "Either can match (click to require both)"
-                    }
-                    className={`h-5 rounded-[var(--ui-rounded-sm)] px-1 text-[10px] font-semibold leading-3 tracking-[0.5px] transition-colors duration-150 ${ui.focusRing} ${
-                      c.join === "or"
-                        ? "bg-[var(--ui-surface-3)] text-[var(--ui-type-1)]"
-                        : "text-[var(--ui-type-3)] hover:text-[var(--ui-type-1)]"
-                    }`}
-                  >
-                    {c.join.toUpperCase()}
-                  </button>
-                )}
                 <span
                   title={
                     weak
                       ? "No strong matches, showing the closest photos"
-                      : `${termCategory(c.term)}: ${termLabel(c.term)}`
+                      : `${c.category ?? termCategory(c.term)}: ${chipLabel(c)}`
                   }
                   className={`group/tag flex h-6 min-w-6 items-center gap-1 whitespace-nowrap rounded-[var(--ui-rounded-sm)] border-[0.5px] border-transparent px-1 text-[12px] font-medium leading-4 backdrop-blur-[2px] ${
                     weak
@@ -591,18 +628,23 @@ const SearchBar = ({
                     <Spinner size={10} />
                   ) : weak ? (
                     <WarningCircleIcon size={12} />
-                  ) : c.term.kind === "color" ? (
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ background: COLOR_DOT[c.term.value] }}
-                    />
+                  ) : dots ? (
+                    <span className="flex items-center">
+                      {dots.map((d, k) => (
+                        <span
+                          key={k}
+                          className={`h-2 w-2 rounded-full ring-1 ring-[var(--ui-surface-2)] ${k ? "-ml-0.5" : ""}`}
+                          style={{ background: d }}
+                        />
+                      ))}
+                    </span>
                   ) : null}
-                  <span className="max-w-[180px] truncate">{termLabel(c.term)}</span>
+                  <span className="max-w-[180px] truncate">{chipLabel(c)}</span>
                   <button
                     onMouseDown={(e) => e.stopPropagation()}
                     onClick={() => removeChip(c.id)}
                     className={`-mr-0.5 flex h-4 w-4 items-center justify-center rounded-[var(--ui-rounded-sm)] text-[var(--ui-type-2)] transition-colors duration-150 hover:bg-[var(--ui-surface-clear--default--hover)] hover:text-[var(--ui-type-0)] ${ui.focusRing}`}
-                    aria-label={`Remove ${termLabel(c.term)}`}
+                    aria-label={`Remove ${chipLabel(c)}`}
                   >
                     <XIcon size={10} weight="bold" />
                   </button>
@@ -650,18 +692,21 @@ const SearchBar = ({
         )}
       </div>
 
+      {/* Beside the slot, out of the layout: appearing never re-centres the field. */}
       {chips.length > 0 && (
-        <IconTooltip label="Save segment" side="bottom">
-          <button
-            ref={saveBtnRef}
-            onClick={openSave}
-            disabled={!resultCount}
-            aria-label="Save segment"
-            className={`${ui.action(saveOpen)} w-7 justify-center px-0`}
-          >
-            <BookmarkSimpleIcon size={16} weight={saveOpen ? "fill" : "regular"} />
-          </button>
-        </IconTooltip>
+        <div className="absolute left-full top-1/2 ml-1 -translate-y-1/2">
+          <IconTooltip label="Save segment" side="bottom">
+            <button
+              ref={saveBtnRef}
+              onClick={openSave}
+              disabled={!resultCount}
+              aria-label="Save segment"
+              className={`${ui.action(saveOpen)} w-7 justify-center px-0`}
+            >
+              <BookmarkSimpleIcon size={16} weight={saveOpen ? "fill" : "regular"} />
+            </button>
+          </IconTooltip>
+        </div>
       )}
 
       {menuOpen &&
@@ -670,7 +715,7 @@ const SearchBar = ({
             ref={menuRef}
             role="listbox"
             onMouseDown={(e) => e.preventDefault() /* keep input focus */}
-            className="fixed z-[110] flex max-h-[min(700px,calc(100vh-120px))] flex-col gap-0.5 overflow-y-auto rounded-[var(--ui-rounded-lg)] border border-[var(--ui-edge-5)] bg-[var(--ui-surface-2)] p-1 shadow-[var(--ui-shadow-elevated)]"
+            className="search-menu-in fixed z-[110] flex max-h-[min(700px,calc(100vh-120px))] flex-col gap-0.5 overflow-y-auto rounded-[var(--ui-rounded-lg)] border border-[var(--ui-edge-5)] bg-[var(--ui-surface-2)] p-1 shadow-[var(--ui-shadow-elevated)]"
             style={{ top: menuPos.top, left: menuPos.left, width: menuPos.width }}
           >
             {rows.map(renderRow)}
@@ -683,6 +728,7 @@ const SearchBar = ({
                 </div>
               </>
             )}
+            {matchSwitch}
           </div>,
           document.body,
         )}

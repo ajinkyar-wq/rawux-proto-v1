@@ -3,8 +3,8 @@
 // Each chip the user enters is parsed into a Term: either a metadata / AI
 // property condition (stars, colour label, pick, Blurred, ISO, capture time…)
 // or, when nothing structured matches, free text that CLIP scores
-// semantically. Chips combine with AND / OR; AND binds tighter, so
-// `a AND b OR c` = `(a AND b) OR c`.
+// semantically. Chips combine by one AND / OR switch per tab (every chip
+// must match, or any one); see use-album-search.
 //
 // Pure module: everything it knows about a photo comes in through PhotoFacts,
 // so it doesn't depend on how the app mocks or stores that data.
@@ -50,7 +50,10 @@ export interface Chip {
   id: string;
   raw: string;
   term: Term;
-  /** How this chip joins the previous one. Ignored on the first chip. */
+  /**
+   * How this chip joins the previous one (matchesQuery only). The search bar
+   * no longer sets it per chip: chips combine by the tab's AND / OR switch.
+   */
   join: Join;
 }
 

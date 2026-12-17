@@ -8,7 +8,7 @@ import {
   SquaresFourIcon,
 } from "@phosphor-icons/react";
 import { useRef } from "react";
-import { FilterPanel } from "./FilterBar";
+import { FilterControls, FilterPanel } from "./FilterBar";
 import { filterCount, useFilters } from "./photo-filters";
 import { FlagsMenu } from "./FlagsMenu";
 import { IconTooltip } from "./IconTooltip";
@@ -35,7 +35,10 @@ export function AppBar({
   onOpenSettings,
   onCreateGallery,
   tabs = ["cull", "enhance"],
+  center,
 }: {
+  /** "Search on top bar" flag: shown in place of the tab switcher (the search bar). */
+  center?: React.ReactNode;
   tab: AppTab;
   onChangeTab: (tab: AppTab) => void;
   // Tabs in the switcher: a tethered album has Tether + Edit & Retouch, no CULL.
@@ -77,19 +80,23 @@ export function AppBar({
       </div>
 
       {/* CULL / EDIT & RETOUCH feature switcher (TETHER / EDIT & RETOUCH when tethered) */}
-      <div className="flex items-center rounded bg-[#111] p-0.5">
-        {tabs.map((key) => (
-          <button
-            key={key}
-            onClick={() => onChangeTab(key)}
-            className={`flex min-w-20 items-center justify-center whitespace-nowrap rounded px-3 py-1.5 text-[11px] font-semibold uppercase leading-3 tracking-[0.5px] ${
-              tab === key ? "bg-[#303030] text-[#e2e2e2]" : "text-[#777] hover:text-[#ababab]"
-            }`}
-          >
-            {TAB_LABEL[key]}
-          </button>
-        ))}
-      </div>
+      {center ? (
+        <div className="flex min-w-0 flex-1 justify-center">{center}</div>
+      ) : (
+        <div className="flex items-center rounded bg-[#111] p-0.5">
+          {tabs.map((key) => (
+            <button
+              key={key}
+              onClick={() => onChangeTab(key)}
+              className={`flex min-w-20 items-center justify-center whitespace-nowrap rounded px-3 py-1.5 text-[11px] font-semibold uppercase leading-3 tracking-[0.5px] ${
+                tab === key ? "bg-[#303030] text-[#e2e2e2]" : "text-[#777] hover:text-[#ababab]"
+              }`}
+            >
+              {TAB_LABEL[key]}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Right controls */}
       <div className="flex w-[400px] shrink-0 items-center justify-end gap-2">
@@ -143,8 +150,14 @@ export function ViewBar({
   search,
   filtersOpen = false,
   onToggleFilters,
+  filtersInline = false,
+  onListClick,
 }: {
+  /** The list (segments) icon: the parent decides (it may ask for segments setup first). */
+  onListClick?: () => void;
   tab: AppTab;
+  /** "Search on top bar" flag: the filters sit upfront in the bar, no funnel. */
+  filtersInline?: boolean;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
   /** Grid as plain tiles, or as the list of segments (grouped). */
@@ -184,7 +197,7 @@ export function ViewBar({
               <IconTooltip label="List view (segments)" side="bottom">
                 <button
                   className={viewBtn(viewMode === "grid" && gridLayout === "grouped")}
-                  onClick={() => showGrid("grouped")}
+                  onClick={() => (onListClick ? onListClick() : showGrid("grouped"))}
                 >
                   <ListIcon size={16} weight="bold" />
                 </button>
@@ -221,22 +234,31 @@ export function ViewBar({
         <div className="flex min-w-0 justify-center">{search}</div>
 
         <div className="flex items-center justify-end">
-          <IconTooltip label="Filters" side="bottom">
-            <button
-              ref={funnelRef}
-              className={`relative ${viewBtn(filtersOpen)}`}
-              onClick={onToggleFilters}
-              aria-pressed={filtersOpen}
-            >
-              <FunnelIcon size={16} weight="fill" />
-              {applied > 0 && (
-                <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-[var(--ui-type-accent)]" />
-              )}
-            </button>
-          </IconTooltip>
+          {filtersInline ? (
+            <FilterControls
+              scope={scope}
+              cullComplete={cullComplete}
+              // Culling grid: Cull Filters live in the side panel already.
+              showCullFilters={!(tab === "cull" && viewMode === "grid")}
+            />
+          ) : (
+            <IconTooltip label="Filters" side="bottom">
+              <button
+                ref={funnelRef}
+                className={`relative ${viewBtn(filtersOpen)}`}
+                onClick={onToggleFilters}
+                aria-pressed={filtersOpen}
+              >
+                <FunnelIcon size={16} weight="fill" />
+                {applied > 0 && (
+                  <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-[var(--ui-type-accent)]" />
+                )}
+              </button>
+            </IconTooltip>
+          )}
         </div>
       </div>
-      {filtersOpen && (
+      {filtersOpen && !filtersInline && (
         <FilterPanel
           scope={scope}
           cullComplete={cullComplete}

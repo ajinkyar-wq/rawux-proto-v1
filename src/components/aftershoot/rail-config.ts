@@ -89,6 +89,17 @@ export const TAB_RAIL: Record<Layout, Record<AppTab, RailItem[]>> = {
   }),
 };
 
+// "Search on top bar" flag: one grid rail for Cull and Edit (no tabs). AI
+// Culling, then that layout's Edit & Retouch icons; the icon picks the mode.
+export const combinedRail = (layout: Layout): RailItem[] => [
+  ...CULL_RAIL,
+  { kind: "divider" },
+  ...TAB_RAIL[layout].enhance.slice(ONE_CLICK.length),
+];
+
+/** Which tab a grid panel belongs to. */
+export const tabOfRail = (key: RailKey): AppTab => (key === "cull" ? "cull" : "enhance");
+
 // Default grid side panel when landing on a tab.
 export const TAB_DEFAULT_RAIL: Record<Layout, Record<AppTab, RailKey>> = {
   oneTab: withTether({ cull: "cull", enhance: "editRetouchAll" }),

@@ -98,7 +98,15 @@ export const DEFAULT_WEDDING_SECTIONS = [
 export const SECTION_PROMPTS: string[] = WEDDING_SECTIONS.flatMap((s) => s.prompts);
 
 /**
- * Assign an image to the (enabled) section whose best prompt it matches most closely.
+ * Below this best prompt score a photo fits no section well enough and stays
+ * Unassigned. Uncalibrated, like SEMANTIC_TUNING: CLIP ViT-B/32 image–caption
+ * cosines for a real match usually sit around 0.22–0.32.
+ */
+export const SECTION_MIN_SCORE = 0.2;
+
+/**
+ * Assign an image to the (enabled) section whose best prompt it matches most
+ * closely, or undefined when nothing matches well (Unassigned).
  * `promptEmbeds` is aligned with SECTION_PROMPTS.
  */
 export function classifySection(
@@ -106,7 +114,7 @@ export function classifySection(
   promptEmbeds: Float32Array[],
   /** Only these sections compete (the user's picks); all when omitted. */
   enabled?: ReadonlySet<string>,
-): string {
+): string | undefined {
   let bestId =
     WEDDING_SECTIONS.find((s) => !enabled || enabled.has(s.id))?.id ?? WEDDING_SECTIONS[0].id;
   let best = -Infinity;
@@ -124,7 +132,7 @@ export function classifySection(
       }
     }
   }
-  return bestId;
+  return best >= SECTION_MIN_SCORE ? bestId : undefined;
 }
 
 export function dot(a: Float32Array, b: Float32Array): number {

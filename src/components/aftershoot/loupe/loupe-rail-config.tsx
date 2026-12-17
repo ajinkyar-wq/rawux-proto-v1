@@ -588,6 +588,10 @@ export const LOUPE_TAB_RAIL: Record<AppTab, RailItem[]> = {
   enhance: LOUPE_TOP_RAIL,
 };
 
+// "Search on top bar" flag: no CULL / ENHANCE tabs, so one rail carries both
+// tabs' tools. Picking a tool from the other tab switches to it.
+export const COMBINED_LOUPE_RAIL: RailItem[] = [AI, { kind: "divider" }, ...LOUPE_TOP_RAIL];
+
 export const loupeRailInTab = (key: LoupeRailKey, tab: AppTab) =>
   [...LOUPE_TAB_RAIL[tab], ...loupeBottomRail()].some(
     (item) => item.kind === "icon" && item.key === key,

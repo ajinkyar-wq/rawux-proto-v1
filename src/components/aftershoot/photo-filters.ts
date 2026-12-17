@@ -20,6 +20,8 @@ import { dupId, dupOf, duplicateCount, duplicateIds, imageOf, stackRating } from
 export type FilterScope = "cull" | "edit";
 export type FlagFilter = "none" | "flagged" | "rejected";
 export type PeopleMatch = "any" | "all";
+/** How the search bar's chips combine: every one must match, or any one. */
+export type ChipMatch = "all" | "any";
 
 export type PhotoFilters = {
   flag: FlagFilter;
@@ -124,7 +126,7 @@ export const MORE_CAMERA: [Section[], Section[]] = [
     { heading: "Photographer", options: ["Juliana", "Assistant"] },
   ],
 ];
-const MORE_SECTIONS = [...MORE_TOP.flat(), ...MORE_CAMERA.flat()];
+export const MORE_SECTIONS = [...MORE_TOP.flat(), ...MORE_CAMERA.flat()];
 
 /* ---------------- Per-photo attributes ---------------- */
 
@@ -134,8 +136,18 @@ export type FilterContext = {
   flagged: Set<number>;
   history: AlbumHistory | null;
   subjects: ModelSubject[];
-  /** The search bar (and Sections / Quick sets scope): photos it lets through. */
+  /** The set the grid is scoped to (a section / quick set): always required. */
+  scope?: (id: number) => boolean;
+  /** The search bar's own chips (already combined by `match`); undefined with none. */
   search?: (id: number) => boolean;
+  /**
+   * How the chips in the search bar combine. The filter bar's flag, ratings,
+   * labels, people, Edit Status and More show there as chips too
+   * (./search/filter-chips), so they follow it: "all" = each must pass (the
+   * filter bar's usual behaviour), "any" = one is enough. Cull Filters aren't
+   * chips and always apply.
+   */
+  match?: ChipMatch;
 };
 
 const sampleIndex = (id: number) => imageOf(id) % SAMPLE_COUNT;
@@ -238,39 +250,39 @@ export const filterCount = (f: PhotoFilters) =>
   f.edit.size +
   f.more.size;
 
-/** Whether one photo passes every active filter. */
-export function photoPasses(id: number, f: PhotoFilters, ctx: FilterContext): boolean {
-  if (f.flag === "flagged" && !ctx.flagged.has(id)) return false;
+/**
+ * One check per chip the search bar shows for this photo: each filter-bar
+ * filter (inside one, ticked options are OR'd), then the search chips.
+ * Lazy, so "all" / "any" can stop at the first miss / hit.
+ */
+function chipChecks(id: number, f: PhotoFilters, ctx: FilterContext): (() => boolean)[] {
+  const checks: (() => boolean)[] = [];
   // No separate reject flag exists yet: Rejected = not picked.
-  if (f.flag === "rejected" && ctx.flagged.has(id)) return false;
-
-  const rating = ctx.ratingOf(id);
-  if (f.ratings.size && !f.ratings.has(rating)) return false;
+  if (f.flag !== "none") checks.push(() => ctx.flagged.has(id) === (f.flag === "flagged"));
+  if (f.ratings.size) checks.push(() => f.ratings.has(ctx.ratingOf(id)));
   // Colour labels are drawn from the rating (green = 5 …), so a photo's colour
   // is its rating's — but the Colors filter is ticked on its own.
-  if (f.colors.size && !f.colors.has(rating)) return false;
+  if (f.colors.size) checks.push(() => f.colors.has(ctx.ratingOf(id)));
+  if (f.people.size)
+    checks.push(() => {
+      const hits = [...f.people].filter((p) => hasPerson(id, p, ctx)).length;
+      return f.peopleMatch === "any" ? hits > 0 : hits === f.people.size;
+    });
+  for (const [sec, opts] of bySection(f.edit))
+    checks.push(() => opts.has(editState(id, ctx)[sec as "Edited" | "Retouched"] ? "Yes" : "No"));
+  for (const [sec, opts] of bySection(f.more))
+    checks.push(() => opts.has(moreValues(id, ctx)[sec]));
+  if (ctx.search) checks.push(() => ctx.search!(id));
+  return checks;
+}
 
-  if (f.people.size) {
-    const hits = [...f.people].filter((p) => hasPerson(id, p, ctx)).length;
-    if (f.peopleMatch === "any" ? hits === 0 : hits < f.people.size) return false;
-  }
-
+/** Whether one photo passes the active filters and search. */
+export function photoPasses(id: number, f: PhotoFilters, ctx: FilterContext): boolean {
   if (f.cull.size && !f.cull.has(cullLabel(id))) return false;
-
-  if (f.edit.size) {
-    const e = editState(id, ctx);
-    for (const [sec, opts] of bySection(f.edit)) {
-      const v = e[sec as keyof typeof e] ? "Yes" : "No";
-      if (!opts.has(v)) return false;
-    }
-  }
-
-  if (f.more.size) {
-    const m = moreValues(id, ctx);
-    for (const [sec, opts] of bySection(f.more)) if (!opts.has(m[sec])) return false;
-  }
-  if (ctx.search && !ctx.search(id)) return false;
-  return true;
+  if (ctx.scope && !ctx.scope(id)) return false;
+  const checks = chipChecks(id, f, ctx);
+  if (!checks.length) return true;
+  return ctx.match === "any" ? checks.some((c) => c()) : checks.every((c) => c());
 }
 
 /** Per-scope matchers the views read: an album image (stack) and a single photo. */
@@ -324,7 +336,7 @@ export function makeFilterApi(
   total: number,
   flat = false,
 ): PhotoFilterApi {
-  const active = filterCount(f) > 0 || !!ctx.search;
+  const active = filterCount(f) > 0 || !!ctx.search || !!ctx.scope;
   const showPhoto = (id: number) => !active || photoPasses(id, f, ctx);
   const showImage = (image: number) =>
     !active ||
