@@ -88,7 +88,8 @@ export function useMaskHistory(image: number, photo: string) {
       const h = historyRef.current;
       const prev = committed.current;
       const next = masksOf(photo);
-      if (!h || !prev || next === prev) return;
+      // No masks before or after isn't an edit (viewing a photo must never mark it Edited).
+      if (!h || !prev || next === prev || (!prev.length && !next.length)) return;
       if (pointerDown) return void (timer = window.setTimeout(commit, 120));
       const id = ++snapId;
       snaps.set(id, { photo, masks: next });

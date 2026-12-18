@@ -81,6 +81,7 @@ export function LoupeView({
   entryRail,
   ratings,
   railRequest,
+  drawerToggle = 0,
   lastRail,
   onRailChange,
   onOpenShortcuts,
@@ -94,7 +95,7 @@ export function LoupeView({
   selectedIndex: number;
   onSelectIndex: (i: number) => void;
   /** Filmstrip click (⌘ toggles, ⇧ ranges) and the resulting multi-selection. */
-  onSelectFilm: (i: number, e?: React.MouseEvent) => void;
+  onSelectFilm: (i: number, e?: React.MouseEvent, id?: number) => void;
   selection: Set<number>;
   // Which photo of the image's duplicate set is showing (0 = the image itself).
   // Duplicates are the same sample picture, so this only changes the badge,
@@ -116,6 +117,8 @@ export function LoupeView({
   // Undo/Redo (UX-1) asks loupe to jump to the tool an action happened in.
   // `n` changes on every request so repeated requests for the same tool fire.
   railRequest?: { key: LoupeRailKey; n: number } | null;
+  /** Bumped by the drawer key ( / ): toggles the right panel. */
+  drawerToggle?: number;
   // Last loupe tool, kept by the parent across view switches.
   lastRail?: LoupeRailKey | null;
   onRailChange?: (key: LoupeRailKey) => void;
@@ -285,6 +288,14 @@ export function LoupeView({
   const { stacked, showImage } = usePhotoFilter();
   const showDuplicatesStrip =
     stacked && panelOpen && activeRail === "ai" && ai.actionStatuses.cull === "complete";
+
+  // Drawer key: toggle the right panel (not on mount, e.g. after a tab switch).
+  const drawerSeen = useRef(drawerToggle);
+  useEffect(() => {
+    if (drawerToggle === drawerSeen.current) return;
+    drawerSeen.current = drawerToggle;
+    setPanelOpen((o) => !o);
+  }, [drawerToggle]);
 
   useEffect(() => {
     if (!railRequest) return;
@@ -547,7 +558,8 @@ export function LoupeView({
   // Re-registered each render so the handlers see the latest rail state.
   useShortcuts(
     () =>
-      PANEL_SHORTCUTS.filter((s) => loupeRailInTab(s.rail, tab)).map((s) => ({
+      // Crop / Masking / Retouch tabs are app-wide (routes/index.tsx); E stays here.
+      PANEL_SHORTCUTS.filter((s) => s.rail === "edit" && loupeRailInTab(s.rail, tab)).map((s) => ({
         id: `loupe.panel.${s.rail}`,
         combo: { key: s.key, shift: s.shift },
         label: s.label,
@@ -566,8 +578,9 @@ export function LoupeView({
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {viewBar}
-        {/* Canvas; a tethered album floats the Capture button over it. */}
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* Canvas; a tethered album floats the Capture button over it. The
+            speed edit slider sits at its bottom, just above the filmstrip. */}
+        <div data-quick-edit-hud-host="canvas" className="relative flex min-h-0 flex-1 flex-col">
           {tetherEmpty ? (
             <TetherEmptyState />
           ) : (
@@ -742,6 +755,8 @@ export function LoupeView({
             selection={selection}
             cullComplete={ai.actionStatuses.cull === "complete"}
             showDuplicates={tab === "cull"}
+            showEditStatus={tab === "enhance"}
+            allRetouched={ai.actionStatuses.retouch === "complete"}
             activeId={photoId}
             onSelectPhoto={onSelectPhoto}
           />

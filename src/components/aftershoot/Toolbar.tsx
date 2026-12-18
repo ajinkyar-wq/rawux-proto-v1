@@ -8,8 +8,8 @@ import {
   Monitor,
   Pencil,
   Settings,
-  Share,
 } from "lucide-react";
+import { ExportButton, type ExportButtonProps } from "./ExportMenu";
 import { FilterControls } from "./FilterBar";
 import { FlagsMenu } from "./FlagsMenu";
 import { IconTooltip } from "./IconTooltip";
@@ -36,7 +36,10 @@ export function AppBar({
   onAdd,
   onOpenSettings,
   tabs = ["cull", "enhance"],
+  exportProps,
 }: {
+  // Export button: photo count, nudge banner, and what happens on export.
+  exportProps?: ExportButtonProps;
   tab: AppTab;
   onChangeTab: (tab: AppTab) => void;
   // Tabs in the switcher: a tethered album has Tether + Edit & Retouch, no CULL.
@@ -93,10 +96,7 @@ export function AppBar({
 
       {/* Right controls */}
       <div className="flex w-[400px] shrink-0 items-center justify-end gap-2">
-        <button className="flex h-7 items-center justify-center gap-1 rounded bg-[#303030] pl-2 pr-3 text-[12px] font-medium text-[#e2e2e2] hover:bg-[#383838]">
-          <Share className="size-4" strokeWidth={1.5} />
-          Export
-        </button>
+        <ExportButton {...exportProps} />
         <span className="h-4 w-px shrink-0 bg-white/10" />
         <button className="relative flex size-6 shrink-0 items-center justify-center rounded text-[#ababab] hover:bg-white/5 hover:text-white">
           <MessageCircle className="size-4" strokeWidth={1.5} />

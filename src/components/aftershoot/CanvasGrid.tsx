@@ -1,13 +1,15 @@
 import { useContext, useEffect, useRef } from "react";
 import { useTetherShots } from "./tether-shots";
 import { Flag, GalleryVerticalEnd } from "lucide-react";
-import { StarFour } from "@phosphor-icons/react";
+import { Palette, StarFour } from "@phosphor-icons/react";
 import { dupOf, duplicateCount, imageOf, photoName } from "./duplicates";
 import { CULL_IMAGES, photoUrl } from "./cull-data";
 import { RatingChip } from "./RatingChip";
 import { useAlbumHistoryContext } from "./history/album-history";
 import { FittedCroppedPhoto } from "./loupe/CroppedPhoto";
 import { cropOf } from "./loupe/crop-config";
+import { toolOfKey } from "./history/edit-state";
+import type { AlbumHistory, Tool } from "./history/album-history";
 import { editLookOf } from "./loupe/edit-preview";
 import { PhotoContextMenu, PhotoMenuContext } from "./PhotoContextMenu";
 import { tilesOf, usePhotoFilter } from "./photo-filters";
@@ -35,6 +37,49 @@ export function zoomToCols(zoom: number) {
 /** Tile to scroll into view; `n` re-triggers. "start" (default) glides the
  *  tile to the top (Undo/Redo landing); "nearest" scrolls only as far as
  *  needed to show it (arrow-key navigation). */
+const RETOUCH_TOOLS: Tool[] = ["retouch", "background", "patch"];
+
+/** Edit & Retouch grid: whether a photo has edits (Edit / Crop / Mask) and retouching (Retouch / Background / Object Removal) stored. */
+function editStatusOf(history: AlbumHistory | null, id: number) {
+  let edited = false;
+  let retouched = false;
+  for (const key of history?.imageKeys(id) ?? []) {
+    const tool = toolOfKey(key);
+    if (!tool) continue;
+    if (RETOUCH_TOOLS.includes(tool)) retouched = true;
+    else edited = true;
+  }
+  return { edited, retouched };
+}
+
+/** Bandaid (Figma "Bandaid-Custom"): a single plaster, unlike Phosphor's crossed pair. */
+function BandaidIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className={className}>
+      <path d="Bandaid-Custom" />
+      <path d="Vector" />
+      <path d="M8.83325 8.00651V8C8.83325 7.72386 9.05711 7.5 9.33325 7.5C9.60939 7.5 9.83325 7.72386 9.83325 8V8.00651C9.83325 8.28265 9.60939 8.50651 9.33325 8.50651C9.05711 8.50651 8.83325 8.28265 8.83325 8.00651Z" />
+      <path d="M6.16675 8.00651V8C6.16675 7.72386 6.39061 7.5 6.66675 7.5C6.94289 7.5 7.16675 7.72386 7.16675 8V8.00651C7.16675 8.28265 6.94289 8.50651 6.66675 8.50651C6.39061 8.50651 6.16675 8.28265 6.16675 8.00651Z" />
+      <path d="M7.5 6.67314V6.66663C7.5 6.39048 7.72386 6.16663 8 6.16663C8.27614 6.16663 8.5 6.39048 8.5 6.66663V6.67314C8.5 6.94928 8.27614 7.17314 8 7.17314C7.72386 7.17314 7.5 6.94928 7.5 6.67314Z" />
+      <path d="M7.5 9.33988V9.33337C7.5 9.05723 7.72386 8.83337 8 8.83337C8.27614 8.83337 8.5 9.05723 8.5 9.33337V9.33988C8.5 9.61603 8.27614 9.83988 8 9.83988C7.72386 9.83988 7.5 9.61603 7.5 9.33988Z" />
+      <path d="M13.4668 5.33305C13.4667 4.59075 13.1713 3.87884 12.6465 3.35388C12.1214 2.82881 11.4086 2.53357 10.666 2.53357C9.92358 2.53366 9.21184 2.82889 8.68685 3.35388L3.35352 8.68722C2.82853 9.2122 2.5333 9.92395 2.5332 10.6664C2.5332 11.4089 2.82845 12.1218 3.35352 12.6469C3.87847 13.1717 4.59039 13.4671 5.33268 13.4672C6.07524 13.4672 6.78808 13.1719 7.31315 12.6469L12.6465 7.31352C13.1716 6.78845 13.4668 6.07561 13.4668 5.33305ZM14.4668 5.33305C14.4668 6.34083 14.0661 7.30794 13.3535 8.02055L8.02018 13.3539C7.30758 14.0665 6.34046 14.4672 5.33268 14.4672C4.32517 14.4671 3.35898 14.0662 2.64648 13.3539C1.93388 12.6413 1.5332 11.6742 1.5332 10.6664C1.5333 9.65873 1.93396 8.69271 2.64648 7.98018L7.97982 2.64685C8.69234 1.93433 9.65836 1.53366 10.666 1.53357C11.6738 1.53357 12.6409 1.93424 13.3535 2.64685C14.0659 3.35935 14.4667 4.32554 14.4668 5.33305Z" />
+    </svg>
+  );
+}
+
+/** Status tag in a tile's header (Figma "Edited" / "Retouched"). */
+function StatusTag({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <span
+      title={label}
+      aria-label={label}
+      className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded border-[0.5px] border-[#474747] bg-[var(--ui-surface-transparent--overlay0)] p-1 text-[#e2e2e2] backdrop-blur-[2px]"
+    >
+      {children}
+    </span>
+  );
+}
+
 export type GridScrollTarget = { id: number; n: number; block?: "start" | "nearest" };
 
 export function CanvasGrid({
@@ -49,7 +94,13 @@ export function CanvasGrid({
   activeId,
   onSelectPhoto,
   before = false,
+  showEditStatus = false,
+  allRetouched = false,
 }: {
+  /** Edit & Retouch: the Edited / Retouched tags in each tile's header. */
+  showEditStatus?: boolean;
+  /** AI Retouching has run: every photo counts as retouched. */
+  allRetouched?: boolean;
   /** Before / After: true shows every tile as imported (crop kept). */
   before?: boolean;
   selected: number;
@@ -119,14 +170,17 @@ export function CanvasGrid({
             tilesOf(image0, flat).map((id) => {
               const image = imageOf(id);
               const isPrimary = flat ? id === active : selected === id;
-              // The multi-selection holds album images: in the flat grid it marks
-              // each image's first tile.
+              // Stacked, the multi-selection holds album images; unstacked
+              // (every duplicate its own tile), photo ids.
               const isSelected = selection
                 ? isPrimary ||
-                  (selection.has(image) && dupOf(id) === 0 && image !== imageOf(active))
+                  (flat
+                    ? selection.has(id)
+                    : selection.has(image) && dupOf(id) === 0 && image !== imageOf(active))
                 : isPrimary;
               const rating = ratingOf(id);
               if (flat ? !filter.showPhoto(id) : !filter.showImage(image)) return null;
+              const status = showEditStatus ? editStatusOf(history, id) : null;
               const mode = (e: React.MouseEvent) =>
                 e.shiftKey ? "range" : e.metaKey || e.ctrlKey ? "toggle" : "single";
               return (
@@ -149,8 +203,9 @@ export function CanvasGrid({
                         : ""
                     }`}
                   >
-                    {/* Filename, and (culling) the duplicates marker on the right. */}
-                    <div className="flex min-h-[22px] items-center gap-2">
+                    {/* Filename, and on the right (Edit & Retouch) the Edited /
+                        Retouched tags or (culling) the duplicates marker. */}
+                    <div className="flex min-h-6 items-center gap-2">
                       <span className="min-w-0 flex-1 truncate text-[11px] text-neutral-400">
                         {photoName(id)}
                       </span>
@@ -159,6 +214,20 @@ export function CanvasGrid({
                           <GalleryVerticalEnd className="h-3.5 w-3.5" strokeWidth={1.75} />
                           {duplicateCount(image)}
                         </span>
+                      )}
+                      {status && (status.edited || status.retouched || allRetouched) && (
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {status.edited && (
+                            <StatusTag label="Edited">
+                              <Palette size={16} />
+                            </StatusTag>
+                          )}
+                          {(status.retouched || allRetouched) && (
+                            <StatusTag label="Retouched">
+                              <BandaidIcon className="h-4 w-4" />
+                            </StatusTag>
+                          )}
+                        </div>
                       )}
                     </div>
 

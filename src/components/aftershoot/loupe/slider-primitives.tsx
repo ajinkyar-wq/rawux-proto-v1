@@ -244,6 +244,9 @@ export function GradientSlider({
  * Compact slider row used in editing panels — left label, draggable
  * gradient slider, signed numeric readout.
  */
+/** Quiet time after the last ↑/↓ nudge before it is saved to history. */
+const NUDGE_COMMIT_MS = 400;
+
 export function SliderRow({
   label,
   gradient = "plain",
@@ -301,6 +304,20 @@ export function SliderRow({
     onChange?.(resetTo);
     slider.onCommit();
   };
+  // ↑/↓ nudges move the slider and photo live; the history step is saved once
+  // the keys go quiet (one Undo step per burst, no album re-render per press).
+  const nudgeCommit = useRef<number | null>(null);
+  const commitRef = useRef(slider.onCommit);
+  commitRef.current = slider.onCommit;
+  useEffect(
+    () => () => {
+      if (nudgeCommit.current) {
+        window.clearTimeout(nudgeCommit.current);
+        commitRef.current();
+      }
+    },
+    [],
+  );
   const focus = useSliderFocus(rowRef, (dir, big) => {
     if (disabled) return;
     const step = toPos(Math.max(1, Math.round(range / 200))) * (big ? 5 : 1);
@@ -308,7 +325,11 @@ export function SliderRow({
     if (next === value) return;
     slider.onChange(next);
     onChange?.(next);
-    slider.onCommit();
+    if (nudgeCommit.current) window.clearTimeout(nudgeCommit.current);
+    nudgeCommit.current = window.setTimeout(() => {
+      nudgeCommit.current = null;
+      commitRef.current();
+    }, NUDGE_COMMIT_MS);
   });
   const canReset = focus.focused && !disabled && Math.abs(value - resetTo) >= 0.01;
   // Highlight the row while its speed edit key is held.
@@ -320,11 +341,16 @@ export function SliderRow({
     where?.tool === "edit" &&
     speedTarget.scope === scope &&
     speedTarget.label === label;
+  // Holding its speed edit key focuses the row, as hovering it does.
+  const focused = focus.focused || speedEditing;
+  useEffect(() => {
+    if (speedEditing) rowRef.current?.scrollIntoView({ block: "nearest" });
+  }, [speedEditing]);
   return (
     <div
       ref={rowRef}
       data-slider-row
-      data-slider-focused={focus.focused || undefined}
+      data-slider-focused={focused || undefined}
       onMouseEnter={focus.onMouseEnter}
       onMouseLeave={focus.onMouseLeave}
       className={`flex items-center ${isMutedRow ? "opacity-50" : ""}`}
@@ -334,7 +360,7 @@ export function SliderRow({
         canReset={canReset}
         onReset={reset}
         width={labelWidth}
-        textClassName={speedEditing || focus.focused ? "text-[#e2e2e2]" : "text-[#777]"}
+        textClassName={focused ? "text-[#e2e2e2]" : "text-[#777]"}
       />
       <div className="flex-1">
         <GradientSlider
@@ -344,7 +370,7 @@ export function SliderRow({
           gradient={gradient}
           disabled={disabled}
           centered={signed}
-          focused={focus.focused}
+          focused={focused}
           onReset={reset}
           detent={detent}
           isDefault={Math.abs(value - resetTo) < 0.01}
@@ -352,7 +378,7 @@ export function SliderRow({
       </div>
       <span
         className={`shrink-0 text-right text-[12px] font-medium tabular-nums ${
-          focus.focused ? "text-[#e2e2e2]" : "text-[#777]"
+          focused ? "text-[#e2e2e2]" : "text-[#777]"
         }`}
         style={{ width: readoutWidth }}
       >

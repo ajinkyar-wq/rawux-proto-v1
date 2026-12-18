@@ -1,3 +1,4 @@
+import { openExportFolder } from "@/components/aftershoot/ExportMenu";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditedThumbsSync } from "@/components/aftershoot/loupe/edited-thumbs";
@@ -76,10 +77,13 @@ import { ToastHost } from "@/features/import/components/shared/ToastHost";
 import { useCullStore, type AppSection } from "@/features/import/store/useCullStore";
 import { useImportStore } from "@/features/import/store/useImportStore";
 import { KeyBindingsPanel } from "@/components/aftershoot/shortcuts/KeyBindingsPanel";
-import { QuickEditHud } from "@/components/aftershoot/shortcuts/QuickEditHud";
+import { SpeedEditHud } from "@/components/aftershoot/shortcuts/QuickEditHud";
 import { buildSliderRegistry } from "@/components/aftershoot/shortcuts/sliderRegistry";
 import { useKeyBindings } from "@/components/aftershoot/shortcuts/useKeyBindings";
-import { SpeedEditContext, useSpeedEdit } from "@/components/aftershoot/shortcuts/useSpeedEdit";
+import {
+  isSpeedEditHolding,
+  useSpeedEdit,
+} from "@/components/aftershoot/shortcuts/useSpeedEdit";
 import { SettingsDialog } from "@/components/aftershoot/shortcuts/SettingsDialog";
 import { setOpenFaceHandler, setPendingFace, useSubjects } from "@/components/aftershoot/faces";
 import {
@@ -93,12 +97,25 @@ import {
   useFilters,
 } from "@/components/aftershoot/photo-filters";
 import { FaceDetectionRunner } from "@/components/aftershoot/FaceDetectionRunner";
-import { requestShortcutSection } from "@/components/aftershoot/shortcuts/shortcutMap";
+import {
+  comboFromMapKey,
+  requestShortcutSection,
+  useShortcutMapKeys,
+} from "@/components/aftershoot/shortcuts/shortcutMap";
 import { readShortcutMode } from "@/components/aftershoot/shortcuts/useShortcutMode";
 import {
   defaultSettings,
   type EditSettings,
 } from "@/components/aftershoot/shortcuts/edit-settings";
+
+/** Tool-tab shortcuts: shortcut-map row id -> Loupe tool. */
+const TOOL_TAB_SHORTCUTS: { id: string; rail: LoupeRailKey; label: string }[] = [
+  { id: "crop", rail: "crop", label: "Crop & Rotate" },
+  { id: "masking", rail: "mask", label: "Masking" },
+  { id: "subjectTab", rail: "retouch", label: "Retouching" },
+  { id: "backgroundTab", rail: "background", label: "Background Changer" },
+  { id: "patchTab", rail: "patch", label: "Object Removal" },
+];
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -276,6 +293,8 @@ function Workspace({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutsFromSettings, setShortcutsFromSettings] = useState(false);
   const [shortcutMode] = useState(() => readShortcutMode() ?? "hold");
+  // Rebindable keys from the Keyboard Shortcuts modal (G, L, N, /, ⌘D, tool tabs…).
+  const mapKeys = useShortcutMapKeys();
   // Slider values the speed-edit key list is built from.
   const [editSettings, setEditSettings] = useState<EditSettings>(() => ({ ...defaultSettings }));
   const openShortcuts = (section: string) => {
@@ -405,13 +424,13 @@ function Workspace({
   );
   const oneClickOpen = useCullStore((s) => s.oneClick.isOpen);
   const importDialogOpen = importModalOpen || oneClickOpen;
-  const speedEdit = useSpeedEdit({
+  useSpeedEdit({
     history,
-    image: selectedGridTile,
+    image: activePhoto,
     view: viewMode,
-    // Quick edits (hold-key slider editing) are an editing tool: off in Cull.
+    // Quick edits (hold-key slider editing): only in Edit & Retouch.
     enabled:
-      appTab !== "cull" && !activeModal && !shortcutsOpen && !settingsOpen && !importDialogOpen,
+      appTab === "enhance" && !activeModal && !shortcutsOpen && !settingsOpen && !importDialogOpen,
     shortcutMode,
     lookupSliderForKey,
   });
@@ -472,7 +491,7 @@ function Workspace({
       from: { view: viewMode, image: selectedGridTile },
       to: { view: mode, image: selectedGridTile },
     });
-    if (mode === "grid") setGridSelection(new Set([selectedGridTile]));
+    if (mode === "grid") setGridSelection(new Set([photoFilter.flat ? activePhoto : selectedGridTile]));
     setRailRequest(null);
     setViewMode(mode);
   };
@@ -492,17 +511,32 @@ function Workspace({
 
   // Filmstrip click in Loupe: ⌘/Ctrl toggles, ⇧ selects a range from the
   // current image, plain click switches image (and resets the selection).
-  const selectInFilmstrip = (i: number, e?: React.MouseEvent) => {
+  // Unstacked, every duplicate has its own tile, so the selection holds photo
+  // ids (an image's first photo id is the image itself).
+  const selectInFilmstrip = (i: number, e?: React.MouseEvent, id: number = i) => {
+    const flat = photoFilter.flat;
+    const target = flat ? id : i;
+    const current = flat ? activePhoto : selectedGridTile;
     if (e?.metaKey || e?.ctrlKey) {
-      // Toggle without moving the canvas: the current image stays put and
+      // Toggle without moving the canvas: the current photo stays put and
       // always remains part of the selection.
       setGridSelection((prev) => {
         const next = new Set(prev);
-        if (next.has(i)) next.delete(i);
-        else next.add(i);
-        next.add(selectedGridTile);
+        if (next.has(target)) next.delete(target);
+        else next.add(target);
+        next.add(current);
         return next;
       });
+    } else if (e?.shiftKey && flat) {
+      // Range over the tiles the strip shows (the whole album, not the
+      // grid's sample set), from the current photo.
+      const tiles = Array.from({ length: albumImageCount() }, (_, img) => img)
+        .flatMap((img) => tilesOf(img, true))
+        .filter((t) => photoFilter.showPhoto(t));
+      const a = tiles.indexOf(current);
+      const b = tiles.indexOf(target);
+      if (a < 0 || b < 0) return;
+      setGridSelection(new Set([current, ...tiles.slice(Math.min(a, b), Math.max(a, b) + 1)]));
     } else if (e?.shiftKey) selectInGrid(i, "range");
     else changeImage(i);
   };
@@ -572,7 +606,7 @@ function Workspace({
   keyHandler.current = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-    if (activeModal || shortcutsOpen || settingsOpen || speedEdit.holding) return;
+    if (activeModal || shortcutsOpen || settingsOpen || isSpeedEditHolding()) return;
     // An import dialog is open over the album (Add photos, One Click).
     if (document.body.classList.contains("as-import-body")) return;
     // ⌘C copies the current photo's edits (asking with Sync and Copy Settings
@@ -676,7 +710,7 @@ function Workspace({
       const extending =
         gridRangeEndRef.current !== currentTile &&
         visible.includes(gridRangeEndRef.current) &&
-        gridSelection.has(imageOf(gridRangeEndRef.current));
+        gridSelection.has(photoFilter.flat ? gridRangeEndRef.current : imageOf(gridRangeEndRef.current));
       const from = extending ? gridRangeEndRef.current : currentTile;
       const pos = visible.indexOf(from);
       const end = pos < 0 ? undefined : visible[pos + step];
@@ -685,8 +719,39 @@ function Workspace({
       const a = visible.indexOf(currentTile);
       const b = pos + step;
       const range = a < 0 ? [end] : visible.slice(Math.min(a, b), Math.max(a, b) + 1);
-      setGridSelection(new Set([selectedGridTile, ...range.map(imageOf)]));
+      setGridSelection(
+        photoFilter.flat
+          ? new Set([activePhoto, ...range])
+          : new Set([selectedGridTile, ...range.map(imageOf)]),
+      );
       setGridScrollTarget({ id: end, n: Date.now(), block: "nearest" });
+      return;
+    }
+    // ⌥↑ / ⌥↓ in Grid: page up / down, a screenful of rows at a time.
+    if (
+      (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+      e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      viewMode === "grid"
+    ) {
+      e.preventDefault();
+      const visible = visibleTiles();
+      const cols = zoomToCols(zoom);
+      // Rows that fit in the grid's viewport, from a rendered tile.
+      const tile = document.querySelector<HTMLElement>("[data-tile-id]");
+      let scroller = tile?.parentElement ?? null;
+      while (scroller && scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement;
+      const rowH = tile ? tile.getBoundingClientRect().height + 8 : 0;
+      const rows = scroller && rowH ? Math.max(1, Math.floor(scroller.clientHeight / rowH)) : 3;
+      const pos = visible.indexOf(currentTile);
+      const target = (pos < 0 ? 0 : pos) + cols * rows * (e.key === "ArrowDown" ? 1 : -1);
+      const n = visible[Math.max(0, Math.min(visible.length - 1, target))];
+      if (n === undefined || n === currentTile) return;
+      selectTile(n);
+      gridRangeEndRef.current = n;
+      setGridScrollTarget({ id: n, n: Date.now(), block: "nearest" });
       return;
     }
     // ↑ / ↓ in Grid move the selection one row up / down (instead of scrolling
@@ -766,12 +831,35 @@ function Workspace({
   const selectPhoto = (id: number) => {
     changeImage(imageOf(id));
     setDupState({ image: imageOf(id), dup: dupOf(id) });
+    // Unstacked filmstrip: the selection starts at this very photo.
+    if (photoFilter.flat) setGridSelection(new Set([id]));
   };
   // Unstacked: a duplicate's own tile (grid, or ← / → anywhere).
+  // The selection holds photo ids here, so each duplicate tile selects on its own.
   const selectGridPhoto = (id: number, mode: "single" | "toggle" | "range") => {
     if (viewMode !== "grid") return selectPhoto(id);
-    selectInGrid(imageOf(id), mode);
-    if (mode === "single") setDupState({ image: imageOf(id), dup: dupOf(id) });
+    gridRangeEndRef.current = id;
+    if (mode === "range") {
+      // Range over the tiles the grid shows, from the primary photo (the anchor).
+      const tiles = gridImageIds()
+        .flatMap((img) => tilesOf(img, true))
+        .filter((t) => photoFilter.showPhoto(t));
+      const a = tiles.indexOf(activePhoto);
+      const b = tiles.indexOf(id);
+      if (a < 0 || b < 0) return;
+      setGridSelection(new Set([activePhoto, ...tiles.slice(Math.min(a, b), Math.max(a, b) + 1)]));
+      return; // keep the range anchor as the primary photo
+    }
+    if (mode === "single") setGridSelection(new Set([id]));
+    else
+      setGridSelection((prev) => {
+        const next = new Set(prev);
+        if (next.has(id) && next.size > 1) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    setSelectedGridTile(imageOf(id));
+    setDupState({ image: imageOf(id), dup: dupOf(id) });
   };
 
   const openInLoupe = (i: number) => {
@@ -859,7 +947,9 @@ function Workspace({
     surveyAvailable: actionStatuses.cull === "complete",
     canPaste: copiedEdits !== null,
     prepare: (id) => {
-      if (!gridSelection.has(id)) selectInGrid(id, "single");
+      if (gridSelection.has(id)) return;
+      if (photoFilter.flat) selectGridPhoto(id, "single");
+      else selectInGrid(id, "single");
     },
     rate: rateImages,
     ratingOf,
@@ -891,7 +981,10 @@ function Workspace({
     rotate: (ids, dir) => showToast(`Rotated ${photos(ids)} ${dir}`),
     copyEdits: (id) => copyEditsFrom(id),
     pasteEdits: pasteEditsTo,
-    exportTo: (ids, target) => showToast(`Exporting ${photos(ids)} to ${target}`),
+    exportTo: (ids, target) =>
+      target === "Folder"
+        ? openExportFolder(ids.length)
+        : showToast(`Exporting ${photos(ids)} to ${target}`),
     reveal: () => showToast("Revealed in Finder"),
     setAlbumCover: () => showToast("Album cover updated"),
     editCaptureTime: () => showToast("Edit Capture Time"),
@@ -978,6 +1071,13 @@ function Workspace({
       section: cull ? "Cull" : "Edit",
       run,
     });
+    // Views keys follow the Keyboard Shortcuts modal (dropped when unbound).
+    const mapped = (id: string, mapId: string, label: string, run: () => void) => {
+      const combo = comboFromMapKey(mapKeys.keys[mapId] ?? "");
+      return combo
+        ? [{ id: `menu.${id}`, combo, label, section: cull ? "Cull" : "Edit", run }]
+        : [];
+    };
     return [
       sc(
         "flag",
@@ -991,9 +1091,9 @@ function Workspace({
         "Add to Highlights",
         act((k, ids) => k.photoMenu.toggleHighlight(ids)),
       ),
-      sc(
+      ...mapped(
         "loupe",
-        "l",
+        "loupeView",
         "Open in Loupe View",
         act((k, ids) => k.viewMode !== "loupe" && k.photoMenu.openLoupe(ids[0])),
       ),
@@ -1008,9 +1108,9 @@ function Workspace({
               true,
             ),
           ]),
-      sc(
+      ...mapped(
         "survey",
-        "n",
+        "surveyMode",
         "Open in Survey Mode",
         act(
           (k, ids) =>
@@ -1047,13 +1147,13 @@ function Workspace({
         act((k, ids) => !k.photoMenu.busy && k.photoMenu.remove(ids)),
       ),
     ];
-  }, [appTab]);
-  // G: back to Grid from Loupe / Survey (every tab).
+  }, [appTab, mapKeys.keys]);
+  // G: back to Grid from Loupe / Survey (every tab). Key follows the modal.
   useShortcuts(
     () => [
       {
         id: "view.grid",
-        combo: { key: "g" },
+        combo: comboFromMapKey(mapKeys.keys.gridView ?? "") ?? { key: "" },
         label: "Go to Grid",
         section: "View",
         run: () => {
@@ -1063,8 +1163,116 @@ function Workspace({
           k.changeView("grid");
         },
       },
-    ],
-    [],
+    ].filter((sh) => sh.combo.key),
+    [mapKeys.keys],
+  );
+
+  // Drawer ( / ), Select none (⌘D) and Select all (⌘A), in Grid and Loupe.
+  const [loupeDrawerToggle, setLoupeDrawerToggle] = useState(0);
+  const navKeysRef = useRef({ viewMode, selectedGridTile, activePhoto, photoFilter });
+  navKeysRef.current = { viewMode, selectedGridTile, activePhoto, photoFilter };
+  useShortcuts(() => {
+    const guard = (fn: () => void) => () => {
+      if (cullKeysRef.current.blocked) return;
+      if (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return;
+      fn();
+    };
+    const list = [
+      {
+        id: "nav.drawer",
+        combo: comboFromMapKey(mapKeys.keys.drawer ?? ""),
+        label: "Show/Hide the right drawer",
+        run: guard(() => {
+          const { viewMode: v } = navKeysRef.current;
+          if (v === "grid") setGridPanelOpen((o) => !o);
+          else if (v === "loupe") setLoupeDrawerToggle((n) => n + 1);
+        }),
+      },
+      {
+        id: "nav.selectNone",
+        combo: comboFromMapKey(mapKeys.keys.selectNone ?? ""),
+        label: "Select none",
+        // The current photo stays the primary; everything else is dropped.
+        // Unstacked: the selection holds photo ids.
+        run: guard(() => {
+          const { photoFilter: pf, selectedGridTile: tile, activePhoto: photo } = navKeysRef.current;
+          setGridSelection(new Set([pf.flat ? photo : tile]));
+        }),
+      },
+      {
+        id: "nav.selectAll",
+        combo: { key: "a", mod: true },
+        label: "Select all",
+        run: guard(() => {
+          const { viewMode: v, photoFilter: pf, selectedGridTile: tile, activePhoto: photo } = navKeysRef.current;
+          if (v === "survey") return;
+          // Unstacked: the selection holds photo ids.
+          const byPhoto = pf.flat;
+          // Every image the filter bar shows: Loupe's filmstrip has the whole
+          // album, the grid its sample set.
+          const ids = (v === "loupe" ? Array.from({ length: albumImageCount() }, (_, i) => i) : gridImageIds())
+            .flatMap((id) => tilesOf(id, pf.flat))
+            .filter((id) => (pf.flat ? pf.showPhoto(id) : pf.showImage(id)))
+            .map((id) => (byPhoto ? id : imageOf(id)));
+          setGridSelection(new Set([byPhoto ? photo : tile, ...ids]));
+        }),
+      },
+    ];
+    return list
+      .filter((x) => x.combo)
+      .map((x) => ({ ...x, combo: x.combo!, section: "Navigation" }));
+  }, [mapKeys.keys]);
+
+  // Tool tabs (Crop, Masking, Retouch's Subject / Background / Patch) work
+  // from any tab and view: they go to Edit & Retouch, open Loupe on the
+  // current image and open the tool. Keys follow the Keyboard Shortcuts modal.
+  const toolKeysRef = useRef({
+    appTab,
+    viewMode,
+    selectedGridTile,
+    lastLoupeRail,
+    changeTab,
+    openInLoupe,
+  });
+  toolKeysRef.current = {
+    appTab,
+    viewMode,
+    selectedGridTile,
+    lastLoupeRail,
+    changeTab,
+    openInLoupe,
+  };
+  useShortcuts(
+    () =>
+      TOOL_TAB_SHORTCUTS.flatMap(({ id, rail, label }) => {
+        const combo = comboFromMapKey(mapKeys.keys[id] ?? "");
+        if (!combo) return [];
+        return [
+          {
+            id: `tool.${rail}`,
+            combo,
+            label,
+            section: "Navigation",
+            run: () => {
+              const k = toolKeysRef.current;
+              if (cullKeysRef.current.blocked) return;
+              if (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]'))
+                return;
+              // Crop / Masking already open: the same key goes back to the sliders.
+              const open =
+                k.appTab === "enhance" && k.viewMode === "loupe" && k.lastLoupeRail === rail;
+              if (open && (rail === "crop" || rail === "mask")) {
+                setRailRequest({ key: "edit", n: Date.now() });
+                return;
+              }
+              if (k.appTab !== "enhance") k.changeTab("enhance");
+              if (k.viewMode !== "loupe") k.openInLoupe(k.selectedGridTile);
+              setRailRequest({ key: rail, n: Date.now() });
+            },
+          },
+        ];
+      }),
+    [mapKeys.keys],
   );
 
   return (
@@ -1073,7 +1281,7 @@ function Workspace({
         <AlbumHistoryContext.Provider value={history}>
           {/* Renders edited thumbnails (filmstrip / grid / duplicates) for real. */}
           <EditedThumbsSync />
-          <SpeedEditContext.Provider value={speedEdit.target}>
+          <>
             <div className="flex h-screen flex-col bg-[#1a1a1a] text-neutral-300 font-sans select-none text-[13px]">
               {actionStatuses.cull === "complete" && <FaceDetectionRunner />}
               <TetherSetupModal />
@@ -1093,6 +1301,19 @@ function Workspace({
                 albumName={albumName}
                 onAdd={onAdd}
                 onOpenSettings={() => setSettingsOpen(true)}
+                exportProps={{
+                  count: gridSelection.size,
+                  // Banner: not edited yet (Cull only), until AI Editing has run.
+                  nudge: appTab === "cull" && actionStatuses.edit !== "complete" ? "edit" : null,
+                  // Edit & Retouch, on the AI Editing / AI Retouching panel.
+                  onNudge: (n) => {
+                    if (appTab !== "enhance") changeTab("enhance");
+                    setActiveRail(railForAction(layout, n));
+                    setGridPanelOpen(true);
+                  },
+                  onExport: (target, n) =>
+                    showToast(`Exporting ${n === 1 ? "1 photo" : `${n} photos`} to ${target}`),
+                }}
               />
 
               <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -1141,6 +1362,7 @@ function Workspace({
                     onSelectDup={(k) => setDupState({ image: selectedGridTile, dup: k })}
                     onSelectPhoto={selectPhoto}
                     railRequest={railRequest}
+                    drawerToggle={loupeDrawerToggle}
                     lastRail={lastLoupeRail}
                     onRailChange={setLastLoupeRail}
                     onOpenShortcuts={openShortcutsFromLoupe}
@@ -1239,15 +1461,7 @@ function Workspace({
                   cull={appTab === "cull"}
                 />
               )}
-              <QuickEditHud
-                visible={!!speedEdit.hud?.visible}
-                label={speedEdit.hud?.label ?? ""}
-                keyHint={speedEdit.activeId ? bindings[speedEdit.activeId] : undefined}
-                value={speedEdit.hud?.value ?? 0}
-                min={speedEdit.hud?.min ?? 0}
-                max={speedEdit.hud?.max ?? 100}
-                defaultValue={speedEdit.hud?.defaultValue ?? 0}
-              />
+              <SpeedEditHud />
               <SettingsDialog
                 open={settingsOpen}
                 onClose={() => setSettingsOpen(false)}
@@ -1256,7 +1470,7 @@ function Workspace({
 
               <UndoToast item={toast} onDone={clearToast} />
             </div>
-          </SpeedEditContext.Provider>
+          </>
         </AlbumHistoryContext.Provider>
       </PhotoFilterContext.Provider>
     </PhotoMenuContext.Provider>
@@ -1362,6 +1576,8 @@ function GridView({
               cols={zoomToCols(zoom)}
               ratings={ratings}
               showDuplicates={tab === "cull" && actionStatuses.cull === "complete"}
+              showEditStatus={tab === "enhance"}
+              allRetouched={actionStatuses.retouch === "complete"}
               activeId={activePhoto}
               onSelectPhoto={onSelectPhoto}
             />

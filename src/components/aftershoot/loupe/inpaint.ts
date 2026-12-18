@@ -61,6 +61,10 @@ const emit = () => {
   listeners.forEach((l) => l());
 };
 
+/** The photo shape each src's fills were last made at (thumbnails reuse them). */
+const srcAspects = new Map<string, number>();
+export const fillAspectOf = (src: string) => srcAspects.get(src);
+
 const keyOf = (src: string, comps: Component[], aspect: number) =>
   `${src}|${aspect.toFixed(3)}|${JSON.stringify(comps)}`;
 
@@ -83,6 +87,7 @@ function cropOf(b: [number, number, number, number], aspect: number): [number, n
  * blur, as before).
  */
 export function ensureFill(src: string, comps: Component[], aspect: number): Promise<Fill | null> {
+  srcAspects.set(src, aspect);
   const key = keyOf(src, comps, aspect);
   if (fills.has(key)) return Promise.resolve(fills.get(key)!);
   const run = running.get(key);
