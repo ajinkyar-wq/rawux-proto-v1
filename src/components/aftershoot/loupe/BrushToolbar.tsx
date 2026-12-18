@@ -186,7 +186,8 @@ export function SettingsPanel({
 // vertical on the left / right edges, horizontal on the top / bottom — with
 // its settings panel opening on the inner side. Dragging copied from the
 // ai-region-select prototype's DraggableToolbar.
-export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
+/** `dock`: the edge it sits on until dragged (default right, top). */
+export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; dock?: "left" | "right" }) {
   const { mode, off, toggleMode, size, clear, menu, setMenu } = brush;
   const [showSize, setShowSize] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -198,7 +199,7 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
   // Exact position once dragged; null = docked top-right (the default).
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [orientation, setOrientation] = useState<"vertical" | "horizontal">("vertical");
-  const [edge, setEdge] = useState<"left" | "right" | "top" | "bottom">("right");
+  const [edge, setEdge] = useState<"left" | "right" | "top" | "bottom">(dock);
   const [isDragging, setIsDragging] = useState(false);
   const vertical = orientation === "vertical";
 
@@ -311,12 +312,12 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
 
   const getPositionStyle = (): React.CSSProperties => {
     const cursor = isDragging ? "grabbing" : "grab";
-    if (!pos) return { right: 16, top: DOCK_TOP, cursor };
+    if (!pos) return dock === "left" ? { left: 16, top: DOCK_TOP, cursor } : { right: 16, top: DOCK_TOP, cursor };
     return { left: pos.x, top: pos.y, cursor };
   };
 
   const getPillStyle = (): React.CSSProperties => {
-    if (!pos) return { right: 16, top: 16 };
+    if (!pos) return dock === "left" ? { left: 16, top: 16 } : { right: 16, top: 16 };
     return vertical ? { left: pos.x, top: pos.y - reserve } : { left: pos.x - reserve, top: pos.y };
   };
 
@@ -329,14 +330,14 @@ export function BrushToolbar({ brush }: { brush: ToolbarBrush }) {
     const PANEL_WIDTH = 260;
     const bar = barRef.current;
     const trig = sizeBtnRef.current;
-    if (!bar || !trig) return { right: 16 + 46 + GAP, top: DOCK_TOP };
+    if (!bar || !trig) return dock === "left" ? { left: 16 + 46 + GAP, top: DOCK_TOP } : { right: 16 + 46 + GAP, top: DOCK_TOP };
     const b = bar.getBoundingClientRect();
     const t = trig.getBoundingClientRect();
     const x = bar.offsetLeft;
     const y = bar.offsetTop;
     const cx = x + (t.left - b.left) + t.width / 2;
     const cy = y + (t.top - b.top) + t.height / 2;
-    switch (pos ? edge : "right") {
+    switch (pos ? edge : dock) {
       case "left":
         return { left: x + bar.offsetWidth + GAP, top: cy, transform: "translateY(-50%)" };
       case "right":

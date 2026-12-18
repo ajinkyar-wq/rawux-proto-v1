@@ -32,12 +32,23 @@ const UNSCALE = { transform: "scale(calc(1 / var(--k, 1)))" } as const;
 // blue dot / square: just the icon, no circle, like every other mask's pin.
 const useIconPins = () => useMaskVersionId() <= 3;
 const ICON_PIN =
-  "pointer-events-auto absolute flex h-[28px] w-[28px] -translate-x-1/2 -translate-y-1/2 items-center justify-center [filter:drop-shadow(0_0.5px_1px_rgba(0,0,0,0.55))_drop-shadow(0_2px_6px_rgba(0,0,0,0.35))] hover:scale-110 transition-transform";
-const ICON_PIN_ACTIVE = "#4c8dff";
-const ICON_PIN_IDLE = "rgba(255,255,255,0.94)";
+  "pointer-events-auto absolute flex h-[24px] w-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center [filter:drop-shadow(0_0.5px_1px_rgba(0,0,0,0.55))_drop-shadow(0_2px_6px_rgba(0,0,0,0.35))] hover:scale-110 transition-transform";
+const ICON_PIN_SELECTED = { width: 24, height: 24, background: "#ffffff", color: "#1c1c1e", borderRadius: 9999, boxShadow: "0 0 0 1px rgba(0,0,0,0.45), 0 2px 6px rgba(0,0,0,0.35)" } as const;
+// Not selected — no background: a white icon with a thin dark outline drawn
+// round its own shape (see GLYPH_OUTLINE), so it reads on white sky and black.
+const ICON_PIN_UNSEL = { color: "#ffffff" } as const;
+/** A crisp outline hugging the glyph (stroke painted under the fill). */
+const GLYPH_OUTLINE = {
+  stroke: "rgba(0,0,0,0.72)",
+  strokeWidth: 32,
+  strokeLinejoin: "round",
+  paintOrder: "stroke",
+  overflow: "visible",
+} as const;
+
 function GradientGlyph({ kind, active }: { kind: "linear" | "radial"; active?: boolean }) {
   const I = kind === "linear" ? Gradient : CircleHalf;
-  return <I size={20} weight="fill" aria-hidden />;
+  return <I size={active ? 14 : 16} weight="fill" aria-hidden style={active ? undefined : GLYPH_OUTLINE} />;
 }
 
 const cursorForAngle = (deg: number) => {
@@ -151,7 +162,7 @@ export function LinearGradientHandles({ maskId, compId, shape, box, k, toPt, tra
       {iconPins ? (
         <div
           className={`${ICON_PIN} cursor-move hover:scale-110 ${dragging === "move-center" ? "scale-110" : ""}`}
-          style={{ left: center.x, top: center.y, color: ICON_PIN_ACTIVE, ...UNSCALE }}
+          style={{ left: center.x, top: center.y, ...ICON_PIN_SELECTED, ...UNSCALE }}
           onPointerDown={(e) => down(e, "move-center")}
         >
           <GradientGlyph kind="linear" active />
@@ -329,7 +340,7 @@ export function RadialGradientHandles({
       {iconPins ? (
         <div
           className={`${ICON_PIN} cursor-move hover:scale-110 ${dragging === "move-center" ? "scale-110" : ""}`}
-          style={{ left: center.x, top: center.y, zIndex: 5, color: ICON_PIN_ACTIVE, ...UNSCALE }}
+          style={{ left: center.x, top: center.y, zIndex: 5, ...ICON_PIN_SELECTED, ...UNSCALE }}
           onPointerDown={(e) => down(e, "move-center")}
         >
           <GradientGlyph kind="radial" active />
@@ -418,7 +429,7 @@ export function GradientPin({
       <div
         {...common}
         className={`${ICON_PIN} ${selected ? "cursor-move" : "cursor-pointer"} hover:scale-110`}
-        style={{ ...common.style, color: selected ? ICON_PIN_ACTIVE : ICON_PIN_IDLE }}
+        style={{ ...common.style, ...(selected ? ICON_PIN_SELECTED : ICON_PIN_UNSEL) }}
       >
         <GradientGlyph kind={kind} active={selected} />
       </div>

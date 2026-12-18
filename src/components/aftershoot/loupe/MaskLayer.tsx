@@ -1147,10 +1147,14 @@ export function MaskLayer({
                     const sh = c.shape as Extract<Shape, { t: "linear" | "radial" }>;
                     const [x, y] = sh.t === "linear" ? [(sh.x1 + sh.x2) / 2, (sh.y1 + sh.y2) / 2] : [sh.cx, sh.cy];
                     return (
-                      <GradientPin key={c.id} kind={sh.t} x={x} y={y} selected onSelect={() => maskActions.select(m.id, c.id)} />
+                      // Versions 1–3: only the one thing you're editing gets the circle.
+                      <GradientPin key={c.id} kind={sh.t} x={x} y={y} selected={!iconPins} onSelect={() => maskActions.select(m.id, c.id)} />
                     );
                   });
                 if (first && (first.shape.t === "linear" || first.shape.t === "radial")) return gradPins;
+                // Editing a gradient in this mask: its handle is the selected
+                // thing, so the mask's own icon drops its circle.
+                const pinLit = !(sel.comp && (sel.comp.shape.t === "linear" || sel.comp.shape.t === "radial"));
                 return [
                   ...gradPins,
                   <button
@@ -1163,9 +1167,9 @@ export function MaskLayer({
                     onPointerDown={stopDown}
                     onClick={() => maskActions.select(m.id, m.components[0]?.id ?? null, "mask")}
                     className={iconPins ? PIN_ICON_CLASS : "absolute h-[14px] w-[14px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6),0_1px_4px_rgba(0,0,0,0.6)]"}
-                    style={{ left: `${pin[0] * 100}%`, top: `${pin[1] * 100}%`, ...(iconPins ? { color: PIN_ICON_ACTIVE } : { background: "#3b82f6" }), zIndex: 3, opacity: m.hidden ? 0.5 : 1, ...unscale() }}
+                    style={{ left: `${pin[0] * 100}%`, top: `${pin[1] * 100}%`, ...(iconPins ? (pinLit ? PIN_ICON_SELECTED : PIN_ICON_UNSEL) : { background: "#3b82f6" }), zIndex: 3, opacity: m.hidden ? 0.5 : 1, ...unscale() }}
                   >
-                    {iconPins && <PinIcon kind={first?.kind} active />}
+                    {iconPins && <PinIcon kind={first?.kind} active={pinLit} />}
                   </button>,
                 ];
               }
@@ -1194,7 +1198,7 @@ export function MaskLayer({
                   style={{
                     left: `${pin[0] * 100}%`,
                     top: `${pin[1] * 100}%`,
-                    ...(iconPins ? { color: active ? PIN_ICON_ACTIVE : PIN_ICON_IDLE } : { background: active ? "#3b82f6" : "rgba(0,0,0,0.55)" }),
+                    ...(iconPins ? { ...(active ? PIN_ICON_SELECTED : PIN_ICON_UNSEL) } : { background: active ? "#3b82f6" : "rgba(0,0,0,0.55)" }),
                     zIndex: 3,
                     opacity: m.hidden ? 0.5 : 1,
                     ...unscale(),
@@ -1374,10 +1378,11 @@ export function MaskBrushToolbar({
   docked = false,
   noTools = false,
   title,
-}: { docked?: boolean; noTools?: boolean; title?: string } = {}) {
+  dock,
+}: { docked?: boolean; noTools?: boolean; title?: string; dock?: "left" | "right" } = {}) {
   // noTools: no Brush / Object tool picks (Version 2 picks tools from Add / Subtract).
   const brush = useMaskBrush(docked || noTools);
-  return docked ? <BrushToolbarDocked brush={brush} title={title} /> : <BrushToolbar brush={brush} />;
+  return docked ? <BrushToolbarDocked brush={brush} title={title} /> : <BrushToolbar brush={brush} dock={dock} />;
 }
 
 /** Masking's brush / object tool state as the toolbars need it (also used by
@@ -1493,11 +1498,15 @@ export function useMaskBrush(docked = false): ToolbarBrush {
 }
 
 // Versions 1–3: the marker on the photo shows the mask's icon instead of a
-// plain dot — just the icon (white, blue when selected) with a soft shadow.
+// plain dot — just the icon with a soft shadow; the selected mask's icon sits
+// in a white circle (dark icon).
 const PIN_ICON_CLASS =
-  "absolute flex h-[28px] w-[28px] -translate-x-1/2 -translate-y-1/2 items-center justify-center [filter:drop-shadow(0_0.5px_1px_rgba(0,0,0,0.55))_drop-shadow(0_2px_6px_rgba(0,0,0,0.35))] hover:scale-110 transition-[opacity,transform] hover:opacity-100";
-const PIN_ICON_IDLE = "rgba(255,255,255,0.94)";
-const PIN_ICON_ACTIVE = "#4c8dff";
+  "absolute flex h-[24px] w-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center [filter:drop-shadow(0_0.5px_1px_rgba(0,0,0,0.55))_drop-shadow(0_2px_6px_rgba(0,0,0,0.35))] hover:scale-110 transition-[opacity,transform] hover:opacity-100";
+/** Selected: the icon sits in a white circle, dark icon. */
+const PIN_ICON_SELECTED = { width: 24, height: 24, background: "#ffffff", color: "#1c1c1e", borderRadius: 9999, boxShadow: "0 0 0 1px rgba(0,0,0,0.45), 0 2px 6px rgba(0,0,0,0.35)" } as const;
+// Not selected — no background: a white icon with a thin dark outline drawn
+// round its own shape (see GLYPH_OUTLINE), so it reads on white sky and black.
+const PIN_ICON_UNSEL = { color: "#ffffff" } as const;
 
 const PIN_ICONS: Partial<Record<ToolKind, Icon>> = {
   subject: User,
@@ -1515,7 +1524,16 @@ const PIN_ICONS: Partial<Record<ToolKind, Icon>> = {
   lasso: Lasso,
 };
 
+/** A crisp outline hugging the glyph (stroke painted under the fill). */
+const GLYPH_OUTLINE = {
+  stroke: "rgba(0,0,0,0.72)",
+  strokeWidth: 32,
+  strokeLinejoin: "round",
+  paintOrder: "stroke",
+  overflow: "visible",
+} as const;
+
 function PinIcon({ kind, active }: { kind: ToolKind | undefined; active?: boolean }) {
   const I = (kind && PIN_ICONS[kind]) || PaintBrush;
-  return <I size={20} weight="fill" aria-hidden />;
+  return <I size={active ? 14 : 16} weight="fill" aria-hidden style={active ? undefined : GLYPH_OUTLINE} />;
 }

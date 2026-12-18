@@ -22,6 +22,7 @@ import { useWbPickerActive, wbPicker } from "./wb-picker";
 import { MaskLayer } from "./MaskLayer";
 import {
   MaskBrushBarV2,
+  MaskObjectBar,
   MaskCanvasBar,
   MaskDock,
   MaskListFloat,
@@ -695,6 +696,8 @@ export function LoupeView({
                       {activeRail === "mask" && <MaskCanvasBar />}
                       {/* Version 2: the floating brush bar while a brush / object tool is in use. */}
                       {activeRail === "mask" && <MaskBrushBarV2 />}
+                      {/* Other versions: Object Box / Object Brush settings float here too. */}
+                      {activeRail === "mask" && <MaskObjectBar />}
                       {/* Masking, Version 5: the dock of masks under the photo; Version 6: its messages. */}
                       {activeRail === "mask" && <MaskDock />}
                       {activeRail === "mask" && <MaskToast />}
