@@ -547,11 +547,12 @@ function ToolCard({ b }: { b: MaskBlocks }) {
     <div
       ref={cardRef}
       // Its settings' pop-outs keep clear of the notch (see ScrubField).
+      // Out of the way while the mask's sliders are in use, as the Masks card.
       data-notch-card
       {...STOP_PHOTO}
       // Not moved: in the corner stack (MaskFloatingBlocks), in its flow.
       style={pos ? { left: pos.x, top: pos.y } : undefined}
-      className={`pointer-events-auto ${pos ? "absolute max-h-[calc(100%-24px)]" : "relative min-h-0"} z-[31] flex flex-col gap-2 rounded-lg rounded-tl-none border border-white/[0.08] bg-[#1a1a1a] pt-1 shadow-2xl shadow-black/50 ${
+      className={`pointer-events-auto ${pos ? "absolute max-h-[calc(100%-24px)]" : "relative min-h-0"} z-[31] flex flex-col gap-2 rounded-lg rounded-tl-none border border-white/[0.08] bg-[#1a1a1a] pt-1 shadow-2xl shadow-black/50 transition-opacity duration-150 [body.as-mask-adjusting_&]:pointer-events-none [body.as-mask-adjusting_&]:opacity-0 ${
         // Collapsed: 60px (the 46px buttons + 6px each side), tighter top and bottom.
         collapsed ? "w-fit px-1.5 pb-2" : "w-[264px] px-3 pb-3"
       }`}
@@ -1058,9 +1059,11 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
     />
   );
 
+  // Floating: out of the way while the mask's sliders are in use
+  // (body.as-mask-adjusting), as everything else on the photo.
   const floatBox = (w: string, px = "px-3") =>
     // Above the Version pill (z-30), so the notch is never hidden behind it.
-    `pointer-events-auto ${pos ? "absolute max-h-[calc(100%-24px)]" : "relative min-h-0"} z-[31] flex ${w} flex-col gap-2 rounded-lg rounded-tl-none border border-white/[0.08] bg-[#1a1a1a] ${px} pb-3 pt-1 shadow-2xl shadow-black/50`;
+    `pointer-events-auto ${pos ? "absolute max-h-[calc(100%-24px)]" : "relative min-h-0"} z-[31] flex ${w} flex-col gap-2 rounded-lg rounded-tl-none border border-white/[0.08] bg-[#1a1a1a] ${px} pb-3 pt-1 shadow-2xl shadow-black/50 transition-opacity duration-150 [body.as-mask-adjusting_&]:pointer-events-none [body.as-mask-adjusting_&]:opacity-0`;
   const stopPhoto = docked ? {} : STOP_PHOTO;
   // Not moved: in the corner stack (MaskFloatingBlocks), 5px off the top bar
   // and the side panel, in its flow.
