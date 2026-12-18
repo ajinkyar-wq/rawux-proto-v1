@@ -243,12 +243,23 @@ function ScrubField({
   const byPointer = useRef(false);
   const [kbFocus, setKbFocus] = useState(false);
   // Running value while dragging (unrounded, so slow / fine drags still move).
-  const acc = useRef<{ at: number; v: number } | null>(null);
+  const acc = useRef<{ v: number } | null>(null);
   const span = max - min;
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
   const set = (v: number) => onChange(Math.round(clamp(v)));
   // Drag is always sideways (right = more), matching the pop-out's flat slider.
-  const along = (e: { clientX: number }) => e.clientX;
+  // Read as movement, not position: from the press, the pointer is locked
+  // (hidden and held in place, as in Lightroom / Photoshop's scrubby sliders),
+  // so it never runs off the screen or over the photo, and comes back where
+  // it was pressed when let go.
+  // Hidden and locked the moment it's pressed: hidden at once by the cursor
+  // style (the lock itself takes a moment to apply), so it never shows moving.
+  const unlock = () => {
+    if (ref.current) ref.current.style.cursor = "";
+    document.body.style.cursor = "";
+    if (document.pointerLockElement === ref.current) document.exitPointerLock();
+  };
+  useEffect(() => unlock, []);
   // Latest props for the wheel listener (added once, non-passive).
   const live = useRef({ value, set, disabled });
   live.current = { value, set, disabled };
@@ -359,24 +370,31 @@ function ScrubField({
         byPointer.current = true;
         e.currentTarget.focus();
         byPointer.current = false;
-        acc.current = { at: along(e), v: value };
+        acc.current = { v: value };
+        e.currentTarget.style.cursor = "none";
+        document.body.style.cursor = "none";
+        // A promise in newer browsers; a refusal just leaves it hidden by style.
+        void Promise.resolve(e.currentTarget.requestPointerLock()).catch(() => undefined);
         setDrag(true);
       }}
       onPointerMove={(e) => {
         const a = acc.current;
         if (!a) return;
-        const d = along(e) - a.at;
-        a.at = along(e);
+        const d = e.movementX;
+        // Browsers can report one stray jump as the lock starts: skip it.
+        if (!d || Math.abs(d) > 120) return;
         a.v = clamp(a.v + (d * span * (e.shiftKey ? 0.2 : 1)) / PX_RANGE);
         set(a.v);
       }}
       onPointerUp={() => {
         acc.current = null;
         setDrag(false);
+        unlock();
       }}
       onPointerCancel={() => {
         acc.current = null;
         setDrag(false);
+        unlock();
       }}
       onDoubleClick={() => !disabled && set(initial)}
       onKeyDown={(e) => {

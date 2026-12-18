@@ -924,8 +924,7 @@ export function MaskLayer({
               style={{ opacity: 0, zIndex: 4 }}
             >
               {/* Inner ring = brush size (full strength); outer ring = where the
-                  feather fades out, outside the size, as in Lightroom. The
-                  inside is tinted by the opacity (flow), so changing it shows. */}
+                  feather fades out, outside the size, as in Lightroom. */}
               <div
                 className="absolute rounded-full border border-white shadow-[0_0_0_1px_rgba(0,0,0,0.5)]"
                 style={{
@@ -934,7 +933,6 @@ export function MaskLayer({
                   left: -cursorPx / 2,
                   top: -cursorPx / 2,
                   borderWidth: 1 / k,
-                  background: `rgba(255,255,255,${(ui.brush.flow * 0.35).toFixed(3)})`,
                 }}
               />
               {ui.brush.feather > 0.01 && (
