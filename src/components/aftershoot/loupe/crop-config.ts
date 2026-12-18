@@ -338,6 +338,34 @@ export const shotCrop = (_image: number): CropRect => FULL;
 /** Width:height of a crop of an image's photo. */
 export const cropAspect = (c: CropRect, image: number) => (c.w / c.h) * orientedAspect(image, c.o);
 
+// Filmstrip tiles follow the crop's shape, but only between these ratios: a
+// panorama crop would otherwise take a huge stretch of the strip, and a sliver
+// crop would be a hairline. Beyond them the tile stops at the limit and the
+// photo sits centred inside it with space around (above/below when too wide,
+// either side when too thin). 16:9, 2:1, 3:1, 4:1, 4:5, 9:16 all still fill their tile.
+export const STRIP_TILE_MAX_ASPECT = 4;
+export const STRIP_TILE_MIN_ASPECT = 1 / 2;
+
+/**
+ * A strip tile's box width and the photo's size inside it, as multiples of the
+ * tile height (so CSS can scale them with the height, no re-render).
+ */
+export function stripTileRatios(aspect: number) {
+  const a = aspect > 0 && Number.isFinite(aspect) ? aspect : 3 / 2;
+  const box = Math.min(STRIP_TILE_MAX_ASPECT, Math.max(STRIP_TILE_MIN_ASPECT, a));
+  return a > STRIP_TILE_MAX_ASPECT ? { box, photoW: box, photoH: box / a } : { box, photoW: a, photoH: 1 };
+}
+
+/** stripTileRatios in pixels, for a tile height. */
+export function stripTileFit(height: number, aspect: number) {
+  const r = stripTileRatios(aspect);
+  return {
+    boxWidth: Math.round(height * r.box),
+    photoWidth: Math.round(height * r.photoW),
+    photoHeight: Math.round(height * r.photoH),
+  };
+}
+
 /** Straightening angle (degrees) for an image: 0–100 slider, centre = 0°, ±45°. */
 export function straightenOf(history: AlbumHistory | null, image: number): number {
   const pos = history?.getValue(image, CROP_KEYS.straighten) ?? 50;

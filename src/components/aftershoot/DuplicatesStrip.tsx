@@ -3,7 +3,7 @@ import { ChevronDown, GalleryVerticalEnd } from "lucide-react";
 import { photoUrl } from "./cull-data";
 import { useAlbumHistoryContext } from "./history/album-history";
 import { CroppedPhoto } from "./loupe/CroppedPhoto";
-import { cropAspect, cropOf } from "./loupe/crop-config";
+import { cropAspect, cropOf, stripTileFit } from "./loupe/crop-config";
 import { editLookOf } from "./loupe/edit-preview";
 import { IconTooltip } from "./IconTooltip";
 import { dupId, duplicateCount, stackOrder } from "./duplicates";
@@ -157,7 +157,9 @@ function FilmstripRow({
   const editsOf = (k: number) => {
     const id = dupId(image, k);
     const crop = cropOf(history, id);
-    return { id, crop, look: editLookOf(history, id), width: Math.round(tileHeight * cropAspect(crop, image)) || tileWidth };
+    // Held between 1:2 and 4:1 like the filmstrip; extreme crops sit centred inside.
+    const fit = stripTileFit(tileHeight, cropAspect(crop, image));
+    return { id, crop, look: editLookOf(history, id), width: fit.boxWidth || tileWidth, photoWidth: fit.photoWidth, photoHeight: fit.photoHeight };
   };
   // Options only apply where the menu is shown (loupe).
   const prefs = useDupStripPrefs();
@@ -203,7 +205,7 @@ function FilmstripRow({
                 onClick={() => onSelect?.(i)}
                 ref={i === selectedIndex ? selectedRef : undefined}
                 style={{ height: tileHeight, width: ed.width }}
-                className={`relative shrink-0 overflow-hidden rounded-[3px] bg-[#242424] ${
+                className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-[3px] bg-[#242424] ${
                   onSelect ? "cursor-pointer" : ""
                 } ${
                   i === selectedIndex
@@ -217,7 +219,8 @@ function FilmstripRow({
                   look={ed.look}
                   image={image}
                   photoId={ed.id}
-                  className="h-full w-full"
+                  className="shrink-0"
+                  style={{ width: ed.photoWidth, height: ed.photoHeight }}
                 />
               </button>
               {showBars && (

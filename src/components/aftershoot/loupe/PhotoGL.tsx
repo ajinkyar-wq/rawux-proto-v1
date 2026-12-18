@@ -449,6 +449,21 @@ type Shared = {
   inUse: boolean;
 };
 let shared: Shared | null = null;
+
+// Everything draw() reads, as one string. Mask canvases are cached and
+// replaced (never repainted) when a mask changes, so their identity stands
+// for their content — the same test draw() uses to re-upload them.
+const canvasIds = new WeakMap<HTMLCanvasElement, number>();
+let nextCanvasId = 1;
+function pixelSig(size: { w: number; h: number; src: string }, params: EditParams | null, masks: GLMask[]) {
+  let sig = `${size.src}|${size.w}x${size.h}|${JSON.stringify(params)}`;
+  for (const m of masks) {
+    let id = canvasIds.get(m.canvas);
+    if (!id) canvasIds.set(m.canvas, (id = nextCanvasId++));
+    sig += `|${id}:${m.p.join(",")}`;
+  }
+  return sig;
+}
 function acquire(): Shared {
   // Marked in use on mount (not here: render may run twice in dev).
   if (shared && !shared.inUse && !shared.failed) return shared;
@@ -579,10 +594,18 @@ export function PhotoGL({
     if (px) onHist.current?.(binPixels(px));
     else if (s.hist?.fence) pollRaf.current = requestAnimationFrame(poll);
   };
-  const drawNow = () => {
+  // What the last draw showed. The canvas is full resolution and only scaled
+  // by CSS, so a render that changes nothing here (the loupe box resizing as
+  // the filmstrip is dragged, panels opening, selection…) keeps the frame on
+  // screen instead of paying a full-res GPU pass + histogram readback.
+  const drawnSig = useRef("");
+  const drawNow = (force = false) => {
     const s = st.current;
     const cv = canvasRef.current;
     if (!s || !cv || !size || size.src !== src || failed.current) return;
+    const sig = pixelSig(size, latest.current.params, latest.current.masks);
+    if (!force && sig === drawnSig.current) return;
+    drawnSig.current = sig;
     if (cv.width !== size.w) cv.width = size.w;
     if (cv.height !== size.h) cv.height = size.h;
     draw(s, size.w, size.h, latest.current.params, latest.current.masks);
@@ -594,7 +617,7 @@ export function PhotoGL({
       if (!pollRaf.current) pollRaf.current = requestAnimationFrame(poll);
     } else {
       // Make sure the final state is measured once things settle.
-      trailing.current = window.setTimeout(drawNow, 140);
+      trailing.current = window.setTimeout(() => drawNow(true), 140);
     }
   };
   useEffect(
@@ -605,7 +628,7 @@ export function PhotoGL({
     [],
   );
 
-  // Redraw on every render (a single cheap pass) before the browser paints.
+  // Redraw before the browser paints, whenever the pixels would change.
   useLayoutEffect(() => drawNow());
 
   const ready = !!size && size.src === src && !failed.current;

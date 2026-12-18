@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { editLookOf } from "./edit-preview";
 import { BottomBar } from "../BottomBar";
 import { dupId, duplicateCount, photoName, stackOrder } from "../duplicates";
@@ -171,23 +171,32 @@ export function LoupeView({
     }
     setActiveFace(null);
   }, [selectedIndex]);
-  const faceControls: FaceControls = {
-    active: activeFace,
-    onSelect: (k) => {
-      if (activeFace === k) {
-        setActiveFace(null);
-        setActualZoom(null);
-      } else {
-        setActiveFace(k);
-        setActualZoom(fitPercent * (faceZoomPercent(selectedIndex, k) / 100));
-      }
-    },
-    size: faceSize,
-    onSize: setFaceSize,
-    scores: faceScores,
-    onScores: setFaceScores,
-    panelStyle: true,
-  };
+  // Stable while only the fit % changes (the loupe resizing as the filmstrip
+  // is dragged), so the memoized side panel doesn't re-render with it: the
+  // click reads the live fit % / image from a ref.
+  // Filled in below, once fitPercent is declared.
+  const faceLive = useRef({ fitPercent: 100, selectedIndex, activeFace });
+  const faceControls: FaceControls = useMemo(
+    () => ({
+      active: activeFace,
+      onSelect: (k) => {
+        const live = faceLive.current;
+        if (live.activeFace === k) {
+          setActiveFace(null);
+          setActualZoom(null);
+        } else {
+          setActiveFace(k);
+          setActualZoom(live.fitPercent * (faceZoomPercent(live.selectedIndex, k) / 100));
+        }
+      },
+      size: faceSize,
+      onSize: setFaceSize,
+      scores: faceScores,
+      onScores: setFaceScores,
+      panelStyle: true,
+    }),
+    [activeFace, faceSize, faceScores],
+  );
   // Floating image info card (stays open while you move between photos).
   const [infoOpen, setInfoOpen] = useState(false);
   useEffect(() => {
@@ -197,6 +206,7 @@ export function LoupeView({
     return () => window.removeEventListener("keydown", onKey);
   }, [infoOpen]);
   const [fitPercent, setFitPercent] = useState(100);
+  faceLive.current = { fitPercent, selectedIndex, activeFace };
   // Option + Right / Left: zoom to the next / previous key face (wraps around).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

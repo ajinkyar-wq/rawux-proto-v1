@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Settings as SettingsIcon } from "lucide-react";
 import { CaretUp } from "@phosphor-icons/react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -56,7 +56,9 @@ export type LoupeAIState = {
   cullFiltersVisible: boolean;
 };
 
-export function LoupeRailPanel({
+// Memoized: the loupe re-renders on every resize (its fit % readout), which
+// would otherwise re-render every slider in the panel while the filmstrip is dragged.
+export const LoupeRailPanel = memo(function LoupeRailPanel({
   activeRail,
   selectedIndex = 0,
   editImage,
@@ -136,7 +138,7 @@ export function LoupeRailPanel({
       )}
     </FlyoutHost>
   );
-}
+});
 
 function LoupeRailPanelBody({
   activeRail,

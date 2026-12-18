@@ -2,7 +2,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } f
 import { CULL_IMAGES, photoUrl } from "../cull-data";
 import { ratingColorHex } from "../rating";
 import { useAlbumHistoryContext } from "../history/album-history";
-import { cropAspect, effectiveCropOf, straightenOf, type CropRect } from "./crop-config";
+import { cropAspect, effectiveCropOf, straightenOf, stripTileRatios, type CropRect } from "./crop-config";
 import { editLookOf, type EditLook } from "./edit-preview";
 import { CroppedPhoto } from "./CroppedPhoto";
 import { PhotoContextMenu, PhotoMenuContext } from "../PhotoContextMenu";
@@ -15,7 +15,9 @@ import { BandaidIcon, editStatusMap, statusIn } from "../edit-status";
 
 // Horizontal filmstrip of all images in the album, Lightroom style: every
 // thumbnail is the same height and as wide as its photo's (cropped) shape, so
-// a square crop is narrow and a 16:9 crop is wide. Selected tile outlined
+// a square crop is narrow and a 16:9 crop is wide. Extreme crops are held
+// between 1:2 and 4:1 (stripTileFit): a panorama letterboxes inside a 4:1
+// tile, a sliver sits centred in a 1:2 one. Selected tile outlined
 // white; clicking a tile switches the loupe to that image. Height is
 // drag-resizable via the grab handle on its top edge (double-click resets).
 // Top edge keeps generous breathing room; the bottom edge is tight so the
@@ -45,7 +47,9 @@ function tileRating(i: number) {
   return CULL_IMAGES[i % CULL_IMAGES.length].rating;
 }
 
-export function AlbumFilmstrip({
+// Memoized: the loupe re-renders on every resize (its fit % readout), and
+// rebuilding ~600 tiles each time made dragging the strip stutter.
+export const AlbumFilmstrip = memo(function AlbumFilmstrip({
   selectedIndex,
   onSelect,
   cullComplete = false,
@@ -89,6 +93,7 @@ export function AlbumFilmstrip({
   const ratingOf = useContext(PhotoMenuContext)?.ratingOf ?? tileRating;
   // A tethered album shows its captures instead of the sample album.
   const tetherShots = useTetherShots();
+  const rootRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const [stripHeight, setStripHeightState] = useState(() => Math.max(MIN_HEIGHT, savedHeight));
@@ -105,7 +110,8 @@ export function AlbumFilmstrip({
   const PILL_H = cullComplete ? 4 : 0;
   const PILL_GAP = cullComplete ? 4 : 0;
   // The image keeps a ~16:10 ratio and scales with the strip height as it's dragged.
-  const tileHeight = stripHeight - TOP_PAD - BOTTOM_PAD - PILL_H - PILL_GAP;
+  const tileHeightFor = (h: number) => h - TOP_PAD - BOTTOM_PAD - PILL_H - PILL_GAP;
+  const tileHeight = tileHeightFor(stripHeight);
   // Crops live in the album history (per image, revert on Undo).
   const history = useAlbumHistoryContext();
   // Edited / Retouched chips: every photo's status in one pass, only when edits change.
@@ -148,22 +154,40 @@ export function AlbumFilmstrip({
     // Re-centre when the strip height or any crop (tile widths) changes.
   }, [tileHeight, history?.cursor]);
 
-  // Drag the top edge to grow the strip upward / shrink it downward.
+  // Drag the top edge to grow the strip upward / shrink it downward. While
+  // dragging, the height goes straight onto the DOM (strip height + the
+  // tiles' --film-tile-h) so no React render runs per pointer move; the state
+  // catches up once, on release.
   function startResize(e: React.PointerEvent) {
     e.preventDefault();
     const startY = e.clientY;
     const startHeight = stripHeight;
+    let latest = startHeight;
+    let frame = 0;
     setResizing(true);
     // Keep the resize cursor everywhere while dragging, not just on the handle.
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = "ns-resize";
 
+    const apply = () => {
+      frame = 0;
+      const root = rootRef.current;
+      const scroller = scrollerRef.current;
+      if (!root || !scroller) return;
+      root.style.height = `${latest}px`;
+      scroller.style.setProperty("--film-tile-h", `${tileHeightFor(latest)}px`);
+      centerSelected("auto");
+    };
     function onMove(ev: PointerEvent) {
       // Dragging up (smaller clientY) makes the strip taller.
-      const next = startHeight + (startY - ev.clientY);
-      setStripHeight(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, next)));
+      latest = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, startHeight + (startY - ev.clientY)));
+      // At most once per frame, however fast the pointer reports.
+      if (!frame) frame = requestAnimationFrame(apply);
     }
     function onUp() {
+      if (frame) cancelAnimationFrame(frame);
+      apply();
+      setStripHeight(latest);
       setResizing(false);
       document.body.style.cursor = prevCursor;
       window.removeEventListener("pointermove", onMove);
@@ -175,6 +199,7 @@ export function AlbumFilmstrip({
 
   return (
     <div
+      ref={rootRef}
       className="relative shrink-0 border-t border-white/[0.05] bg-[#1c1c1c]"
       style={{ height: stripHeight }}
     >
@@ -201,7 +226,9 @@ export function AlbumFilmstrip({
       <div
         ref={scrollerRef}
         className="flex h-full items-start justify-start gap-1.5 overflow-x-auto overflow-y-hidden px-2 [scrollbar-color:rgba(255,255,255,0.25)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-white/25 [&::-webkit-scrollbar]:h-1"
-        style={{ paddingTop: TOP_PAD, paddingBottom: BOTTOM_PAD }}
+        // Tiles size off this variable (see FilmTile), so resizing the strip
+        // re-renders none of the ~600 tiles: only this one style changes.
+        style={{ paddingTop: TOP_PAD, paddingBottom: BOTTOM_PAD, ["--film-tile-h" as string]: `${tileHeight}px` }}
       >
         {Array.from({ length: tetherShots?.length ?? ALBUM_TILE_COUNT }).flatMap((_, image) =>
           tilesOf(image, flat).map((id) => {
@@ -210,8 +237,9 @@ export function AlbumFilmstrip({
             // The applied crop: constrained to the straightened photo, as in the loupe.
             const crop = effectiveCropOf(history, id);
             const rotation = straightenOf(history, id);
-            const photoWidth = Math.round(tileHeight * cropAspect(crop, i));
-            const width = showEditStatus ? Math.max(photoWidth, MIN_STATUS_TILE_W) : photoWidth;
+            const fit = stripTileRatios(cropAspect(crop, i));
+            const minWidth = showEditStatus ? MIN_STATUS_TILE_W : 0;
+            const width = Math.max(tileHeight * fit.box, minWidth);
             const current = flat ? id === active : i === selectedIndex;
             // Stacked, the multi-selection holds album images; unstacked, photo ids.
             const picked = flat
@@ -225,9 +253,10 @@ export function AlbumFilmstrip({
                 key={id}
                 id={id}
                 image={i}
-                width={width}
-                photoWidth={photoWidth}
-                height={tileHeight}
+                box={fit.box}
+                photoW={fit.photoW}
+                photoH={fit.photoH}
+                minWidth={minWidth}
                 crop={crop}
                 rotation={rotation}
                 cropKey={`${crop.x},${crop.y},${crop.w},${crop.h},${crop.o ? `${crop.o.q}${+crop.o.fh}${+crop.o.fv}` : ""}`}
@@ -247,15 +276,21 @@ export function AlbumFilmstrip({
       </div>
     </div>
   );
-}
+});
 
 type FilmTileProps = {
   id: number;
   image: number;
-  width: number;
-  /** The photo's own width; less than `width` when the tile is held at its minimum. */
-  photoWidth: number;
-  height: number;
+  /**
+   * Tile width and the photo's size inside it, as multiples of the tile
+   * height (the strip's --film-tile-h). Ratios, not pixels, so dragging the
+   * strip taller changes no props and no tile re-renders.
+   */
+  box: number;
+  photoW: number;
+  photoH: number;
+  /** Narrowest the tile gets (px), for the Edit & Retouch chips; 0 = none. */
+  minWidth: number;
   crop: CropRect;
   /** Straightening (degrees). */
   rotation: number;
@@ -274,7 +309,8 @@ type FilmTileProps = {
 // One filmstrip thumbnail. Memoized on plain values: a slider drag re-renders
 // only the tile whose look changed, not all ~600 tiles.
 const FilmTile = memo(
-  function FilmTile({ id, image, width, photoWidth, height, crop, rotation, look, outline, dups, edited, retouched, pill, tileRef, onTileClick }: FilmTileProps) {
+  function FilmTile({ id, image, box, photoW, photoH, minWidth, crop, rotation, look, outline, dups, edited, retouched, pill, tileRef, onTileClick }: FilmTileProps) {
+    const width = `max(calc(var(--film-tile-h) * ${box}), ${minWidth}px)`;
     return (
       <PhotoContextMenu id={id} surface="film">
         <button
@@ -285,8 +321,8 @@ const FilmTile = memo(
         >
           {/* Thumbnail: only the cropped area of the photo, at its shape. */}
           <div
-            style={{ height, width }}
-            className={`relative overflow-hidden rounded-[3px] bg-[#242424] ${
+            style={{ height: "var(--film-tile-h)", width }}
+            className={`relative flex items-center justify-center overflow-hidden rounded-[3px] bg-[#242424] ${
               outline === "on"
                 ? "outline outline-[1.5px] outline-white"
                 : outline === "set"
@@ -302,8 +338,16 @@ const FilmTile = memo(
               look={look}
               image={image}
               photoId={id}
-              className="mx-auto h-full"
-              style={{ width: photoWidth }}
+              className="shrink-0"
+              // Its size is fixed, so off-screen tiles skip laying out / painting
+              // their photo: resizing the strip lays out only the tiles in view,
+              // not all ~600. (On the photo, not the tile, so the selected
+              // tile's outline isn't clipped by the paint containment.)
+              style={{
+                width: `calc(var(--film-tile-h) * ${photoW})`,
+                height: `calc(var(--film-tile-h) * ${photoH})`,
+                contentVisibility: "auto",
+              }}
             />
             {/* Duplicates marker (culling only): the set's size, once cull has grouped them. */}
             {dups > 0 && (
@@ -343,7 +387,7 @@ const FilmTile = memo(
               style={{
                 backgroundColor: pill,
                 // Never wider than its thumbnail, so pills don't run together.
-                width: Math.min(28, width - 8),
+                width: `min(28px, calc(${width} - 8px))`,
               }}
             />
           )}
@@ -354,9 +398,10 @@ const FilmTile = memo(
   (a, b) =>
     a.id === b.id &&
     a.image === b.image &&
-    a.width === b.width &&
-    a.photoWidth === b.photoWidth &&
-    a.height === b.height &&
+    a.box === b.box &&
+    a.photoW === b.photoW &&
+    a.photoH === b.photoH &&
+    a.minWidth === b.minWidth &&
     a.cropKey === b.cropKey &&
     a.rotation === b.rotation &&
     a.lookKey === b.lookKey &&
