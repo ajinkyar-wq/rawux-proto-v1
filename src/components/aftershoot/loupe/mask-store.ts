@@ -12,6 +12,7 @@ import {
 import { LANDSCAPE_PARTS, PERSON_PARTS, type LandKey, type PartKey } from "./person-parts";
 import { useCullStore } from "@/features/import/store/useCullStore";
 import { ensureFill } from "./inpaint";
+import type { CropView } from "./crop-config";
 
 // Lightroom-style masking model for the prototype.
 //
@@ -2283,8 +2284,67 @@ export function maskLook(
   return { filter, washes };
 }
 
-/** A point to hang the mask's pin on. */
-export function pinOf(m: Pick<Layer, "components">): P | null {
+/** A point to hang the mask's pin on. With a crop `view`, the pin sits on the
+ *  part of the mask the crop shows (and never outside the crop). */
+export function pinOf(m: Pick<Layer, "components">, view?: CropView | null): P | null {
+  const base = basePinOf(m);
+  if (!base || !view) return base;
+  const M = 0.03;
+  if (view.inside(base, M)) return base;
+  const s = m.components[0].shape;
+  let vis: P | null = null;
+  if (s.t === "brush") {
+    for (const st of s.strokes) {
+      vis = st.pts.find((p) => view.inside(p, M)) ?? null;
+      if (vis) break;
+    }
+  } else if (s.t === "raster") {
+    vis = rasterPinIn(s.ref, view);
+  } else if (s.t !== "linear" && s.t !== "radial") {
+    const pts = (s.blobs[0] ?? []).filter((p) => view.inside(p));
+    if (pts.length) vis = [pts.reduce((t, p) => t + p[0], 0) / pts.length, pts.reduce((t, p) => t + p[1], 0) / pts.length];
+  }
+  return view.clamp(vis ?? base, M);
+}
+
+// Centroid of an AI mask's pixels inside the crop (cached per mask + crop).
+const rasterPinCache = new Map<string, P | null>();
+function rasterPinIn(ref: string, view: CropView): P | null {
+  const img = rasterImgs.get(ref);
+  if (!img || !img.complete || !img.naturalWidth) return null;
+  const ck = `${ref}|${img.src.length}|${view.key}`;
+  if (rasterPinCache.has(ck)) return rasterPinCache.get(ck)!;
+  const S = 128;
+  const w = img.naturalWidth >= img.naturalHeight ? S : Math.max(1, Math.round((S * img.naturalWidth) / img.naturalHeight));
+  const h = img.naturalWidth >= img.naturalHeight ? Math.max(1, Math.round((S * img.naturalHeight) / img.naturalWidth)) : S;
+  const cv = document.createElement("canvas");
+  cv.width = w;
+  cv.height = h;
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
+  let out: P | null = null;
+  if (ctx) {
+    ctx.drawImage(img, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data;
+    let sx = 0;
+    let sy = 0;
+    let n = 0;
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        if (d[(y * w + x) * 4 + 3] <= 127) continue;
+        const p: P = [(x + 0.5) / w, (y + 0.5) / h];
+        if (!view.inside(p)) continue;
+        sx += p[0];
+        sy += p[1];
+        n++;
+      }
+    out = n ? [sx / n, sy / n] : null;
+  }
+  if (rasterPinCache.size > 200) rasterPinCache.clear();
+  rasterPinCache.set(ck, out);
+  return out;
+}
+
+function basePinOf(m: Pick<Layer, "components">): P | null {
   const c = m.components[0];
   if (!c) return null;
   const s = c.shape;

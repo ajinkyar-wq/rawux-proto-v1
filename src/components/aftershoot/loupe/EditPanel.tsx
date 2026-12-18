@@ -9,6 +9,7 @@ import { resetEffects } from "../history/edit-state";
 import { useContext, useEffect, useRef, useState } from "react";
 import { ArrowCounterClockwise, CaretDown, Eye, Eyedropper } from "@phosphor-icons/react";
 import { IconTooltip } from "../IconTooltip";
+import { DockGrip } from "./DockGrip";
 import { useWbPickerActive, wbPicker } from "./wb-picker";
 import { GradientSlider, ResetLabel, SliderRow, type Gradient } from "./slider-primitives";
 import { ToneCurve } from "./ToneCurve";
@@ -376,7 +377,8 @@ export function Section({
   const sectionReset = useSectionReset(title, scopes);
   return (
     <section className={`flex flex-col gap-3 ${first ? "" : "border-t border-white/5 pt-3"}`}>
-      <div className="flex h-6 items-center justify-between">
+      <div className="group/dockhead relative flex h-6 items-center justify-between">
+        <DockGrip />
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}

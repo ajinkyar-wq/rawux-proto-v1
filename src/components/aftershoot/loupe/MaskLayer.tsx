@@ -1,4 +1,4 @@
-import { fromOriented, type Orient } from "./crop-config";
+import { cropViewOf, fromOriented, type Orient } from "./crop-config";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { sliderKey, useAlbumHistoryContext } from "../history/album-history";
 import { prefetchAnalyses, warmObjectModel } from "./ai-masks";
@@ -9,7 +9,7 @@ import { useRetouchVersion } from "./retouch-version";
 import { GradientPin, LinearGradientHandles, RadialGradientHandles } from "./GradientTools";
 import { createPortal } from "react-dom";
 import { usePhotoChrome } from "./photo-chrome";
-import { BrushToolbar, BrushToolbarDocked, type ToolbarBrush } from "./BrushToolbar";
+import { BrushToolbar, BrushToolbarDocked, type ToolbarBrush, type ToolbarDock } from "./BrushToolbar";
 import { useMaskHistory } from "./mask-history";
 import { BoundingBox, PaintBrush, ScribbleLoop } from "@phosphor-icons/react";
 import {
@@ -132,6 +132,8 @@ export function MaskLayer({
   useMaskHistory(historyImage, nextKey);
   const { ui } = useMaskStore();
   const history = useAlbumHistoryContext();
+  // The applied crop: pins sit on the part of the photo it shows.
+  const cropView = cropViewOf(history, historyImage);
   const getSlider = (scope: string, label: string) =>
     history?.getValue(historyImage, sliderKey("mask", scope, label));
   const rootRef = useRef<HTMLDivElement>(null);
@@ -556,6 +558,41 @@ export function MaskLayer({
     }
   };
 
+  // Brush settings being changed off the photo (the toolbar, the collapsed
+  // tool card): the brush ring shows in the middle of the photo, so its size
+  // and feather can be seen changing. See previewBrushCursor.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const c = cursorRef.current;
+      const el = rootRef.current;
+      if (!c || !el) return;
+      if ((e as CustomEvent<boolean>).detail) {
+        // The middle of the photo as you see it: zoomed in or panned, the
+        // photo's own middle may be off-screen, so clip it to what shows
+        // (every clipping ancestor) and take that area's centre.
+        let r = el.getBoundingClientRect();
+        let L = r.left, T = r.top, R = r.right, B = r.bottom;
+        for (let a = el.parentElement; a; a = a.parentElement) {
+          if (getComputedStyle(a).overflow === "visible") continue;
+          r = a.getBoundingClientRect();
+          L = Math.max(L, r.left);
+          T = Math.max(T, r.top);
+          R = Math.min(R, r.right);
+          B = Math.min(B, r.bottom);
+        }
+        L = Math.max(L, 0);
+        T = Math.max(T, 0);
+        R = Math.min(R, window.innerWidth);
+        B = Math.min(B, window.innerHeight);
+        const [px, py] = R > L && B > T ? toPt({ clientX: (L + R) / 2, clientY: (T + B) / 2 }) : [0.5, 0.5];
+        c.style.transform = `translate(${px * el.offsetWidth}px, ${py * el.offsetHeight}px)`;
+        c.style.opacity = "1";
+      } else c.style.opacity = "0";
+    };
+    window.addEventListener(BRUSH_PREVIEW_EVENT, on);
+    return () => window.removeEventListener(BRUSH_PREVIEW_EVENT, on);
+  }, []);
+
   const onSurfaceMove = (e: React.PointerEvent) => {
     const c = cursorRef.current;
     if (!c || !rootRef.current) return;
@@ -808,7 +845,7 @@ export function MaskLayer({
             !ui.tool &&
             !dragging &&
             layers.map((m) => {
-              const pin = pinOf(m);
+              const pin = pinOf(m, cropView);
               if (!pin) return null;
               const active = m.id === ui.selMask;
               const first = m.components[0];
@@ -820,7 +857,8 @@ export function MaskLayer({
                   .filter((c) => c.id !== sel.comp?.id)
                   .map((c) => {
                     const sh = c.shape as Extract<Shape, { t: "linear" | "radial" }>;
-                    const [x, y] = sh.t === "linear" ? [(sh.x1 + sh.x2) / 2, (sh.y1 + sh.y2) / 2] : [sh.cx, sh.cy];
+                    const c0: [number, number] = sh.t === "linear" ? [(sh.x1 + sh.x2) / 2, (sh.y1 + sh.y2) / 2] : [sh.cx, sh.cy];
+                    const [x, y] = cropView ? cropView.clamp(c0, 0.03) : c0;
                     return (
                       <GradientPin key={c.id} kind={sh.t} x={x} y={y} selected onSelect={() => maskActions.select(m.id, c.id)} />
                     );
@@ -886,10 +924,18 @@ export function MaskLayer({
               style={{ opacity: 0, zIndex: 4 }}
             >
               {/* Inner ring = brush size (full strength); outer ring = where the
-                  feather fades out, outside the size, as in Lightroom. */}
+                  feather fades out, outside the size, as in Lightroom. The
+                  inside is tinted by the opacity (flow), so changing it shows. */}
               <div
                 className="absolute rounded-full border border-white shadow-[0_0_0_1px_rgba(0,0,0,0.5)]"
-                style={{ width: cursorPx, height: cursorPx, left: -cursorPx / 2, top: -cursorPx / 2, borderWidth: 1 / k }}
+                style={{
+                  width: cursorPx,
+                  height: cursorPx,
+                  left: -cursorPx / 2,
+                  top: -cursorPx / 2,
+                  borderWidth: 1 / k,
+                  background: `rgba(255,255,255,${(ui.brush.flow * 0.35).toFixed(3)})`,
+                }}
               />
               {ui.brush.feather > 0.01 && (
                 <div
@@ -1086,14 +1132,28 @@ type BarTool = "brush" | "objBrush" | "objBox";
 const SHOW_TOOL_PILL = true;
 
 /** `docked`: laid out flat in the Masking side panel instead of floating on the photo. */
+const BRUSH_PREVIEW_EVENT = "mask-brush-preview";
+/** Show (or hide) the brush ring on the photo while its settings change elsewhere. */
+export function previewBrushCursor(on: boolean) {
+  window.dispatchEvent(new CustomEvent(BRUSH_PREVIEW_EVENT, { detail: on }));
+}
+
 export function MaskBrushToolbar({
   docked = false,
   noTools = false,
   title,
-}: { docked?: boolean; noTools?: boolean; title?: string } = {}) {
+  dock,
+  initialPos,
+}: {
+  docked?: boolean;
+  noTools?: boolean;
+  title?: string;
+  dock?: ToolbarDock;
+  initialPos?: { x: number; y: number } | null;
+} = {}) {
   // noTools: no Brush / Object tool picks (Version 2 picks tools from Add / Subtract).
   const brush = useMaskBrush(docked || noTools);
-  return docked ? <BrushToolbarDocked brush={brush} title={title} /> : <BrushToolbar brush={brush} />;
+  return docked ? <BrushToolbarDocked brush={brush} title={title} /> : <BrushToolbar brush={brush} dock={dock} initialPos={initialPos} />;
 }
 
 /** Masking's brush / object tool state as the toolbars need it (also used by
@@ -1202,6 +1262,8 @@ export function useMaskBrush(docked = false): ToolbarBrush {
     // (none, a gradient, or another tool in hand). Collapse and drag still work.
     disabled:
       !armed && !objArmed && (!ui.selMask || !!ui.tool || ["linear", "radial"].includes(selected().comp?.shape.t ?? "")),
+    // Changing a setting on the bar shows the brush ring on the photo.
+    preview: previewBrushCursor,
     size,
     setSize: (v) => {
       const n = typeof v === "function" ? v(size) : v;

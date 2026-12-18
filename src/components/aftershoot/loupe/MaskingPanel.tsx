@@ -7,6 +7,7 @@ import {
   CaretDown,
   CaretLeft,
   CaretRight,
+  DotsSixVertical,
   SelectionForeground,
   SelectionSlash,
   Check,
@@ -90,17 +91,26 @@ import {
   type ToolKind,
   pinOf,
 } from "./mask-store";
-import { MaskBrushToolbar, maskImageStyle } from "./MaskLayer";
-import { BrushSliderRow } from "./BrushToolbar";
+import { MaskBrushToolbar, maskImageStyle, previewBrushCursor, useMaskBrush } from "./MaskLayer";
+import { BrushColumn, BrushSliderRow, type ToolbarBrush, type ToolbarRow } from "./BrushToolbar";
 import {
   MASK_VERSIONS,
   openMaskChooser,
+  floatMaskBlock,
+  setMaskBlockCollapsed,
   setMaskListLayout,
   setMaskVersion,
   useMaskChooserOpen,
   useMaskListLayout,
+  setMaskSliderOrder,
+  SLIDER_BLOCKS,
+  useMaskPanelLayout,
+  useMaskSliderOrder,
   useMaskVersion,
+  type MaskBlock,
 } from "./mask-version";
+import { beginBlockDrag, beginRowDrag, CORNER_SNAP } from "./dock-drag";
+import { DockGrip, DockGripContext } from "./DockGrip";
 
 // Masking panel. Same building blocks and look as the rest of the loupe panels
 // (Section, SliderRow, Checkbox, the Masks list rows); the masks themselves come
@@ -139,33 +149,30 @@ const ICON_COMP: Record<ToolKind, KitIcon> = {
   lasso: Lasso,
 };
 
-export function MaskingPanel() {
+/** What the Masking panel's blocks (Masks list, tool settings, slider sections) show
+ *  right now, and where each one is: shared by the side panel and the cards
+ *  floating over the photo. */
+function useMaskBlocks() {
   const { ui, masks } = useMaskStore(true);
   const sel = selected();
   const pendingNew = !!ui.tool && ui.tool.target === "new" && !ui.peoplePicker && !ui.landPicker;
   // People / Landscape picking takes over the panel: the list, overlay toggle
   // and sliders step aside instead of being pushed down under it.
   const picking = ui.peoplePicker || ui.landPicker;
-  // Version 2: the Masks list sits in this panel (no Add / Subtract here; the
-  // canvas bar has them) and there's no brush section.
-  const v2 = useMaskVersion() === 2;
+  // Version 2: the Masks list sits in the side panel (no Add / Subtract there;
+  // the canvas bar has them) and there's no brush section.
+  const version = useMaskVersion();
+  const v2 = version === 2;
+  const v1 = version === 1;
   const listShown = !picking && (masks.length > 0 || pendingNew);
-  // Versions 1 / 3: the list floats unless it's been docked here (its header's
-  // dock button, as in Lightroom). Version 2 always has it here.
-  const listLayout = useMaskListLayout();
-  const inPanel = v2 || listLayout.docked;
-  // Otherwise, once there are masks, the Masks list floats over the photo
-  // (MaskListFloat); the panel keeps the tiles / pickers and the sliders.
-  const floating = listShown && !inPanel;
   // The brush / object tool in use, if any — its controls show in the panel.
-  const toolTitle =
-    objectArmed()
-      ? ui.objectMode === "brush"
-        ? "Object Brush"
-        : "Object Box"
-      : brushArmed()
-        ? "Brush"
-        : null;
+  const toolTitle = objectArmed()
+    ? ui.objectMode === "brush"
+      ? "Object Brush"
+      : "Object Box"
+    : brushArmed()
+      ? "Brush"
+      : null;
   // Switched off on its own bar, the section stays (with the last tool's title).
   const brushShown = useBrushBarShown();
   const [lastTitle, setLastTitle] = useState("Brush");
@@ -177,12 +184,44 @@ export function MaskingPanel() {
   // no floating bar, so the panel is where these live (Version 2 too).
   const edgePart =
     !picking && !toolTitle && !ui.tool && sel.mask && sel.comp && partEdgeKind(sel.comp) ? sel.comp : null;
-  // A tool band (#242424) is above the sliders: it marks the region, so no divider under it.
-  const band = (!picking && brushShown && !v2) || !!edgePart;
+  const brushSection = !picking && brushShown && !v2;
+  const layout = useMaskPanelLayout();
+  // Version 1: only the Masks list moves (floats over the photo, docks back).
+  // Version 2: everything stays in the side panel (reorder only).
+  // Version 3: the Masks list and the tool settings float; all reorder.
+  // The slider sections never float.
+  const floats = (id: MaskBlock) =>
+    !v2 && (id === "masks" || (id === "tools" && !v1)) && id in layout.float;
+  // While a new mask is pending, the old one's sliders would edit the wrong mask.
+  const sliders = !!sel.mask && !pendingNew && !picking;
+  const shown: Record<MaskBlock, boolean> = {
+    masks: listShown,
+    tools: brushSection || !!edgePart,
+    wb: sliders,
+    light: sliders,
+    presence: sliders,
+  };
+  return { ui, masks, sel, picking, v1, v2, listShown, toolTitle, lastTitle, edgePart, brushSection, layout, floats, shown };
+}
+type MaskBlocks = ReturnType<typeof useMaskBlocks>;
+
+const BLOCK_LABEL: Record<MaskBlock, string> = {
+  masks: "Masks",
+  tools: "Tool Settings",
+  wb: "White Balance",
+  light: "Light",
+  presence: "Presence",
+};
+const SECTION_TITLE = { wb: "White Balance", light: "Light", presence: "Presence" } as const;
+
+export function MaskingPanel() {
+  const b = useMaskBlocks();
+  const { ui, masks, picking, listShown } = b;
+  // The blocks in the side panel, in the order they were dragged into.
+  const docked = b.layout.order.filter((id) => b.shown[id] && !b.floats(id));
 
   return (
     <div className="flex flex-col gap-3">
-      {listShown && inPanel && <MaskListFloat docked />}
       {!listShown && (
         <section className="flex flex-col gap-3">
           <div className="flex h-6 items-center justify-between">
@@ -196,45 +235,393 @@ export function MaskingPanel() {
         </section>
       )}
 
-      {/* Brush / Object tools: the toolbar that used to float on the photo,
-          laid out in the panel (the Masks list floats there instead). */}
-      {/* Only while that tool is in use (picked from Add / Subtract, or a brush
-          part being edited): its own Add / Subtract, Reset and settings. */}
-      {!picking && brushShown && !v2 && (
-        <ToolSurface atTop={floating}>
-          <MaskBrushToolbar docked title={toolTitle ?? lastTitle} />
-        </ToolSurface>
-      )}
-
-      {edgePart && sel.mask && (
-        <ToolSurface atTop={floating}>
-          <PartEdgeSettings key={edgePart.id} maskId={sel.mask.id} comp={edgePart} />
-        </ToolSurface>
-      )}
+      {/* Masks list, tool settings and the slider sections: drag one by its grip
+          to put the panel in another order (the Masks list and tool settings
+          also onto the photo, to float there). */}
+      <div data-mask-panel-root className="flex flex-col gap-3">
+        {docked.map((id, i) => {
+          // Nothing above it in the panel (Create Masks isn't showing).
+          const top = i === 0 && listShown;
+          return (
+            <DockBlock
+              key={id}
+              id={id}
+              // Version 1: only the Masks list has a grip (out onto the photo, back,
+              // or to another place); the rest stay put. Version 2: all reorder,
+              // none float. Version 3: all reorder; Masks and tool settings float.
+              movable={!b.v1 || id === "masks"}
+              canFloat={!b.v2 && (id === "masks" || (id === "tools" && !b.v1))}
+            >
+              <BlockBody
+                id={id}
+                b={b}
+                atTop={top}
+                // A block drops its divider at the top, or under the tool band:
+                // the band's colour is the edge.
+                first={top || docked[i - 1] === "tools"}
+              />
+            </DockBlock>
+          );
+        })}
+      </div>
 
       {/* Tool settings section (Brush, Object, Radial, …) — hidden for now; the
           brush section above has them. */}
-      {SHOW_TOOL_SETTINGS && !picking && <ToolOptions comp={sel.comp} maskId={sel.mask?.id ?? null} />}
+      {SHOW_TOOL_SETTINGS && !picking && <ToolOptions comp={b.sel.comp} maskId={b.sel.mask?.id ?? null} />}
+    </div>
+  );
+}
 
-      {/* While a new mask is pending, the old one's sliders would edit the wrong mask. */}
-      {sel.mask && !pendingNew && !picking && (
-        <AdjustingArea>
-          <MaskSliders
-            key={sel.mask.id}
-            mask={sel.mask}
-            // Nothing above it when the list floats and no brush / object section shows.
-            first={band || (floating && !SHOW_TOOL_SETTINGS)}
-          />
-        </AdjustingArea>
+/** One block's contents, in the side panel or a floating card (`floating`). */
+function BlockBody({
+  id,
+  b,
+  atTop = false,
+  first = true,
+  afterBand = false,
+  floating = false,
+  noBrush = false,
+}: {
+  id: MaskBlock;
+  b: MaskBlocks;
+  atTop?: boolean;
+  first?: boolean;
+  afterBand?: boolean;
+  floating?: boolean;
+  /** Leave out the brush settings (floating, they're the brush toolbar). */
+  noBrush?: boolean;
+}) {
+  const grip = useContext(DockGripContext);
+  if (id === "masks")
+    // On the panel's own colour; under another block (not a tool band), the
+    // same divider the slider sections have.
+    return first ? (
+      <MaskListFloat docked />
+    ) : (
+      <div className="border-t border-white/5 pt-3">
+        <MaskListFloat docked />
+      </div>
+    );
+  if (id === "tools")
+    return (
+      <>
+        {/* Brush / Object tools: their own Add / Subtract, Reset and settings. */}
+        {b.brushSection && !noBrush && (
+          <ToolSurface atTop={atTop} joined={afterBand} bare={floating}>
+            {/* Brush ring stays on the photo while these are used. */}
+            <div {...BRUSH_PREVIEW_HANDLERS}>
+              <MaskBrushToolbar docked title={b.toolTitle ?? b.lastTitle} />
+            </div>
+          </ToolSurface>
+        )}
+        {b.edgePart && b.sel.mask && (
+          <ToolSurface
+            atTop={atTop && !(b.brushSection && !noBrush)}
+            // Under the brush band (or another band above the block): joined to it.
+            joined={(b.brushSection && !noBrush) || afterBand}
+            bare={floating}
+          >
+            {/* One grip per block: the brush header above has it when shown. */}
+            <DockGripContext.Provider value={b.brushSection && !noBrush ? null : grip}>
+              <PartEdgeSettings key={b.edgePart.id} maskId={b.sel.mask.id} comp={b.edgePart} />
+            </DockGripContext.Provider>
+          </ToolSurface>
+        )}
+      </>
+    );
+  if (!b.sel.mask) return null;
+  return (
+    <AdjustingArea>
+      <MaskSection key={b.sel.mask.id} mask={b.sel.mask} title={SECTION_TITLE[id]} first={first} />
+    </AdjustingArea>
+  );
+}
+
+/** A block in the side panel, with a grip its header renders (DockGrip). Two
+ *  kinds of drag, two looks:
+ *  - Can be pulled out onto the photo (Masks list, tool settings): the pill
+ *    handle centred just above the title, always shown, the same one the
+ *    floating cards carry at their top, so it reads as "this is a card".
+ *  - Reorder only (White Balance, Light, Presence): the six dots in the left
+ *    gutter, shown while the header is hovered, as each slider row has for
+ *    reordering within a section. */
+function DockBlock({
+  id,
+  movable,
+  canFloat,
+  children,
+}: {
+  id: MaskBlock;
+  /** false: no grip at all (it can't be dragged). */
+  movable: boolean;
+  canFloat: boolean;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const down = (e: React.PointerEvent) => beginBlockDrag(e, id, ref.current, { canFloat });
+  const grip = canFloat ? (
+    // 4px lower than the middle of the strip above the header: clear of the
+    // divider / band edge above, closer to the title it belongs to.
+    <IconTooltip label="Drag onto the photo, or to reorder">
+      <div
+        aria-label={`Move ${BLOCK_LABEL[id]}`}
+        onPointerDown={down}
+        className="group/pill absolute bottom-full left-1/2 z-10 flex h-3 w-14 -translate-x-1/2 translate-y-1 cursor-grab touch-none items-center justify-center"
+      >
+        <div className="h-1 w-8 rounded-full bg-white/20 transition-colors group-hover/pill:bg-white/50" />
+      </div>
+    </IconTooltip>
+  ) : (
+    <IconTooltip label="Drag to reorder">
+      <div
+        aria-label={`Reorder ${BLOCK_LABEL[id]}`}
+        onPointerDown={down}
+        className="absolute -left-3 top-1/2 z-10 flex h-5 w-3 -translate-y-1/2 cursor-grab touch-none items-center justify-center text-neutral-500 opacity-0 transition-opacity hover:text-white group-hover/dockhead:opacity-100"
+      >
+        <DotsSixVertical size={12} weight="bold" />
+      </div>
+    </IconTooltip>
+  );
+  return (
+    <div ref={ref} data-dock-block={id} className="group/dock relative flex flex-col gap-3">
+      <DockGripContext.Provider value={movable ? grip : null}>{children}</DockGripContext.Provider>
+    </div>
+  );
+}
+
+/** Clicks and scrolls on a floating card stay off the photo (no painting / panning / zooming). */
+const STOP_PHOTO = {
+  onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
+  onMouseDown: (e: React.MouseEvent) => e.stopPropagation(),
+  onWheel: (e: React.WheelEvent) => e.stopPropagation(),
+  // The photo's own wheel handler leaves it alone (see LoupeImage).
+  "data-own-wheel": true,
+};
+
+/** Keeps a floating card inside the canvas (after a resize, or a card that grew). */
+function useKeepInside(ref: React.RefObject<HTMLDivElement | null>, id: MaskBlock, pos: { x: number; y: number } | null) {
+  useLayoutEffect(() => {
+    const card = ref.current;
+    const box = card?.parentElement;
+    if (!card || !box || !pos || !box.clientWidth) return;
+    const maxX = Math.max(FLOAT_MARGIN, box.clientWidth - card.offsetWidth - FLOAT_MARGIN);
+    const maxY = Math.max(FLOAT_MARGIN, box.clientHeight - Math.min(card.offsetHeight, 160) - FLOAT_MARGIN);
+    const x = Math.min(Math.max(FLOAT_MARGIN, pos.x), maxX);
+    const y = Math.min(Math.max(FLOAT_MARGIN, pos.y), maxY);
+    // Near the top-right corner: into the corner (null), 5px off the top bar
+    // and the side panel, as the Masks card.
+    if (box.clientWidth - x - card.offsetWidth <= CORNER_SNAP && y <= CORNER_SNAP) floatMaskBlock(id, null);
+    else if (x !== pos.x || y !== pos.y) floatMaskBlock(id, { x, y });
+  });
+}
+
+/** Masking's blocks that float over the photo (rendered in the canvas overlay):
+ *  the Masks list, and the tool card when dragged out of the panel. */
+export function MaskFloatingBlocks() {
+  const b = useMaskBlocks();
+  const tools = !b.v2 && b.shown.tools && b.floats("tools");
+  // In their default place (not moved by hand), the cards stack in the photo's
+  // top-right corner, 5px off the top bar, the side panel and each other: the
+  // Masks list, then the tool card under it. (Both placed there by position
+  // put one on top of the other, its collapse tab lost behind the other's.)
+  const masksInCorner = b.floats("masks") && b.layout.float.masks == null;
+  const toolsInCorner = tools && b.layout.float.tools == null;
+  return (
+    <div data-mask-float-host className="pointer-events-none absolute inset-0">
+      <div
+        className="pointer-events-none absolute flex flex-col items-end"
+        style={{ top: CORNER_GAP, right: CORNER_GAP, bottom: CORNER_GAP, gap: CORNER_GAP }}
+      >
+        {masksInCorner && <MaskListFloat />}
+        {toolsInCorner && <ToolCard b={b} />}
+      </div>
+      {!masksInCorner && <MaskListFloat />}
+      {tools && !toolsInCorner && <ToolCard b={b} />}
+    </div>
+  );
+}
+
+/**
+ * Masking's tool settings dragged out of the side panel: one contextual card
+ * showing whatever the panel's tool section would (Brush / Object tools; a
+ * selected AI mask's Feather & Edge; a Radial's Feather). It behaves as the
+ * Masks card does: dragged by the grip at its top (onto the photo, or back
+ * into the panel); the notch on its left edge, or dragging either side edge
+ * in / out, folds it to a narrow column (the slim bar's controls) and opens
+ * it back out (the panel section as it is). The other edge stays put.
+ */
+function ToolCard({ b }: { b: MaskBlocks }) {
+  const layout = b.layout;
+  // Folded by default: the slim bar is what a floated brush section always was.
+  const collapsed = layout.collapsed?.tools ?? true;
+  const pos = layout.float.tools ?? null;
+  const cardRef = useRef<HTMLDivElement>(null);
+
+  // Collapsing / expanding keeps one edge where it is (as the Masks card).
+  const rightEdge = useRef<number | null>(null);
+  const leftEdge = useRef<number | null>(null);
+  const setCollapsed = (v: boolean, keep: "left" | "right" = "right") => {
+    const card = cardRef.current;
+    rightEdge.current = card && keep === "right" ? card.offsetLeft + card.offsetWidth : null;
+    leftEdge.current = card && keep === "left" ? card.offsetLeft : null;
+    setMaskBlockCollapsed("tools", v);
+  };
+  // Resize by dragging the left or right edge: pulled in far enough it
+  // collapses, pulled out it expands.
+  const resize = useRef<{ edge: "left" | "right"; x: number } | null>(null);
+  const SNAP = 48;
+  const onEdgeDown = (edge: "left" | "right") => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    resize.current = { edge, x: e.clientX };
+  };
+  const onEdgeMove = (e: React.PointerEvent) => {
+    const r = resize.current;
+    if (!r) return;
+    const out = r.edge === "left" ? r.x - e.clientX : e.clientX - r.x;
+    const keep = r.edge === "left" ? "right" : "left";
+    if (collapsed && out > SNAP) {
+      resize.current = null;
+      setCollapsed(false, keep);
+    } else if (!collapsed && out < -SNAP) {
+      resize.current = null;
+      setCollapsed(true, keep);
+    }
+  };
+  const onEdgeUp = () => {
+    resize.current = null;
+  };
+  useKeepInside(cardRef, "tools", pos);
+  // After a resize: place it by the edge that stays, inside the photo.
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    const box = card?.parentElement;
+    if (!card || !box || !pos) return;
+    const left = leftEdge.current ?? (rightEdge.current ?? pos.x + card.offsetWidth) - card.offsetWidth;
+    rightEdge.current = null;
+    leftEdge.current = null;
+    const maxX = Math.max(FLOAT_MARGIN, box.clientWidth - card.offsetWidth - FLOAT_MARGIN);
+    const x = Math.min(Math.max(FLOAT_MARGIN, left), maxX);
+    if (x !== pos.x) floatMaskBlock("tools", { x, y: pos.y });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collapsed]);
+
+  const edges = (["left", "right"] as const).map((edge) => (
+    <div
+      key={edge}
+      aria-label={collapsed ? "Drag to expand" : "Drag to collapse"}
+      onPointerDown={onEdgeDown(edge)}
+      onPointerMove={onEdgeMove}
+      onPointerUp={onEdgeUp}
+      onPointerCancel={onEdgeUp}
+      className={`absolute inset-y-2 z-10 w-1.5 cursor-ew-resize touch-none ${edge === "left" ? "left-0" : "right-0"}`}
+    />
+  ));
+  const notch = (
+    <IconTooltip label={collapsed ? "Expand" : "Collapse"}>
+      <button
+        type="button"
+        aria-label={collapsed ? "Expand" : "Collapse"}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => setCollapsed(!collapsed)}
+        className="absolute -left-[15px] -top-px z-20 flex h-10 w-4 items-center justify-center rounded-l-md border border-r-0 border-white/[0.08] bg-[#1a1a1a] text-neutral-400 hover:text-white"
+      >
+        {collapsed ? <CaretLeft size={10} weight="bold" /> : <CaretRight size={10} weight="bold" />}
+      </button>
+    </IconTooltip>
+  );
+  const grip = (
+    <div
+      onPointerDown={(e) => beginBlockDrag(e, "tools", cardRef.current)}
+      className="-mb-1.5 flex h-1.5 cursor-grab touch-none select-none justify-center"
+    >
+      <div className="h-1 w-8 rounded-full bg-white/20" />
+    </div>
+  );
+  // Pop-outs and tooltips open towards the middle of the photo.
+  const box = cardRef.current?.parentElement;
+  const side: "left" | "right" = pos && box && pos.x < box.clientWidth / 2 ? "right" : "left";
+
+  return (
+    <div
+      ref={cardRef}
+      // Its settings' pop-outs keep clear of the notch (see ScrubField).
+      data-notch-card
+      {...STOP_PHOTO}
+      // Not moved: in the corner stack (MaskFloatingBlocks), in its flow.
+      style={pos ? { left: pos.x, top: pos.y } : undefined}
+      className={`pointer-events-auto ${pos ? "absolute max-h-[calc(100%-24px)]" : "relative min-h-0"} z-[31] flex flex-col gap-2 rounded-lg rounded-tl-none border border-white/[0.08] bg-[#1a1a1a] pt-1 shadow-2xl shadow-black/50 ${
+        // Collapsed: 60px (the 46px buttons + 6px each side), tighter top and bottom.
+        collapsed ? "w-fit px-1.5 pb-2" : "w-[264px] px-3 pb-3"
+      }`}
+    >
+      {edges}
+      {grip}
+      {notch}
+      {collapsed ? (
+        // No scroll box here: the settings' pop-outs open outside the card.
+        <div className="mt-0.5">
+          {b.brushSection ? (
+            <MaskBrushColumn side={side} />
+          ) : b.edgePart && b.sel.mask ? (
+            <PartColumn key={b.edgePart.id} maskId={b.sel.mask.id} comp={b.edgePart} side={side} />
+          ) : null}
+        </div>
+      ) : (
+        <div className="-mx-1.5 flex min-h-0 flex-col gap-3 overflow-y-auto px-1.5">
+          <BlockBody id="tools" b={b} floating />
+        </div>
       )}
     </div>
   );
 }
 
+/** The brush / object tool's controls, collapsed. */
+function MaskBrushColumn({ side }: { side: "left" | "right" }) {
+  const brush = useMaskBrush(true);
+  return <BrushColumn brush={brush} side={side} />;
+}
+
+/** A selected AI mask's / Radial's Feather (and Edge), collapsed. */
+function PartColumn({ maskId, comp, side }: { maskId: string; comp: Component; side: "left" | "right" }) {
+  const kind = partEdgeKind(comp);
+  const upd = (fn: (c: Component) => Component) => maskActions.updateComp(maskId, comp.id, fn);
+  const setRadial = (v: number) =>
+    upd((c) => (c.shape.t === "radial" ? { ...c, shape: { ...c.shape, feather: v / 100 } } : c));
+  const feather = kind === "radial" && comp.shape.t === "radial" ? Math.round(comp.shape.feather * 100) : (comp.feather ?? 0);
+  const rows: ToolbarRow[] =
+    kind === "radial"
+      ? [{ label: "Feather", value: feather, min: 0, max: 100, initial: RADIAL_FEATHER, onChange: setRadial }]
+      : [
+          { label: "Feather", value: feather, min: 0, max: 100, initial: 0, onChange: (v) => upd((c) => ({ ...c, feather: v })) },
+          { label: "Edge", value: comp.edge ?? 0, min: -100, max: 100, initial: 0, centered: true, onChange: (v) => upd((c) => ({ ...c, edge: v })) },
+        ];
+  const noop = () => undefined;
+  const brush: ToolbarBrush = {
+    rows,
+    clear: () => (kind === "radial" ? setRadial(RADIAL_FEATHER) : upd((c) => ({ ...c, feather: 0, edge: 0 }))),
+    // No brush here: the rest of the toolbar's brush state is unused.
+    mode: "add",
+    off: true,
+    toggleMode: noop,
+    size: 0,
+    setSize: noop,
+    feather: 0,
+    setFeather: noop,
+    opacity: 0,
+    setOpacity: noop,
+    defaultOpacity: 100,
+    menu: null,
+    setMenu: noop,
+  };
+  // Named in each setting's pop-out: "Background · Feather".
+  return <BrushColumn brush={brush} settingsOnly side={side} context={comp.label} />;
+}
+
 const FLOAT_MARGIN = 12;
-// The floating Masks card's last position (px from the canvas's top-left);
-// null = its starting place, top right.
-let floatPos: { x: number; y: number } | null = null;
+/** The Masks / tool card in its top-right corner: this far off the top bar and side panel. */
+const CORNER_GAP = 5;
 
 /** Prototype version chooser: a blocking overlay over the photo canvas each
  *  time Masking opens, and again from the "Version N" button on the canvas.
@@ -410,15 +797,6 @@ function FaceCrop({ src, head }: { src: string; head: Head }) {
   );
 }
 
-/** Lights up where a dragged Masks card would land (the side panel or the photo). */
-function markDropTarget(el: HTMLElement | null, on: boolean) {
-  if (el) el.style.boxShadow = on ? "inset 0 0 0 2px rgba(59,130,246,0.9)" : "";
-}
-const isOver = (el: Element | null, x: number, y: number) => {
-  const r = el?.getBoundingClientRect();
-  return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-};
-
 /** The Masks list (rows, Add / Subtract / Intersect, Show Overlay) as a
  *  floating card over the photo, top right of the canvas. Shown while the
  *  Masking tool is open and there is at least one mask (or one being made).
@@ -441,15 +819,11 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
   const movable = version !== 2;
   const cardRef = useRef<HTMLDivElement>(null);
   const addBtn = useRef<HTMLButtonElement>(null);
-  const [pos, setPosState] = useState(floatPos);
-  const [dragging, setDragging] = useState(false);
-  // Docked: the drag shows a small "Masks" ghost under the pointer.
-  const [ghost, setGhost] = useState<{ x: number; y: number } | null>(null);
-  const drag = useRef<{ dx: number; dy: number; sx: number; sy: number; start: typeof floatPos; target: HTMLElement | null } | null>(null);
-  const setPos = (p: { x: number; y: number } | null) => {
-    floatPos = p;
-    setPosState(p);
-  };
+  // Floating: its place over the photo (null = top right); see mask-version.
+  const panelLayout = useMaskPanelLayout();
+  const isFloating = movable && "masks" in panelLayout.float;
+  const pos = panelLayout.float.masks ?? null;
+  const setPos = (p: { x: number; y: number } | null) => floatMaskBlock("masks", p);
   // Collapsing / expanding keeps the card's right edge where it is (it grows
   // or shrinks to the left), and the card always stays inside the photo area:
   // a moved card is placed by its left edge, so without this a collapsed card
@@ -513,16 +887,19 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
   useLayoutEffect(() => {
     const card = cardRef.current;
     const box = card?.parentElement;
-    if (docked || !card || !box || !floatPos) return;
+    if (docked || !card || !box || !pos) return;
     const left =
-      leftEdge.current ?? (rightEdge.current ?? floatPos.x + card.offsetWidth) - card.offsetWidth;
+      leftEdge.current ?? (rightEdge.current ?? pos.x + card.offsetWidth) - card.offsetWidth;
     rightEdge.current = null;
     leftEdge.current = null;
     const maxX = Math.max(FLOAT_MARGIN, box.clientWidth - card.offsetWidth - FLOAT_MARGIN);
     const maxY = Math.max(FLOAT_MARGIN, box.clientHeight - card.offsetHeight - FLOAT_MARGIN);
     const x = Math.min(Math.max(FLOAT_MARGIN, left), maxX);
-    const y = Math.min(Math.max(FLOAT_MARGIN, floatPos.y), maxY);
-    if (x !== floatPos.x || y !== floatPos.y) setPos({ x, y });
+    const y = Math.min(Math.max(FLOAT_MARGIN, pos.y), maxY);
+    // Near the top-right corner (e.g. dropped there before it snapped): into
+    // the corner instead, 5px off the top bar and the side panel.
+    if (box.clientWidth - x - card.offsetWidth <= CORNER_SNAP && y <= CORNER_SNAP) setPos(null);
+    else if (x !== pos.x || y !== pos.y) setPos({ x, y });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collapsed, docked]);
   // ---- Options (⋯): Show Overlay, expand / collapse the list, Delete masks… ----
@@ -547,78 +924,15 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
   }, [masks, toDelete]);
   if (picking || (masks.length === 0 && !pendingNew)) return null;
   // Floating in Versions 1 and 3 (unless docked); Version 2 shows it docked in the side panel.
-  if (!docked && (version === 2 || layout.docked)) return null;
+  if (!docked && !isFloating) return null;
 
-  const panelEl = () => document.querySelector<HTMLElement>("[data-rail-panel]");
-  const canvasEl = () => document.querySelector<HTMLElement>("[data-loupe-canvas]");
-  const onHandleDown = (e: React.PointerEvent) => {
-    const card = cardRef.current;
-    // Buttons and the Show Overlay checkbox keep their own clicks.
-    if (e.button !== 0 || !card || (e.target as HTMLElement).closest("button, label, input")) return;
-    if (docked && !movable) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = {
-      dx: e.clientX - card.offsetLeft,
-      dy: e.clientY - card.offsetTop,
-      sx: e.clientX,
-      sy: e.clientY,
-      start: floatPos,
-      target: null,
-    };
-    setDragging(true);
-  };
-  const onHandleMove = (e: React.PointerEvent) => {
-    const d = drag.current;
-    const card = cardRef.current;
-    if (!d || !card) return;
-    // Where it would land: the panel (floating card) or the photo (docked list).
-    const over = docked ? canvasEl() : panelEl();
-    const hit = movable && isOver(over, e.clientX, e.clientY) ? over : null;
-    if (hit !== d.target) {
-      markDropTarget(d.target, false);
-      markDropTarget(hit, true);
-      d.target = hit;
-    }
-    if (docked) {
-      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > 4) setGhost({ x: e.clientX, y: e.clientY });
-      return;
-    }
-    const box = card.parentElement;
-    if (!box) return;
-    // Keep the whole card inside the canvas.
-    const maxX = box.clientWidth - card.offsetWidth - FLOAT_MARGIN;
-    const maxY = box.clientHeight - card.offsetHeight - FLOAT_MARGIN;
-    setPos({
-      x: Math.min(Math.max(FLOAT_MARGIN, e.clientX - d.dx), Math.max(FLOAT_MARGIN, maxX)),
-      y: Math.min(Math.max(FLOAT_MARGIN, e.clientY - d.dy), Math.max(FLOAT_MARGIN, maxY)),
-    });
-  };
-  const endDrag = (e: React.PointerEvent) => {
-    const d = drag.current;
-    drag.current = null;
-    setDragging(false);
-    setGhost(null);
-    if (!d) return;
-    markDropTarget(d.target, false);
-    if (!d.target || e.type === "pointercancel") return;
-    if (docked) {
-      // Dropped on the photo: float there, its grip under the pointer.
-      const r = d.target.getBoundingClientRect();
-      const x = Math.min(Math.max(FLOAT_MARGIN, e.clientX - r.left - 132), Math.max(FLOAT_MARGIN, r.width - 264 - FLOAT_MARGIN));
-      const y = Math.min(Math.max(FLOAT_MARGIN, e.clientY - r.top - 12), Math.max(FLOAT_MARGIN, r.height - 120));
-      setPos({ x, y });
-      setMaskListLayout({ docked: false });
-    } else {
-      // Dropped on the side panel: dock it; floating again starts where it was picked up.
-      setPos(d.start);
-      setMaskListLayout({ docked: true, collapsed: false });
-    }
-  };
+  // Dragged by its grip / header: out of the panel onto the photo, back into
+  // the panel (at the line shown), or to another place in either (dock-drag).
   const handle = {
-    onPointerDown: onHandleDown,
-    onPointerMove: onHandleMove,
-    onPointerUp: endDrag,
-    onPointerCancel: endDrag,
+    onPointerDown: (e: React.PointerEvent) =>
+      beginBlockDrag(e, "masks", docked ? cardRef.current?.closest<HTMLElement>("[data-dock-block]") ?? null : cardRef.current, {
+        canFloat: movable,
+      }),
   };
   const openAddMenu = (e: React.MouseEvent<HTMLButtonElement>, alignRight = true) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -706,12 +1020,12 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
         />
       </div>
     ));
-  // The grip at the top: what you drag it by (floating, or docked out of the panel).
-  const grip = movable && (
+  // The grip at the top: what you drag it by (floating; docked, the panel block has its own).
+  const grip = !docked && (
     // Tight: the grip sits in the card's top padding, close to the header.
     <div
       {...handle}
-      className={`-mb-1.5 flex h-1.5 touch-none select-none justify-center ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
+      className="-mb-1.5 flex h-1.5 cursor-grab touch-none select-none justify-center"
     >
       <div className="h-1 w-8 rounded-full bg-white/20" />
     </div>
@@ -746,18 +1060,11 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
 
   const floatBox = (w: string, px = "px-3") =>
     // Above the Version pill (z-30), so the notch is never hidden behind it.
-    `absolute z-[31] flex max-h-[calc(100%-24px)] ${w} flex-col gap-2 rounded-lg rounded-tl-none border border-white/[0.08] bg-[#1a1a1a] ${px} pb-3 pt-1 shadow-2xl shadow-black/50`;
-  const stopPhoto = docked
-    ? {}
-    : {
-        // Clicks and scrolls here stay off the photo (no painting / panning / zooming).
-        onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
-        onMouseDown: (e: React.MouseEvent) => e.stopPropagation(),
-        onWheel: (e: React.WheelEvent) => e.stopPropagation(),
-        // The photo's own wheel handler leaves it alone (see LoupeImage).
-        "data-own-wheel": true,
-      };
-  const placed = pos ? { left: pos.x, top: pos.y } : { right: FLOAT_MARGIN, top: FLOAT_MARGIN };
+    `pointer-events-auto ${pos ? "absolute max-h-[calc(100%-24px)]" : "relative min-h-0"} z-[31] flex ${w} flex-col gap-2 rounded-lg rounded-tl-none border border-white/[0.08] bg-[#1a1a1a] ${px} pb-3 pt-1 shadow-2xl shadow-black/50`;
+  const stopPhoto = docked ? {} : STOP_PHOTO;
+  // Not moved: in the corner stack (MaskFloatingBlocks), 5px off the top bar
+  // and the side panel, in its flow.
+  const placed = pos ? { left: pos.x, top: pos.y } : undefined;
 
   /* ---- collapsed: the same card and rows, narrow (thumbnails, no names) ---- */
   if (collapsed) {
@@ -810,11 +1117,10 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
       {notch}
       <section className="flex min-h-0 flex-col gap-3">
         <div
-          {...(docked ? {} : handle)}
-          className={`flex h-6 items-center justify-between ${
-            docked ? "" : `touch-none select-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`
-          }`}
+          {...handle}
+          className="group/dockhead relative flex h-6 cursor-grab touch-none select-none items-center justify-between"
         >
+          {docked && <DockGrip />}
           <span className="text-[12px] font-semibold uppercase tracking-wider text-neutral-300">Masks</span>
           {masks.length > 0 && (
             <div className="flex items-center gap-3">
@@ -839,17 +1145,6 @@ export function MaskListFloat({ docked = false }: { docked?: boolean } = {}) {
         {masks.length > 0 && (toDelete ? pickBar(true) : footer(true))}
       </section>
 
-      {/* Docked: what's dragged out of the panel, under the pointer. */}
-      {ghost &&
-        createPortal(
-          <div
-            className="pointer-events-none fixed z-[1000] rounded-lg border border-white/[0.08] bg-[#1a1a1a] px-3 py-2 text-[12px] font-semibold uppercase tracking-wider text-neutral-300 shadow-2xl shadow-black/50"
-            style={{ left: ghost.x + 8, top: ghost.y + 8 }}
-          >
-            Masks
-          </div>,
-          document.body,
-        )}
     </div>
   );
 }
@@ -889,7 +1184,22 @@ const PickToDelete = createContext<{ picked: Set<string>; toggle: (id: string) =
 /** Tool controls in the panel (Brush, Object, an AI mask's / Radial's Feather
  *  and Edge): a #242424 band across the panel's full width (out past its
  *  12px padding), so they read apart from the mask's adjustments. */
-function ToolSurface({ children, atTop }: { children: ReactNode; atTop: boolean }) {
+function ToolSurface({
+  children,
+  atTop,
+  joined = false,
+  bare = false,
+}: {
+  children: ReactNode;
+  atTop: boolean;
+  /** Right under another band: pulled up over the 12px gap between blocks and
+   *  split from it by a divider, so two bands read as one surface, not two
+   *  with a strip of panel between. */
+  joined?: boolean;
+  bare?: boolean;
+}) {
+  // In a floating card: just the controls (the card is the surface).
+  if (bare) return <section className="flex flex-col gap-3">{children}</section>;
   return (
     <section
       className="flex flex-col gap-3"
@@ -899,7 +1209,8 @@ function ToolSurface({ children, atTop }: { children: ReactNode; atTop: boolean 
         // boundary. First thing in the panel (the Masks list floats): up over
         // the panel's top padding. Under the docked Masks list (Version 2, or
         // docked): the panel's usual gap above it.
-        margin: `${atTop ? `calc(-1 * ${kitSpacing[12]})` : "0"} calc(-1 * ${kitSpacing[12]}) 0`,
+        margin: `${atTop || joined ? `calc(-1 * ${kitSpacing[12]})` : "0"} calc(-1 * ${kitSpacing[12]}) 0`,
+        borderTop: joined && !atTop ? "1px solid rgba(255,255,255,0.05)" : undefined,
         padding: kitSpacing[12],
       }}
     >
@@ -2350,8 +2661,24 @@ function partEdgeKind(c: Component): "ai" | "radial" | null {
 }
 const RADIAL_FEATHER = 50; // MaskLayer draws new radials with feather 0.5
 
-/** The selected AI mask / Radial Gradient part's settings, in the side panel:
- *  same accordion header (title · Reset) and slider rows as the Brush section. */
+/* ------------------------------------------- collapsed tool card */
+
+/** Pointer handlers for a box of brush settings: while it's hovered or a
+ *  control in it is being dragged, the brush ring stays on the photo. */
+const BRUSH_PREVIEW_HANDLERS = {
+  onPointerEnter: () => previewBrushCursor(true),
+  onPointerLeave: (e: React.PointerEvent) => {
+    if (e.buttons) {
+      // Still dragging a control: hide once the button goes up.
+      const up = () => {
+        previewBrushCursor(false);
+        window.removeEventListener("pointerup", up);
+      };
+      window.addEventListener("pointerup", up);
+    } else previewBrushCursor(false);
+  },
+};
+
 function PartEdgeSettings({ maskId, comp }: { maskId: string; comp: Component }) {
   const [open, setOpen] = useState(true);
   const kind = partEdgeKind(comp);
@@ -2364,7 +2691,8 @@ function PartEdgeSettings({ maskId, comp }: { maskId: string; comp: Component })
   const reset = () => (kind === "radial" ? setRadial(RADIAL_FEATHER) : upd((c) => ({ ...c, feather: 0, edge: 0 })));
   return (
     <div data-loupe-ui className="flex flex-col gap-3 text-[#e2e2e2]">
-      <div className="flex h-6 items-center justify-between">
+      <div className="group/dockhead relative flex h-6 items-center justify-between">
+        <DockGrip />
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
@@ -2442,25 +2770,59 @@ function ToolOptions({ comp, maskId }: { comp: Component | null; maskId: string 
 // The original Masking sliders — White Balance, Light, Presence — stored per
 // mask in the album history (scope "<mask id> · <section>").
 /** `first`: nothing above it in the panel, so no divider over White Balance. */
-function MaskSliders({ mask, first = false }: { mask: Mask; first?: boolean }) {
-  const section = (title: "White Balance" | "Light" | "Presence") => {
-    const scope = maskScope(mask.id, title);
-    return (
-      <Section title={title} scopes={[scope]} first={first && title === "White Balance"}>
-        <SliderScopeContext.Provider value={scope}>
-          {MASK_SLIDERS.filter((s) => s.section === title).map((s) => (
-            <SliderRow key={s.label} label={s.label} gradient={s.gradient} initial={s.initial} max={s.max} />
-          ))}
-        </SliderScopeContext.Provider>
-      </Section>
-    );
+/** One of the mask's slider sections (White Balance, Light, Presence). Its
+ *  sliders can be put in another order by the grip left of each one. */
+function MaskSection({
+  mask,
+  title,
+  first,
+}: {
+  mask: Mask;
+  title: "White Balance" | "Light" | "Presence";
+  first: boolean;
+}) {
+  const scope = maskScope(mask.id, title);
+  const saved = useMaskSliderOrder()[title];
+  const defs = MASK_SLIDERS.filter((s) => s.section === title);
+  // The saved order; sliders it doesn't name keep their default place after it.
+  const rank = (label: string) => {
+    const i = saved?.indexOf(label) ?? -1;
+    return i >= 0 ? i : 100 + defs.findIndex((d) => d.label === label);
+  };
+  const rows = [...defs].sort((a, c) => rank(a.label) - rank(c.label));
+  const move = (label: string, to: number) => {
+    const labels = rows.map((r) => r.label).filter((l) => l !== label);
+    labels.splice(to, 0, label);
+    setMaskSliderOrder(title, labels);
   };
   return (
-    <>
-      {section("White Balance")}
-      {section("Light")}
-      {section("Presence")}
-    </>
+    <Section title={title} scopes={[scope]} first={first}>
+      <SliderScopeContext.Provider value={scope}>
+        {rows.map((s) => (
+          <ReorderRow key={s.label} label={s.label} onMove={(to) => move(s.label, to)}>
+            <SliderRow label={s.label} gradient={s.gradient} initial={s.initial} max={s.max} />
+          </ReorderRow>
+        ))}
+      </SliderScopeContext.Provider>
+    </Section>
+  );
+}
+
+/** A slider with a grip just left of it (on hover) that drags it up or down its section. */
+function ReorderRow({ label, onMove, children }: { label: string; onMove: (to: number) => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={ref} data-reorder-row className="group/row relative">
+      <div
+        aria-label={`Move ${label}`}
+        title="Drag to reorder"
+        onPointerDown={(e) => beginRowDrag(e, ref.current, onMove)}
+        className="absolute -left-3 top-1/2 flex h-5 w-3 -translate-y-1/2 cursor-grab touch-none items-center justify-center text-neutral-500 opacity-0 transition-opacity hover:text-white group-hover/row:opacity-100"
+      >
+        <DotsSixVertical size={12} weight="bold" />
+      </div>
+      {children}
+    </div>
   );
 }
 

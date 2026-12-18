@@ -418,3 +418,63 @@ export function fitCropToRotation(box: CropRect, deg: number, image: number): Cr
 export function effectiveCropOf(history: AlbumHistory | null, image: number): CropRect {
   return fitCropToRotation(cropOf(history, image), straightenOf(history, image), image);
 }
+
+/**
+ * The part of the photo the applied crop shows (after Rotate / Flip and
+ * Straightening), for placing markers on it — e.g. Masking's pins. Points are
+ * fractions of the photo as shot. `margin` keeps a point that far (fraction of
+ * the crop's size) inside its edges. Null when nothing is cropped away.
+ */
+export type CropView = {
+  key: string;
+  inside(p: [number, number], margin?: number): boolean;
+  clamp(p: [number, number], margin?: number): [number, number];
+};
+
+export function cropViewOf(history: AlbumHistory | null, image: number): CropView | null {
+  const crop = effectiveCropOf(history, image);
+  const deg = straightenOf(history, image);
+  if (!deg && crop.x <= 0 && crop.y <= 0 && crop.w >= 100 && crop.h >= 100) return null;
+  const o = crop.o;
+  const W = orientedAspect(image, o);
+  const t = (deg * Math.PI) / 180;
+  const c = Math.cos(t);
+  const s = Math.sin(t);
+  const x0 = crop.x / 100;
+  const y0 = crop.y / 100;
+  const cw = crop.w / 100;
+  const ch = crop.h / 100;
+  // Photo (as shot) → the un-rotated frame the crop is drawn in, and back.
+  const toFrame = (p: [number, number]) => {
+    const q = toOriented({ x: p[0], y: p[1] }, o);
+    const dx = (q.x - 0.5) * W;
+    const dy = q.y - 0.5;
+    return { x: 0.5 + (dx * c - dy * s) / W, y: 0.5 + (dx * s + dy * c) };
+  };
+  const fromFrame = (f: { x: number; y: number }): [number, number] => {
+    const dx = (f.x - 0.5) * W;
+    const dy = f.y - 0.5;
+    const q = fromOriented({ x: 0.5 + (dx * c + dy * s) / W, y: 0.5 + (-dx * s + dy * c) }, o);
+    return [q.x, q.y];
+  };
+  const bounds = (m = 0) => ({
+    l: x0 + cw * m,
+    r: x0 + cw * (1 - m),
+    t: y0 + ch * m,
+    b: y0 + ch * (1 - m),
+  });
+  return {
+    key: [crop.x, crop.y, crop.w, crop.h, o?.q ?? 0, o?.fh ? 1 : 0, o?.fv ? 1 : 0, deg].map((v) => +(+v).toFixed(4)).join(","),
+    inside(p, m = 0) {
+      const f = toFrame(p);
+      const b = bounds(m);
+      return f.x >= b.l && f.x <= b.r && f.y >= b.t && f.y <= b.b;
+    },
+    clamp(p, m = 0) {
+      const f = toFrame(p);
+      const b = bounds(m);
+      if (f.x >= b.l && f.x <= b.r && f.y >= b.t && f.y <= b.b) return p;
+      return fromFrame({ x: Math.max(b.l, Math.min(b.r, f.x)), y: Math.max(b.t, Math.min(b.b, f.y)) });
+    },
+  };
+}

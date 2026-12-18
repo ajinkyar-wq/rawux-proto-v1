@@ -119,14 +119,12 @@ export function Histogram({ image }: { image: number }) {
 
   return (
     <section
-      // Collapsed, the header still gets the bottom padding the open chart
-      // body would give it, so it doesn't sit on the divider.
-      className={`sticky -top-3 z-20 -mx-3 -mt-3 mb-3 flex shrink-0 flex-col border-b border-white/5 bg-[#1a1a1a] px-3 pt-1.5 ${
-        open ? "" : "pb-1.5"
-      }`}
+      // The header row is as tall as the filter bar beside it (40px with the
+      // divider), so collapsed, the two dividers line up across the window.
+      className="sticky -top-3 z-20 -mx-3 -mt-3 mb-3 flex shrink-0 flex-col border-b border-white/5 bg-[#1a1a1a] px-3"
     >
       {/* Same accordion header as the other sections (WHITE BALANCE, LIGHT…). */}
-      <div className="flex h-6 items-center justify-between">
+      <div className="flex h-[39px] shrink-0 items-center justify-between">
         <button
           type="button"
           aria-expanded={open}
@@ -143,7 +141,7 @@ export function Histogram({ image }: { image: number }) {
       </div>
 
       {open && (
-        <div className="flex flex-col gap-2.5 py-2.5">
+        <div className="flex flex-col gap-2.5 pb-2.5">
           <div
             className="relative h-[104px] w-full overflow-hidden bg-[#242424]"
             style={{

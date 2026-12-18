@@ -22,7 +22,7 @@ import { MaskLayer } from "./MaskLayer";
 import {
   MaskBrushBarV2,
   MaskCanvasBar,
-  MaskListFloat,
+  MaskFloatingBlocks,
   MaskVersionSelector,
   setMaskFaceImage,
 } from "./MaskingPanel";
@@ -706,8 +706,8 @@ export function LoupeView({
                       {/* Brush toolbar: Masking's sits in its side panel (the Masks list
                       floats here). Object Removal's tools are in its panel and on
                       each removed area's edit bar. */}
-                      {/* Masking: the Masks list floats over the photo, top right. */}
-                      {activeRail === "mask" && <MaskListFloat />}
+                      {/* Masking: the Masks list (and any block dragged out of the panel) floats over the photo. */}
+                      {activeRail === "mask" && <MaskFloatingBlocks />}
                       {/* Masking, Version 2: Add / Subtract bar for the selected mask. */}
                       {activeRail === "mask" && <MaskCanvasBar />}
                       {/* Version 2: the floating brush bar while a brush / object tool is in use. */}
