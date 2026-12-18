@@ -107,17 +107,37 @@ export function PatchPanel() {
 
   const smartSection = (
     <section className="flex flex-col gap-3">
+      {/* Header: Manual Patch's (section title, reset on the right), with the
+          info tooltip and the Beta tag after the title. */}
       <div className="flex flex-col gap-1">
-        <div className="flex items-center gap-1">
-          <span className="text-[13px] leading-4 text-[#e2e2e2]">Auto remove distractions</span>
-          <HoverTooltip message="Use Sync Settings to remove these from multiple images">
-            <span className="inline-flex text-[#ababab]" aria-label="Use Sync Settings to remove these from multiple images">
-              <Info size={16} weight="regular" />
+        <div className="flex h-6 items-center justify-between">
+          <div className="flex min-w-0 items-center gap-2">
+            <SectionTitle>Auto remove distractions</SectionTitle>
+            <HoverTooltip message="Use Sync Settings to remove these from multiple images">
+              <span className="inline-flex text-[#ababab]" aria-label="Use Sync Settings to remove these from multiple images">
+                <Info size={16} weight="regular" />
+              </span>
+            </HoverTooltip>
+            <span className="inline-flex h-5 items-center rounded-[4px] border-[0.5px] border-[#474747] bg-[#111111d9] px-1 text-[11px] font-medium leading-3 text-[#e2e2e2]">
+              Beta
             </span>
-          </HoverTooltip>
-          <span className="ml-0.5 inline-flex h-[18px] items-center rounded-[4px] border-[0.5px] border-[#5e5e5e] bg-[#303030] px-1 text-[10px] font-medium leading-3 text-[#e2e2e2]">
-            Beta
-          </span>
+          </div>
+          {/* Brings back what it removed on this photo and clears the ticks (Undo in the toast). */}
+          <IconButton
+            icon={ArrowCounterClockwise}
+            label="Reset auto removals"
+            tooltipAlign="end"
+            variant="flat"
+            disabled={!!ui.busy || (!ticked.length && !removedTypes.size)}
+            onClick={() => {
+              REMOVAL_TYPES.forEach(({ type }) => applied.delete(`${ui.photo}|${type}`));
+              if (ticked.length) {
+                picks.onChange(NO_OBJECTS);
+                picks.onCommit();
+              }
+              resetRemovals("smart");
+            }}
+          />
         </div>
         <p className="text-[12px] leading-4 text-[#777]">Pick the objects to find and remove from this image</p>
       </div>
@@ -159,7 +179,7 @@ export function PatchPanel() {
             >
               {box}
               {finding ? (
-                <span className="inline-flex items-center gap-1 text-[12px] leading-4" style={{ color: colors.type.muted }}>
+                <span className="inline-flex items-center gap-1 text-[12px] leading-4" style={{ color: colors.type.disabled }}>
                   <CircleNotch size={12} className="animate-spin" />
                   Finding
                 </span>

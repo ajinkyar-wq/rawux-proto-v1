@@ -560,7 +560,7 @@ export function resetRemovals(only: "manual" | "smart") {
     ui = { ...ui, editing: null, selMask: null, selComp: null };
   setRemovals((xs) => xs.filter((x) => !gone.some((g) => g.id === x.id)), photo);
   if (!gone.length) return;
-  useCullStore.getState().showToast(only === "smart" ? "Smart removals reset" : "Manual patches reset", {
+  useCullStore.getState().showToast(only === "smart" ? "Auto removals reset" : "Manual patches reset", {
     label: "Undo",
     onClick: () => setRemovals((xs) => [...gone, ...xs.filter((x) => !gone.some((b) => b.id === x.id))], photo),
   }, "canvas");
