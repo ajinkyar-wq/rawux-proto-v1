@@ -4,7 +4,6 @@ import {
   ArrowsInSimple,
   ArrowsOutSimple,
   CaretDown,
-  Circle,
   SlidersHorizontal,
   Eraser,
   PaintBrush,
@@ -328,6 +327,7 @@ export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; d
   const getSettingsStyle = (): React.CSSProperties => {
     const GAP = 8;
     const PANEL_WIDTH = 260;
+    const PANEL_HALF = 72; // about half the panel's height (three rows)
     const bar = barRef.current;
     const trig = sizeBtnRef.current;
     if (!bar || !trig) return dock === "left" ? { left: 16 + 46 + GAP, top: DOCK_TOP } : { right: 16 + 46 + GAP, top: DOCK_TOP };
@@ -338,10 +338,11 @@ export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; d
     const cx = x + (t.left - b.left) + t.width / 2;
     const cy = y + (t.top - b.top) + t.height / 2;
     switch (pos ? edge : dock) {
+      // Centred on its button, but never off the top of the photo area.
       case "left":
-        return { left: x + bar.offsetWidth + GAP, top: cy, transform: "translateY(-50%)" };
+        return { left: x + bar.offsetWidth + GAP, top: Math.max(8, cy - PANEL_HALF) };
       case "right":
-        return { left: x - PANEL_WIDTH - GAP, top: cy, transform: "translateY(-50%)" };
+        return { left: x - PANEL_WIDTH - GAP, top: Math.max(8, cy - PANEL_HALF) };
       case "top":
         return { left: cx, top: y + bar.offsetHeight + GAP, transform: "translateX(-50%)" };
       default:
@@ -414,6 +415,8 @@ export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; d
   }, [armedTool]);
   const hiddenWhileDrawing = drawing ? "pointer-events-none opacity-0" : "";
 
+  // Plain brushes (not Object Box / Brush): a second click on the tool in hand opens its options.
+  const optionsOnReclick = !brush.rows && !brush.hideSize;
   const dis = !!brush.disabled;
   const dimmed = dis ? "pointer-events-none opacity-30" : "";
   // Disabling closes the size panel (ai-region-select).
@@ -435,6 +438,14 @@ export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; d
   const btn = (active: boolean) =>
     `flex h-8 w-8 items-center justify-center rounded-sm border transition-colors ${
       active ? "border-[#5e5e5e] bg-white/10" : "border-transparent bg-transparent hover:bg-white/5"
+    }`;
+  // A segment of the tool card: the one in hand is a raised thumb (as in a
+  // macOS segmented control); the other sits flat in the card.
+  const seg = (active: boolean) =>
+    `flex h-8 w-8 items-center justify-center rounded-[5px] transition-[background-color,color,box-shadow] duration-150 ${
+      active
+        ? "bg-[#3d3d3d] text-white shadow-[0_1px_2px_rgba(0,0,0,0.55),inset_0_0.5px_0_rgba(255,255,255,0.12)]"
+        : "text-[#9a9a9a] hover:bg-white/[0.05] hover:text-white"
     }`;
   // Tooltips open away from the edge the bar sits on.
   const tip = edge === "left" ? "right" : edge === "top" ? "bottom" : edge === "bottom" ? "top" : "left";
@@ -525,14 +536,25 @@ export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; d
             toolMenuOpen ? (vertical ? "pointer-events-none scale-y-[0.14] opacity-0" : "pointer-events-none scale-x-[0.14] opacity-0") : hiddenWhileDrawing
           }`}
         >
-          <div className={`flex ${vertical ? "flex-col gap-0.5" : "flex-row gap-1"}`}>
-            <IconTooltip label={brush.labels?.add ?? "Brush Add"} side={tip}>
+          {/* The tool card: Brush / Eraser as one segmented control, and — in the
+              same card — the size of whichever is in hand. One object, not a row
+              of separate features (Apple's segmented control + its attribute). */}
+          <div
+            className={`flex rounded-[8px] bg-[#111] p-[3px] shadow-[inset_0_1px_2px_rgba(0,0,0,0.6)] ring-1 ring-inset ring-white/[0.09] ${
+              vertical ? "flex-col gap-[2px]" : "flex-row items-center gap-[2px]"
+            }`}
+          >
+          <div className={`flex ${vertical ? "flex-col gap-[2px]" : "flex-row gap-[2px]"}`}>
+            <IconTooltip label={(brush.labels?.add ?? "Brush Add") + (optionsOnReclick && !off && mode === "add" ? " · click for options" : "")} side={tip}>
               <button
                 type="button"
                 aria-pressed={!off && mode === "add"}
                 disabled={dis}
-                onClick={() => toggleMode("add")}
-                className={`${btn(!off && mode === "add")} ${dimmed}`}
+                // Apple-style: clicking the brush in hand again opens its options
+                // (Feather, Opacity) — like the iPad's pen picker. Esc puts it down.
+                onClick={() => (optionsOnReclick && !off && mode === "add" ? setShowSize((v) => !v) : toggleMode("add"))}
+                ref={optionsOnReclick && mode === "add" ? sizeBtnRef : undefined}
+                className={`${seg(!off && mode === "add")} ${dimmed}`}
               >
                 {brush.icons?.add ?? (
                   <span className="relative">
@@ -542,19 +564,38 @@ export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; d
                 )}
               </button>
             </IconTooltip>
-            <IconTooltip label={brush.labels?.subtract ?? "Brush Subtract"} side={tip}>
+            <IconTooltip label={(brush.labels?.subtract ?? "Brush Subtract") + (optionsOnReclick && !off && mode === "subtract" ? " · click for options" : "")} side={tip}>
               <button
                 type="button"
                 aria-pressed={!off && mode === "subtract"}
                 disabled={dis || brush.disableSubtract}
-                onClick={() => toggleMode("subtract")}
-                className={`${btn(!off && mode === "subtract")} ${
+                onClick={() =>
+                  optionsOnReclick && !off && mode === "subtract" ? setShowSize((v) => !v) : toggleMode("subtract")
+                }
+                ref={optionsOnReclick && mode === "subtract" ? sizeBtnRef : undefined}
+                className={`${seg(!off && mode === "subtract")} ${
                   dis || brush.disableSubtract ? "pointer-events-none opacity-30" : ""
                 }`}
               >
                 {brush.icons?.subtract ?? <Eraser size={16} />}
               </button>
             </IconTooltip>
+          </div>
+          {/* The active tool's size, inside the card: a recessed well under a
+              hairline. Brush shows solid dots, Eraser hollow ones. */}
+          {!collapsed && !noSettings && !brush.hideSize && (
+            <>
+              <div className={vertical ? "mx-2 my-[1px] h-px bg-white/[0.14]" : "mx-[1px] my-2 w-px self-stretch bg-white/[0.14]"} />
+              <SizeSlider
+                size={size}
+                setSize={brush.setSize}
+                vertical={vertical}
+                disabled={dis || off}
+                hollow={!brush.icons && mode === "subtract"}
+                tip={tip}
+              />
+            </>
+          )}
           </div>
 
           {!collapsed && (
@@ -572,27 +613,26 @@ export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; d
                   </button>
                 </IconTooltip>
               ) : (
-              <IconTooltip label="Brush size" side={tip}>
-                <button
-                  type="button"
-                  disabled={dis}
-                  ref={sizeBtnRef}
-                  onClick={() => setShowSize((v) => !v)}
-                  className={`${dimmed} flex items-center rounded-sm border transition-colors ${
-                    // Vertical: number under the circle; horizontal: beside it, one row high.
-                    vertical ? "flex-col gap-1 px-1.5 py-2" : "h-8 flex-row gap-1.5 px-2"
-                  } ${
-                    showSize ? "border-[#5e5e5e] bg-white/10" : "border-transparent hover:bg-white/5"
-                  }`}
-                >
-                  <Circle size={16} className="text-[#ababab]" />
-                  <span className="text-[10px] font-medium leading-none tabular-nums text-[#ababab]">{size}</span>
-                </button>
-              </IconTooltip>
+                <>
+                  {brush.rows && (
+                    // Tools with their own settings (Object Brush): a settings button.
+                    <IconTooltip label="Settings" side={tip}>
+                      <button
+                        type="button"
+                        disabled={dis}
+                        ref={sizeBtnRef}
+                        onClick={() => setShowSize((v) => !v)}
+                        className={`${btn(showSize)} ${dimmed}`}
+                      >
+                        <SlidersHorizontal size={18} />
+                      </button>
+                    </IconTooltip>
+                  )}
+                </>
               )}
               <IconTooltip label="Reset" side={tip}>
-                <button type="button" disabled={dis} onClick={clear} className={`${btn(false)} ${dimmed}`}>
-                  <ArrowCounterClockwise size={20} />
+                <button type="button" disabled={dis} onClick={clear} className={`${btn(false)} text-[#9a9a9a] hover:text-white ${dimmed}`}>
+                  <ArrowCounterClockwise size={18} />
                 </button>
               </IconTooltip>
               <div className={vertical ? "mx-1 h-px bg-[#303030]" : "mx-1 h-5 w-px bg-[#303030]"} />
@@ -606,9 +646,9 @@ export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; d
                 setCollapsed((v) => !v);
                 setShowSize(false);
               }}
-              className={btn(false)}
+              className={`${btn(false)} text-[#9a9a9a] hover:text-white`}
             >
-              {collapsed ? <ArrowsOutSimple size={20} /> : <ArrowsInSimple size={20} />}
+              {collapsed ? <ArrowsOutSimple size={18} /> : <ArrowsInSimple size={18} />}
             </button>
           </IconTooltip>
         </div>
@@ -619,6 +659,148 @@ export function BrushToolbar({ brush, dock = "right" }: { brush: ToolbarBrush; d
         </div>
       )}
     </>
+  );
+}
+
+const SIZE_MIN = 1;
+const SIZE_MAX = 200;
+const SIZE_TRACK = 84; // px along the bar
+
+/**
+ * The tool in hand's size, inside the tool card: a short slider running along
+ * the bar. Drag on it or scroll over it (Shift: finer); [ ] on the keyboard.
+ * Its knob grows with the brush — solid for Brush, a ring for Eraser — and
+ * the number sits under it.
+ */
+function SizeSlider({
+  size,
+  setSize,
+  vertical,
+  disabled,
+  hollow = false,
+  tip,
+}: {
+  size: number;
+  setSize: React.Dispatch<React.SetStateAction<number>>;
+  vertical: boolean;
+  disabled: boolean;
+  /** Eraser in hand: the knob is a ring, so the size reads as the eraser's. */
+  hollow?: boolean;
+  tip: "left" | "right" | "top" | "bottom";
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState(false);
+  const clamp = (v: number) => Math.max(SIZE_MIN, Math.min(SIZE_MAX, Math.round(v)));
+  const frac = (size - SIZE_MIN) / (SIZE_MAX - SIZE_MIN);
+
+  const fromPointer = (e: { clientX: number; clientY: number }) => {
+    const r = trackRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const f = vertical ? (r.bottom - e.clientY) / r.height : (e.clientX - r.left) / r.width;
+    setSize(clamp(SIZE_MIN + Math.max(0, Math.min(1, f)) * (SIZE_MAX - SIZE_MIN)));
+  };
+
+  // Scroll: a non-passive listener, so the photo doesn't zoom as well.
+  useEffect(() => {
+    const el = trackRef.current;
+    if (!el || disabled) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const d = Math.abs(e.deltaY) > Math.abs(e.deltaX) ? -e.deltaY : e.deltaX;
+      if (!d) return;
+      setSize((v) => clamp(v + Math.sign(d) * (e.shiftKey ? 1 : 4)));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [disabled, setSize]);
+
+  // The knob: 7px at the smallest brush, 16px at the largest.
+  const knob = 7 + frac * 9;
+  const pct = `${frac * 100}%`;
+  // Keep the knob inside the track at both ends.
+  const along = `calc(${pct} - ${knob * frac}px)`;
+
+  return (
+    <IconTooltip label="Size · drag or scroll" side={tip}>
+      <div
+        className={`flex items-center ${vertical ? "w-8 flex-col gap-1.5 pb-1.5 pt-1" : "h-8 flex-row gap-2 pl-1 pr-1.5"} ${
+          disabled ? "pointer-events-none opacity-35" : ""
+        }`}
+      >
+        <div
+          ref={trackRef}
+          role="slider"
+          tabIndex={disabled ? -1 : 0}
+          aria-label="Brush size"
+          aria-orientation={vertical ? "vertical" : "horizontal"}
+          aria-valuemin={SIZE_MIN}
+          aria-valuemax={SIZE_MAX}
+          aria-valuenow={size}
+          // Keep the bar's own drag-to-move out of it.
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setActive(true);
+            fromPointer(e);
+          }}
+          onPointerMove={(e) => active && fromPointer(e)}
+          onPointerUp={() => setActive(false)}
+          onPointerCancel={() => setActive(false)}
+          onKeyDown={(e) => {
+            const up = e.key === "ArrowUp" || e.key === "ArrowRight";
+            const down = e.key === "ArrowDown" || e.key === "ArrowLeft";
+            if (!up && !down) return;
+            e.preventDefault();
+            setSize((v) => clamp(v + (up ? 1 : -1) * (e.shiftKey ? 10 : 2)));
+          }}
+          className={`group relative cursor-pointer outline-none ${vertical ? "w-8" : "h-8"}`}
+          style={vertical ? { height: SIZE_TRACK } : { width: SIZE_TRACK }}
+        >
+          {/* Track: tapers from thin (small) to thick (big), so it reads as size. */}
+          <div
+            className="absolute bg-white/[0.10]"
+            style={
+              vertical
+                ? { left: "50%", top: 0, bottom: 0, width: 6, transform: "translateX(-50%)", clipPath: "polygon(0 0, 100% 0, 66% 100%, 34% 100%)", borderRadius: 3 }
+                : { top: "50%", left: 0, right: 0, height: 6, transform: "translateY(-50%)", clipPath: "polygon(0 34%, 100% 0, 100% 100%, 0 66%)", borderRadius: 3 }
+            }
+          />
+          {/* Fill up to the knob */}
+          <div
+            className={`absolute transition-colors ${active ? "bg-white/75" : "bg-white/40 group-hover:bg-white/55"}`}
+            style={
+              vertical
+                ? { left: "50%", bottom: 0, height: pct, width: 6, transform: "translateX(-50%)", clipPath: "polygon(0 0, 100% 0, 66% 100%, 34% 100%)", borderRadius: 3 }
+                : { top: "50%", left: 0, width: pct, height: 6, transform: "translateY(-50%)", clipPath: "polygon(0 34%, 100% 0, 100% 100%, 0 66%)", borderRadius: 3 }
+            }
+          />
+          {/* Knob: grows with the brush; solid for Brush, a ring for Eraser. */}
+          <div
+            className={`absolute rounded-full shadow-[0_1px_3px_rgba(0,0,0,0.6)] transition-[background-color,border-color] ${
+              hollow
+                ? `border-[1.5px] bg-[#111] ${active ? "border-white" : "border-[#d8d8d8] group-hover:border-white"}`
+                : active
+                  ? "bg-white"
+                  : "bg-[#e6e6e6] group-hover:bg-white"
+            }`}
+            style={{
+              width: knob,
+              height: knob,
+              ...(vertical
+                ? { left: "50%", bottom: along, transform: "translateX(-50%)" }
+                : { top: "50%", left: along, transform: "translateY(-50%)" }),
+            }}
+          />
+        </div>
+        <span
+          className={`text-[10px] font-medium leading-none tabular-nums transition-colors ${active ? "text-white" : "text-[#9a9a9a]"}`}
+        >
+          {size}
+        </span>
+      </div>
+    </IconTooltip>
   );
 }
 

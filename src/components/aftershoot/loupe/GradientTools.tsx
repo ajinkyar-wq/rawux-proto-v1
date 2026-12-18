@@ -32,23 +32,31 @@ const UNSCALE = { transform: "scale(calc(1 / var(--k, 1)))" } as const;
 // blue dot / square: just the icon, no circle, like every other mask's pin.
 const useIconPins = () => useMaskVersionId() <= 3;
 const ICON_PIN =
-  "pointer-events-auto absolute flex h-[24px] w-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center [filter:drop-shadow(0_0.5px_1px_rgba(0,0,0,0.55))_drop-shadow(0_2px_6px_rgba(0,0,0,0.35))] hover:scale-110 transition-transform";
-const ICON_PIN_SELECTED = { width: 24, height: 24, background: "#ffffff", color: "#1c1c1e", borderRadius: 9999, boxShadow: "0 0 0 1px rgba(0,0,0,0.45), 0 2px 6px rgba(0,0,0,0.35)" } as const;
-// Not selected — no background: a white icon with a thin dark outline drawn
-// round its own shape (see GLYPH_OUTLINE), so it reads on white sky and black.
-const ICON_PIN_UNSEL = { color: "#ffffff" } as const;
-/** A crisp outline hugging the glyph (stroke painted under the fill). */
-const GLYPH_OUTLINE = {
-  stroke: "rgba(0,0,0,0.72)",
-  strokeWidth: 32,
-  strokeLinejoin: "round",
-  paintOrder: "stroke",
-  overflow: "visible",
+  "pointer-events-auto absolute flex -translate-x-1/2 -translate-y-1/2 items-center justify-center transition-transform duration-150 hover:scale-110";
+const ICON_PIN_SELECTED = {
+  width: 26,
+  height: 26,
+  borderRadius: 9999,
+  background: "#ffffff",
+  color: "#1c1c1e",
+  // A soft halo round the white chip: "this one" without a colour.
+  boxShadow: "0 0 0 3px rgba(255,255,255,0.28), 0 2px 10px rgba(0,0,0,0.45)",
 } as const;
-
+// Not selected: a small frosted-glass chip with a white icon (as mask pins).
+const ICON_PIN_UNSEL = {
+  width: 22,
+  height: 22,
+  borderRadius: 9999,
+  color: "#ffffff",
+  // Frosted glass (as Apple's on-photo controls): reads on white sky and black.
+  background: "rgba(24,24,26,0.5)",
+  backdropFilter: "blur(10px) saturate(1.8)",
+  WebkitBackdropFilter: "blur(10px) saturate(1.8)",
+  boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.35), 0 1px 4px rgba(0,0,0,0.35)",
+} as const;
 function GradientGlyph({ kind, active }: { kind: "linear" | "radial"; active?: boolean }) {
   const I = kind === "linear" ? Gradient : CircleHalf;
-  return <I size={active ? 14 : 16} weight="fill" aria-hidden style={active ? undefined : GLYPH_OUTLINE} />;
+  return <I size={active ? 14 : 12} weight="fill" aria-hidden />;
 }
 
 const cursorForAngle = (deg: number) => {

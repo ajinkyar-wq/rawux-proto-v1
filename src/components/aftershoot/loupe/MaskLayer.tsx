@@ -152,6 +152,10 @@ export function MaskLayer({
     history?.getValue(historyImage, sliderKey("mask", scope, label));
   const rootRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
+  // A short readout by the brush cursor whenever size / feather / opacity
+  // change (keys, bar or panel), then it fades: the number only while adjusting.
+  const [brushHud, setBrushHud] = useState<string | null>(null);
+  const brushSeen = useRef<{ size: number; feather: number; flow: number } | null>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [dragging, setDragging] = useState(false);
   const [space, setSpace] = useState(false);
@@ -432,9 +436,22 @@ export function MaskLayer({
         // Tab over the photo: step up what a click would take (Person → Subject → Background).
         if (k === "Tab" && !e.altKey && cycleRef.current(e.shiftKey ? -1 : 1)) return stop();
       }
-      if (k === "[" || k === "]") {
-        const f = k === "]" ? 1.15 : 1 / 1.15;
-        maskActions.brush({ size: Math.max(0.004, Math.min(0.4, u.brush.size * f)) });
+      // [ ] brush size; ⇧[ ⇧] feather (softer / harder), as in Photoshop.
+      if (!e.altKey && (e.code === "BracketLeft" || e.code === "BracketRight")) {
+        const up = e.code === "BracketRight";
+        if (e.shiftKey) {
+          maskActions.brush({ feather: Math.max(0, Math.min(1, Math.round((u.brush.feather + (up ? 0.1 : -0.1)) * 10) / 10)) });
+        } else {
+          const f = up ? 1.15 : 1 / 1.15;
+          maskActions.brush({ size: Math.max(0.004, Math.min(0.4, u.brush.size * f)) });
+        }
+        return stop();
+      }
+      // With a brush in hand, 1–9 set its opacity to 10–90%, 0 to 100% (as in
+      // Photoshop). Otherwise the keys keep their usual jobs (ratings).
+      if (brushArmed() && !e.altKey && !e.shiftKey && /^Digit[0-9]$/.test(e.code)) {
+        const n = Number(e.code.slice(5));
+        maskActions.brush({ flow: n === 0 ? 1 : n / 10 });
         return stop();
       }
       if (k === "h" || k === "H") {
@@ -861,6 +878,24 @@ export function MaskLayer({
     : sel.comp?.shape.t === "brush" && sel.comp.mode === "subtract";
   const takesAway = erasing !== subtractBrush;
   const cursorPx = ui.brush.size * (box.w || 1);
+  useEffect(() => {
+    const b = { size: ui.brush.size, feather: ui.brush.feather, flow: ui.brush.flow };
+    const was = brushSeen.current;
+    brushSeen.current = b;
+    if (!was) return;
+    const text =
+      b.size !== was.size
+        ? `Size ${Math.max(1, Math.round(b.size / 0.002))}`
+        : b.feather !== was.feather
+          ? `Feather ${Math.round(b.feather * 100)}`
+          : b.flow !== was.flow
+            ? `Opacity ${Math.round(b.flow * 100)}%`
+            : null;
+    if (!text) return;
+    setBrushHud(text);
+    const t = setTimeout(() => setBrushHud(null), 900);
+    return () => clearTimeout(t);
+  }, [ui.brush.size, ui.brush.feather, ui.brush.flow]);
 
   // Version 5: the dock item under the pointer is spotlit on the photo.
   const dockHoverId = useDockHover();
@@ -1235,6 +1270,13 @@ export function MaskLayer({
                   }}
                 />
               )}
+              {brushHud && (
+                <div className="absolute left-0" style={{ top: (cursorPx * (1 + ui.brush.feather)) / 2, ...unscale("0 0") }}>
+                  <div className="mt-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/75 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-white shadow">
+                    {brushHud}
+                  </div>
+                </div>
+              )}
               <div className="absolute left-0 top-0" style={unscale("0 0")}>
                 <div className="absolute -left-[6px] -top-[1px] h-[2px] w-[12px] bg-white" />
                 {!takesAway && <div className="absolute -left-[1px] -top-[6px] h-[12px] w-[2px] bg-white" />}
@@ -1501,12 +1543,29 @@ export function useMaskBrush(docked = false): ToolbarBrush {
 // plain dot — just the icon with a soft shadow; the selected mask's icon sits
 // in a white circle (dark icon).
 const PIN_ICON_CLASS =
-  "absolute flex h-[24px] w-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center [filter:drop-shadow(0_0.5px_1px_rgba(0,0,0,0.55))_drop-shadow(0_2px_6px_rgba(0,0,0,0.35))] hover:scale-110 transition-[opacity,transform] hover:opacity-100";
+  "absolute flex -translate-x-1/2 -translate-y-1/2 items-center justify-center transition-[opacity,transform] duration-150 hover:scale-110 hover:opacity-100";
 /** Selected: the icon sits in a white circle, dark icon. */
-const PIN_ICON_SELECTED = { width: 24, height: 24, background: "#ffffff", color: "#1c1c1e", borderRadius: 9999, boxShadow: "0 0 0 1px rgba(0,0,0,0.45), 0 2px 6px rgba(0,0,0,0.35)" } as const;
-// Not selected — no background: a white icon with a thin dark outline drawn
-// round its own shape (see GLYPH_OUTLINE), so it reads on white sky and black.
-const PIN_ICON_UNSEL = { color: "#ffffff" } as const;
+const PIN_ICON_SELECTED = {
+  width: 26,
+  height: 26,
+  borderRadius: 9999,
+  background: "#ffffff",
+  color: "#1c1c1e",
+  // A soft halo round the white chip: "this one" without a colour.
+  boxShadow: "0 0 0 3px rgba(255,255,255,0.28), 0 2px 10px rgba(0,0,0,0.45)",
+} as const;
+// Not selected: a small frosted-glass chip with a white icon.
+const PIN_ICON_UNSEL = {
+  width: 22,
+  height: 22,
+  borderRadius: 9999,
+  color: "#ffffff",
+  // Frosted glass (as Apple's on-photo controls): reads on white sky and black.
+  background: "rgba(24,24,26,0.5)",
+  backdropFilter: "blur(10px) saturate(1.8)",
+  WebkitBackdropFilter: "blur(10px) saturate(1.8)",
+  boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.35), 0 1px 4px rgba(0,0,0,0.35)",
+} as const;
 
 const PIN_ICONS: Partial<Record<ToolKind, Icon>> = {
   subject: User,
@@ -1524,16 +1583,7 @@ const PIN_ICONS: Partial<Record<ToolKind, Icon>> = {
   lasso: Lasso,
 };
 
-/** A crisp outline hugging the glyph (stroke painted under the fill). */
-const GLYPH_OUTLINE = {
-  stroke: "rgba(0,0,0,0.72)",
-  strokeWidth: 32,
-  strokeLinejoin: "round",
-  paintOrder: "stroke",
-  overflow: "visible",
-} as const;
-
 function PinIcon({ kind, active }: { kind: ToolKind | undefined; active?: boolean }) {
   const I = (kind && PIN_ICONS[kind]) || PaintBrush;
-  return <I size={active ? 14 : 16} weight="fill" aria-hidden style={active ? undefined : GLYPH_OUTLINE} />;
+  return <I size={active ? 14 : 12} weight="fill" aria-hidden />;
 }

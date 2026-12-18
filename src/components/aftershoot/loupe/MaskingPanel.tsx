@@ -177,9 +177,9 @@ export function MaskingPanel() {
   // Otherwise, once there are masks, the Masks list floats over the photo
   // (MaskListFloat); the panel keeps the tiles / pickers and the sliders.
   const floating = listShown && !inPanel;
-  // The brush tool in use, if any — its controls show in the panel. Object
-  // Box / Object Brush float on the photo instead (MaskObjectBar).
-  const toolTitle = !objectArmed() && brushArmed() ? "Brush" : null;
+  // Brush and Object Box / Object Brush controls float on the photo
+  // (MaskObjectBar), not in the panel.
+  const toolTitle = null as string | null;
 
   return (
     <div className="flex flex-col gap-3">
@@ -3556,15 +3556,16 @@ export function MaskBrushBarV2() {
   return <MaskBrushToolbar noTools />;
 }
 
-/** Versions 1, 3, 4 and 6: Object Box / Object Brush settings (Box | Brush,
- *  Feather, Edge) float on the photo, not in the side panel. Version 2 has
+/** Versions 1, 3, 4 and 6: Brush and Object Box / Object Brush settings
+ *  (Brush | Eraser or Box | Brush, Size, Feather, Edge / Opacity) float on
+ *  the photo, not in the side panel. Version 2 has
  *  them on MaskBrushBarV2, Version 5 on its dock. */
 export function MaskObjectBar() {
   const { ui } = useMaskStore();
   const version = useMaskVersion();
   const apple = useMaskApple();
   const look = useMaskLook();
-  if (version === 2 || apple || ui.peoplePicker || ui.landPicker || !objectArmed()) return null;
+  if (version === 2 || apple || ui.peoplePicker || ui.landPicker || !(objectArmed() || brushArmed())) return null;
   // The opposite edge to the floating Masks list: Versions 1 / 3 float it top
   // right, Versions 4 / 6 top left.
   return <MaskBrushToolbar noTools dock={look ? "right" : "left"} />;
