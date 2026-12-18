@@ -166,6 +166,26 @@ export function termToFilters(t: Term, f: PhotoFilters): Partial<PhotoFilters> |
   }
 }
 
+const colorRating = (value: Extract<Term, { kind: "color" }>["value"]) =>
+  value === "none" ? 0 : COLOR_NAME_TO_RATING[value];
+
+/** Whether the search menu's quick row term (exact stars, flag, colour) is ticked in the filter bar. */
+export function termIsOn(t: Term, f: PhotoFilters): boolean {
+  if (t.kind === "stars") return t.cmp === "eq" && f.ratings.has(t.value);
+  if (t.kind === "flag") return f.flag === (t.value === "picked" ? "flagged" : "rejected");
+  if (t.kind === "color") return f.colors.has(colorRating(t.value));
+  return false;
+}
+
+/** Unticking a quick row term: the filter-bar change, or null when it isn't one. */
+export function termOffFilters(t: Term, f: PhotoFilters): Partial<PhotoFilters> | null {
+  const without = <T>(set: Set<T>, v: T) => new Set([...set].filter((x) => x !== v));
+  if (t.kind === "stars") return { ratings: without(f.ratings, t.value) };
+  if (t.kind === "flag") return { flag: "none" };
+  if (t.kind === "color") return { colors: without(f.colors, colorRating(t.value)) };
+  return null;
+}
+
 /** Removing a filter chip: clear that filter. */
 export function clearFilterChip(id: string, f: PhotoFilters): Partial<PhotoFilters> {
   const key = id.slice(FILTER_PREFIX.length);

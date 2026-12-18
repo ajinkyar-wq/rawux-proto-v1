@@ -131,11 +131,14 @@ export function AppBar({
 
 export type GridLayout = "tiles" | "grouped";
 
-// View bar spacing (px-3, gap-2) and the search's min width, for working out
-// whether the search fits beside the filters.
+// View bar spacing (px-3, gap-2), the search's base and min widths, and the
+// least space kept between the search and the open filters before the search
+// folds into its button.
 const BAR_PAD_X = 12;
 const GAP_2 = 8;
+const SEARCH_BASE = 420;
 const SEARCH_MIN = 200;
+const SEARCH_FILTERS_GAP = 220;
 
 const viewBtn = (active: boolean) =>
   `flex size-7 items-center justify-center rounded-[var(--ui-rounded-sm)] border-[0.5px] transition-colors duration-150 ${
@@ -194,8 +197,9 @@ export function ViewBar({
   const filtersShown = filtersInline || filtersOpen;
   const showCullFilters = !(tab === "cull" && viewMode === "grid");
 
-  // Narrow windows: when the filters are open and they don't fit beside the
-  // search at its min width, the search folds into an icon button. Clicking it
+  // Narrow windows: when the filters are open and the space between them and
+  // the search (at its base width) would drop under SEARCH_FILTERS_GAP, the
+  // search folds into an icon button. Clicking it
   // opens the search in place (the filters step aside while it's in use); it
   // folds back once focus leaves it. A hidden copy of the filters gives their
   // natural width.
@@ -221,8 +225,8 @@ export function ViewBar({
         (leftRef.current?.offsetWidth ?? 0) +
         (hasSeparator ? GAP_2 + 1 : 0) +
         GAP_2 +
-        SEARCH_MIN +
-        GAP_2 +
+        SEARCH_BASE +
+        SEARCH_FILTERS_GAP +
         measure.offsetWidth +
         GAP_2 +
         (buttonsRef.current?.offsetWidth ?? 0);
@@ -311,8 +315,8 @@ export function ViewBar({
                     }
                   : undefined
               }
-              className={`flex shrink basis-[420px] justify-start ${folded ? "flex-1" : ""}`}
-              style={{ minWidth: SEARCH_MIN }}
+              className={`flex shrink justify-start ${folded ? "flex-1" : ""}`}
+              style={{ flexBasis: SEARCH_BASE, minWidth: SEARCH_MIN }}
             >
               {search}
             </div>

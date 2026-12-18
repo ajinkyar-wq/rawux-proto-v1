@@ -57,6 +57,10 @@ interface SearchBarProps {
   /** A term was picked or typed. The parent decides: filter bar or search chip. */
   onAddTerm: (raw: string, term: Term) => void;
   onRemoveChip: (id: string) => void;
+  /** Whether a quick row term (stars, flag, colour) is already applied: shown as on. */
+  isTermOn?: (term: Term) => boolean;
+  /** A quick row term clicked while on: turn it off. */
+  onRemoveTerm?: (term: Term) => void;
   /** Clear every chip (search and filter bar). */
   onClear: () => void;
   /** How the chips combine: all must match (AND) or any one (OR). */
@@ -117,6 +121,8 @@ const SearchBar = ({
   chips,
   onAddTerm,
   onRemoveChip,
+  isTermOn,
+  onRemoveTerm,
   onClear,
   match,
   onMatchChange,
@@ -430,6 +436,15 @@ const SearchBar = ({
         : "text-[var(--ui-type-2)] hover:bg-[var(--ui-surface-clear--default--hover)] hover:text-[var(--ui-type-0)]"
     }`;
 
+  // Quick row: each one shows whether it's applied and toggles it. The menu
+  // stays open so several can be stacked and the change is visible.
+  const quickOn = (term: Term) => isTermOn?.(term) ?? false;
+  const toggleQuick = (raw: string, term: Term) => {
+    if (quickOn(term)) onRemoveTerm?.(term);
+    else onAddTerm(raw, term);
+    inputRef.current?.focus();
+  };
+
   const quickFilters = (
     <div className="flex flex-wrap items-center justify-between gap-y-2.5 px-2 py-2">
       <div className="flex items-center gap-1">
@@ -437,11 +452,13 @@ const SearchBar = ({
         <div className="flex items-center">
           {([0, 1, 2, 3, 4, 5] as const).map((n) => {
             const term: Term = { kind: "stars", cmp: "eq", value: n };
+            const on = quickOn(term);
             return (
               <button
                 key={n}
-                onClick={() => addTerm(termLabel(term), term)}
-                className={iconBtn()}
+                onClick={() => toggleQuick(termLabel(term), term)}
+                className={iconBtn(on)}
+                aria-pressed={on}
                 title={termLabel(term)}
               >
                 <StarRatingIcon stars={n} />
@@ -451,30 +468,40 @@ const SearchBar = ({
         </div>
       </div>
       <div className="flex items-center gap-1">
-        <button
-          onClick={() => addTerm("Picked", { kind: "flag", value: "picked" })}
-          className={iconBtn()}
-          title="Picked"
-        >
-          <FlagIcon size={16} weight="fill" />
-        </button>
-        <button
-          onClick={() => addTerm("Rejected", { kind: "flag", value: "rejected" })}
-          className={iconBtn()}
-          title="Rejected"
-        >
-          <FlagIcon size={16} />
-        </button>
+        {(
+          [
+            ["Picked", "picked", "fill"],
+            ["Rejected", "rejected", "regular"],
+          ] as const
+        ).map(([label, value, weight]) => {
+          const term: Term = { kind: "flag", value };
+          const on = quickOn(term);
+          return (
+            <button
+              key={value}
+              onClick={() => toggleQuick(label, term)}
+              className={iconBtn(on)}
+              aria-pressed={on}
+              title={label}
+            >
+              <FlagIcon size={16} weight={weight} />
+            </button>
+          );
+        })}
       </div>
       <div className="flex items-center">
-        {COLOR_TAGS.map((c) => (
-          <ColorSwatch
-            key={c.value}
-            color={c.color}
-            label={c.label}
-            onClick={() => addTerm(c.label, { kind: "color", value: c.value })}
-          />
-        ))}
+        {COLOR_TAGS.map((c) => {
+          const term: Term = { kind: "color", value: c.value };
+          return (
+            <ColorSwatch
+              key={c.value}
+              color={c.color}
+              label={c.label}
+              active={quickOn(term)}
+              onClick={() => toggleQuick(c.label, term)}
+            />
+          );
+        })}
       </div>
     </div>
   );

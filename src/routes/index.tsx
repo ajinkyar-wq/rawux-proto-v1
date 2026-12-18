@@ -117,6 +117,8 @@ import {
   filterChips,
   isFilterChip,
   SCOPE_CHIP,
+  termIsOn,
+  termOffFilters,
   termToFilters,
   type ShownChip,
 } from "@/components/aftershoot/search/filter-chips";
@@ -1147,6 +1149,11 @@ function Workspace({
         if (patch) return updateFilters(filterScope, patch);
         const id = `chip-${Date.now()}-${albumSearch.chips.length}`;
         setSearch({ chips: [...albumSearch.chips, { id, raw, term, join: "and" }] });
+      }}
+      isTermOn={(term) => termIsOn(term, filters)}
+      onRemoveTerm={(term) => {
+        const patch = termOffFilters(term, filters);
+        if (patch) updateFilters(filterScope, patch);
       }}
       onRemoveChip={(id) => {
         if (id === SCOPE_CHIP) setSearch({ scope: { type: "all" } });
